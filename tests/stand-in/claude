@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Stand-in for `claude`: records its arguments and folder in $CLAUDE_CALLS, then exits."""
+import json
+import os
+import sys
+
+with open(os.environ["CLAUDE_CALLS"], "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\n")

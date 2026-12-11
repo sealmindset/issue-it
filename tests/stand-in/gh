@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Stand-in for the GitHub CLI: answers `gh api` from $GH_STANDIN/routes.json and records every call in
+$GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" with the query string dropped. A route whose value is
+{"__fail__": "..."} fails the way gh does (message on stderr, exit 1). A GET with no route is a 404.
+Writes succeed and change the routes the way GitHub would for comments and labels, so a later read sees them."""
+import json
+import os
+import sys
+from urllib.parse import unquote
+
+d = os.environ["GH_STANDIN"]
+routes_f = os.path.join(d, "routes.json")
+routes = json.load(open(routes_f))
+a = sys.argv[1:]
+if a[:1] != ["api"]:
+    sys.exit("stand-in gh: only `gh api` is faked")
+a = a[1:]
+method, paginate, body, path, i = "GET", False, None, None, 0
+while i < len(a):
+    if a[i] in ("-X", "--method"):
+        method, i = a[i + 1], i + 2
+        continue
+    if a[i] == "--paginate":
+        paginate = True
+    elif a[i] == "--input":
+        body = json.loads(sys.stdin.read() or "null")
+        i += 1
+    elif a[i] == "--slurp":
+        pass
+    elif a[i].startswith("-"):
+        sys.exit(f"stand-in gh: unknown flag {a[i]}")
+    else:
+        path = a[i]
+    i += 1
+with open(os.path.join(d, "calls.jsonl"), "a") as f:
+    f.write(json.dumps({"method": method, "path": path, "body": body}) + "\n")
+key = f"{method} {path.split('?')[0]}"
+hit = routes.get(key)
+if isinstance(hit, dict) and "__fail__" in hit:
+    sys.exit(f"gh: {hit['__fail__']}")
+parts = path.split("?")[0].split("/")
+me = (routes.get("GET user") or {}).get("login", "me")
+out = None
+if method == "GET":
+    if hit is None:
+        sys.exit("gh: Not Found (HTTP 404)")
+    out = [hit] if paginate else hit
+elif method == "POST" and parts[-1] == "comments" and parts[-3] == "issues":
+    lst = routes.setdefault(f"GET {'/'.join(parts)}", [])
+    out = {"id": 9000 + len(lst), "body": body["body"], "user": {"login": me, "type": "User"},
+           "created_at": "2026-12-11T00:00:00Z", "html_url": "u"}
+    lst.append(out)
+elif method == "PATCH" and parts[-2] == "comments":
+    for k, v in routes.items():
+        if k.startswith("GET ") and k.endswith("/comments") and isinstance(v, list):
+            for c in v:
+                if str(c.get("id")) == parts[-1]:
+                    c["body"] = body["body"]
+                    out = c
+elif method == "POST" and parts[-1] == "labels" and parts[-3] != "issues":
+    routes[f"GET {'/'.join(parts)}/{body['name'].replace(':', '%3A')}"] = body
+    out = body
+elif method == "POST" and parts[-1] == "labels":
+    lst = routes.setdefault(f"GET {'/'.join(parts)}", [])
+    lst += [{"name": n} for n in body["labels"] if {"name": n} not in lst]
+    out = lst
+elif method == "DELETE" and parts[-2] == "labels":
+    k = f"GET {'/'.join(parts[:-1])}"
+    routes[k] = [x for x in routes.get(k, []) if x["name"] != unquote(parts[-1])]
+json.dump(routes, open(routes_f, "w"))
+if out is not None:
+    print(json.dumps(out))
