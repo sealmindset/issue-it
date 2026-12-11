@@ -46,7 +46,11 @@ from urllib.parse import quote
 HOME = Path(os.environ.get("ISSUE_IT_HOME", "~/.claude/issue-it")).expanduser()
 CONFIG = HOME / "config.json"
 STATE = HOME / "state"
-WORK = HOME / "work"
+# The session copies. NOT under ~/.claude: Claude Code treats files there as sensitive and refuses to edit them
+# when nobody can approve, so a restricted session could change nothing (found in the first real run).
+# A session is told the folder (ISSUE_IT_WORK) so its own calls of this script agree with the poller's.
+WORK = Path(os.environ.get("ISSUE_IT_WORK") or (HOME / "work" if os.environ.get("ISSUE_IT_HOME")
+                                                else "~/.local/share/issue-it/work")).expanduser()
 SCRIPTS = Path(__file__).resolve().parent
 PLAYBOOK = SCRIPTS.parents[1] / "commands" / "issue-it.md"
 MARK = "<!-- issue-it -->"
@@ -640,6 +644,7 @@ def prune(repo, sd):
 def session_env(repo="", numbers=(), sid="1"):
     env = {k: v for k, v in os.environ.items() if k in SESSION_ENV or k.startswith("LC_")}
     env["ISSUE_IT_HOME"] = str(HOME)       # set on purpose: the session's issue.py uses this same data dir
+    env["ISSUE_IT_WORK"] = str(WORK)
     env["ISSUE_IT_SESSION"] = sid
     env["ISSUE_IT_REPO"] = repo
     env["ISSUE_IT_NUMBERS"] = ",".join(str(n) for n in sorted(numbers))

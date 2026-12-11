@@ -5,7 +5,7 @@ you set a test command or turn on `full`.
 
 ## Either way
 
-- **A fresh copy.** Each wake clones the repo's default branch from GitHub into `~/.claude/issue-it/work/`, using
+- **A fresh copy.** Each wake clones the repo's default branch from GitHub into `~/.local/share/issue-it/work/`, using
   your checkout's origin URL. That URL must be exactly `https://github.com/<owner>/<repo>`,
   `git@github.com:<owner>/<repo>` or `ssh://git@github.com/<owner>/<repo>` (with or without `.git`); it is checked
   at `watch` and again at every wake. The clone borrows objects from your checkout only while it is made, then
@@ -13,7 +13,7 @@ you set a test command or turn on `full`.
   wake fails. Your local branches, stashes and unpushed commits are not in it, and nothing done in it can move or
   delete your branches. The session starts in that copy, detached.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
-  `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
+  `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
   `ISSUE_IT_NUMBERS`. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
