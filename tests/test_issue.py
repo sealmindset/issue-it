@@ -760,6 +760,14 @@ class WhoIsTrusted(Base):
         self.run_it("poll")                         # first poll sets the cursor
         self.cursor_back("alice/lib")
 
+    def test_an_issue_opened_after_watch_is_seen_by_the_first_poll(self):
+        self.assertEqual(self.watch("--no-trust-owner").returncode, 0)
+        later = issue(7, "runner")
+        later["created_at"] = later["updated_at"] = "2099-01-01T00:00:00Z"     # after the watch, before any poll
+        self.set_route("GET repos/alice/lib/issues", [later])
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [7])
+
     def test_runner_trusted_owner_not_with_no_trust_owner(self):
         r = self.watch("--no-trust-owner")
         self.assertEqual(r.returncode, 0)

@@ -65,8 +65,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue being worked and its stage in plain words, and whether the background check is on.
 - **watch**: run `issue.py watch <owner/repo> [path]`. Always pass on the line it prints about the repo's own files
   steering the agent.
-  - Exit 0: say it is watching, that sessions run in a restricted mode by default, and that the first check
-    starts from now (old issues are not replayed). Offer `set ... test_commands` so a session can run the tests.
+  - Exit 0: say it is watching, that sessions run in a restricted mode by default, and that it picks up
+    issues opened from now on (older ones are not replayed). Offer `set ... test_commands` so a session can run the tests.
   - Exit 1 with "is not yours": show the names it printed and its sentence "These people will be able to set an
     agent to work on this computer by opening an issue". Ask with one select: **Listen to me only** (recommended) or **Listen to
     the owners too** (you are always trusted, and you can add people later). Run `watch` again with `--no-trust-owner` or

@@ -348,6 +348,9 @@ def cmd_watch(repo, path, flag):
               owner_people=people)
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
+    cursor = repo_state(repo) / "cursor.json"
+    if not cursor.exists():     # the watch starts here: an issue opened before the first check is not lost
+        write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []})
     log("watch", repo)
     print(f"watching {repo} at {p}; owner trusted: {'yes' if owner_trusted else 'no'}; "
           f"permission: {rc.get('permission', 'restricted')}")
