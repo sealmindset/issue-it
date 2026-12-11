@@ -31,7 +31,7 @@ The user's own data, never read, written, moved or removed by the installer:
     ~/.claude/issue-it/config.json   (mode 600: watched repos, their local path, added logins, settings)
     ~/.claude/issue-it/state/        (mode 700: cursors, problems, the lock, batch files, logs, the pull
                                       request and branch made for each issue)
-    ~/.claude/issue-it/work/         (the session copies)
+    ~/.local/share/issue-it/work/    (the session copies; outside ~/.claude, where a session could not edit files)
     ~/.claude/issue-it/lessons.jsonl
 
 ## The trust boundary (the part that must not be wrong)

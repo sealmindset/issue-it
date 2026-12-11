@@ -248,7 +248,7 @@ class TrustBoundary(Base):
         head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
         self.assertEqual(head.stdout.strip(), "HEAD")                  # detached
         allowed = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK",
-                   "ISSUE_IT_HOME", "ISSUE_IT_SESSION", "ISSUE_IT_REPO", "ISSUE_IT_NUMBERS"}
+                   "ISSUE_IT_HOME", "ISSUE_IT_WORK", "ISSUE_IT_SESSION", "ISSUE_IT_REPO", "ISSUE_IT_NUMBERS"}
         extra = [k for k in call["env"] if k not in allowed and not k.startswith("LC_")
                  and k not in ("PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING", "OLDPWD")]   # set by the OS itself
         self.assertEqual(extra, [])
@@ -759,6 +759,15 @@ class WhoIsTrusted(Base):
     def first_poll_then_events(self):
         self.run_it("poll")                         # first poll sets the cursor
         self.cursor_back("alice/lib")
+
+    def test_the_default_work_folder_is_not_under_the_claude_folder(self):
+        # Claude Code refuses edits under ~/.claude when nobody can approve: a session there could change nothing.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ISSUE_IT_")}
+        out = subprocess.run(["python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import issue; "
+                              "print(issue.WORK)", str(SCRIPT.parent)], env=env, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("/.claude/", out.stdout)
+        self.assertTrue(out.stdout.strip().endswith("issue-it/work"), out.stdout)
 
     def test_an_issue_opened_after_watch_is_seen_by_the_first_poll(self):
         self.assertEqual(self.watch("--no-trust-owner").returncode, 0)
