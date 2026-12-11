@@ -138,7 +138,8 @@ path of the scripts. Always run them with that full path written out, never `$S`
    prints the branch name. If it refuses because something looks like a secret, do this once: start a fresh branch
    from the default branch (`git switch -c issue-it/<n>-<other words> origin/<default branch>`), redo the change
    without the secret, commit, and push that. If it refuses again, report `stuck`. Never loop.
-   Then `printf %s '{"title": "...", "body": "..."}' | issue.py pr <owner/repo> <n> <that branch>`. It adds
+   Then write `{"title": "...", "body": "..."}` to a file named `pr.issue-it.tmp` in the copy with the Write
+   tool and run `issue.py pr <owner/repo> <n> <that branch> < pr.issue-it.tmp`. It adds
    "Fixes #n" itself, puts any `@name` and other "fixes #..." in backticks, and prints the link. One pull request
    per issue: for a follow-up (a review comment or a failed check on it), commit on the same branch and run `push`
    with the same words again. Then `issue.py status <owner/repo> <n> fix-ready "<link>"`.
@@ -147,13 +148,24 @@ path of the scripts. Always run them with that full path written out, never `$S`
    check on the current head is green; the branch is current with the default branch; and the independent review
    passed and is recorded on the pull request. See `references/low-risk.md`.
 9. **Report back on the issue** in plain words: what was wrong, what changed, what they should see once it is
-   merged, and the pull request link: `printf %s "<text>" | issue.py result <owner/repo> <n>`. Mention any optional
-   step you skipped. Then the final stage: `done`, `nothing-wrong` (say what you checked and ask for more detail),
+   merged, and the pull request link: write it to `result.issue-it.tmp` and run
+   `issue.py result <owner/repo> <n> < result.issue-it.tmp`. Mention any optional step you skipped. Then the final
+   stage: leave it at `fix-ready` when a pull request is open (GitHub closes the issue when it is merged); `done`
+   when it ended without one (a question answered); `nothing-wrong` (say what you checked and ask for more detail);
    or `stuck`.
-10. **Write the lesson.** `lessons.py add` with JSON on stdin: `repo`, `issue`, `reported`, `was`, `fault`
+10. **Write the lesson.** `lessons.py add < lesson.issue-it.tmp`, with this JSON in the file: `repo`, `issue`, `reported`, `was`, `fault`
     (`code`, `human` or `outside`), `fix`, `verified` (what you saw after the fix, never "not recorded"), `plain`
     (two or three sentences the owner can judge, no codes) and `next_time` (one sentence: what to check first).
     It waits for the owner; only confirmed lessons guide later sessions.
+
+**Long text goes through a file.** A short line can be piped (`printf %s "<text>" | issue.py ...`). For anything
+with quotes, line breaks or code in it, write a file whose name ends in `.issue-it.tmp` in the copy and feed it
+with `<`. Git ignores those files there, so they never reach a commit. Edit files with the Edit and Write tools,
+never with an inline script.
+
+**Tests.** Your prompt lists the only test commands you may run, exactly as they must be typed. Run the new test
+before the fix to see it fail, and after to see it pass. With none listed, say plainly that the tests were not
+run.
 
 **Limits.** You work on this repo and the issues in your batch only; the scripts refuse anything else. You can
 post at most 12 questions and results in one session (status changes don't count).
