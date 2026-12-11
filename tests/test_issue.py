@@ -1091,7 +1091,10 @@ class Round3(Base):
         self.assertIn("did not make it", r.stderr)
         # a CI or hook file anywhere in the range, even one added and then removed again
         for bad in (".github/workflows/ci.yml", "sub/.github/dependabot.yml", ".husky/pre-commit",
-                    ".gitlab-ci.yml", "Jenkinsfile", ".gitattributes", ".gitmodules", ".pre-commit-config.yaml"):
+                    ".gitlab-ci.yml", "Jenkinsfile", ".gitattributes", ".gitmodules", ".pre-commit-config.yaml",
+                    ".github/workflows/caf\u00e9.yml", '.github/workflows/a"b.yml', ".github/workflows/a\tb.yml",
+                    ".devcontainer/devcontainer.json", ".vscode/tasks.json", ".claude/settings.json",
+                    ".claude/hooks/x.sh", ".mcp.json", ".lfsconfig"):
             sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
             (cwd / bad).parent.mkdir(parents=True, exist_ok=True)
             commit(bad, b"on: push\n", "ci")
@@ -1104,7 +1107,8 @@ class Round3(Base):
         spec = importlib.util.spec_from_file_location("issue_script", Path(__file__).parents[1] / "support/scripts/issue.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        for fine in ("docs/github.md", "src/hooks/useThing.ts", "my.github/readme.txt"):
+        for fine in ("docs/github.md", "src/hooks/useThing.ts", "my.github/readme.txt", ".claude/commands/x.md",
+                     "CLAUDE.md", "claude/settings.json"):
             self.assertIsNone(mod.CI_PATH.search(fine), fine)
         # a binary file in the range
         sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)

@@ -161,7 +161,8 @@ final result. Any other refusal: `issue.py status <owner/repo> <n> stuck "<what 
 ## Never
 
 - **Never change a CI, hook or git settings file** (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`,
-  `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules` and the like). `push` refuses a branch that
+  `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`,
+  `.claude/settings*.json`, `.claude/hooks/`, `.mcp.json` and the like). `push` refuses a branch that
   touches one. If the fix needs such a change, do the rest, and say in the result exactly what the owner
   has to change by hand and why.
 

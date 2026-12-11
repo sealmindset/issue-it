@@ -36,7 +36,8 @@ you set a test command or turn on `full`.
     then only a fast-forward. It refuses a range from the default branch that has a merge commit or a binary file,
     and refuses when its secret check fires, naming the file (never the secret). It also refuses any change to a
     CI, hook or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
-    `.gitattributes`, `.gitmodules` and the like), in any commit of the range: you make that change by hand.
+    `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`,
+    `.mcp.json` and the like), in any commit of the range: you make that change by hand.
   - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
     "Fixes #n" itself.
