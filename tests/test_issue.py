@@ -760,6 +760,16 @@ class WhoIsTrusted(Base):
         self.run_it("poll")                         # first poll sets the cursor
         self.cursor_back("alice/lib")
 
+    def test_the_session_is_told_its_exact_test_commands(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("issue_script2", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertIn("cannot run tests", mod.tests_line({}))
+        line = mod.tests_line({"test_commands": ["python3 -m unittest discover -s tests"]})
+        self.assertIn("`python3 -m unittest discover -s tests`", line)
+        self.assertIn("typed exactly", line)
+
     def test_the_default_work_folder_is_not_under_the_claude_folder(self):
         # Claude Code refuses edits under ~/.claude when nobody can approve: a session there could change nothing.
         env = {k: v for k, v in os.environ.items() if not k.startswith("ISSUE_IT_")}
