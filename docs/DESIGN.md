@@ -1,0 +1,152 @@
+# /issue-it: design (2026-12-11)
+
+A support loop that works reports end to end, with GitHub issues and pull requests as the inbox
+and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debug-it`), report, close.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
+| Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
+| How far it goes | Stops at the open pull request. A repo can opt in (`merge_low_risk: true`) to merging low-risk fixes; everything else still stops. |
+| What wakes it | A new issue; a comment on an issue or pull request; review comments and failed checks on pull requests it opened; alert issues opened by automation; failed workflow runs on the default branch. |
+| Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
+| The record | The issue. In full permission, where the project has a `/backlog-it` board, a card that names the issue is filed too. |
+| Lessons | One library on the Mac (`~/.claude/issue-it/lessons.jsonl`), tagged by repo. The user confirms or ignores each; only confirmed ones guide a session. Nothing learned is written to GitHub. |
+
+## Layout
+
+Repo (public, nothing private in it):
+
+    commands/issue-it.md            -> ~/.claude/commands/issue-it.md   (the slash command and playbook)
+    support/scripts/issue.py        -> ~/.claude/issue-it-support/scripts/
+    support/scripts/lessons.py
+    support/references/low-risk.md  -> ~/.claude/issue-it-support/references/
+    support/references/permissions.md
+    install.sh  install.ps1  VERSION  README.md  CHANGELOG.md  tests/
+
+The user's own data, never read, written, moved or removed by the installer:
+
+    ~/.claude/issue-it/config.json   (mode 600: watched repos, their local path, added logins, settings)
+    ~/.claude/issue-it/state/        (mode 700: cursors, problems, the lock, batch files, logs, the pull
+                                      request and branch made for each issue)
+    ~/.claude/issue-it/work/         (the session copies)
+    ~/.claude/issue-it/lessons.jsonl
+
+## The trust boundary (the part that must not be wrong)
+
+1. **Identity comes from GitHub's API, never from text.** The author is the `user.login` field of the
+   API object. Nothing in a title, body or comment can claim an identity.
+2. **An event from a login that is not trusted never reaches a model.** It gets the label
+   `issue-it:needs-owner` once (no comment: a public repo must not be made to answer strangers) and
+   nothing else happens. Its text is not put in any batch file.
+3. **The trusted set is resolved at each poll:** the signed-in login, the repo owner or the
+   organisation's admins (only when `owner_trusted` is set for that repo), plus the logins in config.
+   Trusting someone lets them set an agent to work on this computer, so `watch` on a repo the user
+   does not own names the owners and needs an explicit yes or no. If it cannot be resolved (API failure), the poll for that repo
+   does nothing and says so: fail closed.
+4. **Automation is trusted narrowly:** an issue by `github-actions[bot]` counts only when it carries
+   a label listed in the repo's `alert_labels`. A failed run on the default branch is read from the
+   Actions API, not from any text.
+5. **Its own comments never wake it.** Everything it posts carries a hidden marker
+   (`<!-- issue-it -->`); an event authored by the signed-in login that carries it is skipped. (The
+   signed-in user's own hand-written comments do count, and a stranger who copies the marker is still
+   labelled.)
+6. **Even trusted text is a report, not an instruction.** The session treats the issue body as
+   data to investigate. One exception: a comment from a trusted login whose first line starts with
+   `issue-it:` is a steer (an addition, a correction, or "ignore").
+7. **The session reads the thread only through `issue.py thread`,** which prints trusted comments
+   only. In restricted permission there is no `gh` on its allow list; in full permission this is the
+   playbook's rule.
+8. **Limits:** one session at a time per repo (a running session marks the repo busy), and at most N
+   wakes per repo per rolling hour (default 6). Past the limit, events wait for the next poll.
+
+## What the security reviews changed (2026-12-11)
+
+Three independent adversarial reviews of the first build. Everything they found is fixed; the rules above are
+tightened as follows. `support/references/permissions.md` is the full account of what a session may do.
+
+- **Failed runs (rule 4).** A failed run on the default branch wakes only when its event is push,
+  schedule or workflow_dispatch, and for push and workflow_dispatch only when the run's
+  triggering actor is trusted. A stranger who makes a workflow fail wakes nothing.
+- **Pinned identities (rule 3).** `watch` records the repo's and owner's numeric ids, and the organisation
+  admins' ids when owners are trusted; `trust add` records the user's. A change (a transferred or renamed repo, a
+  re-registered login) stops that repo with FAILED and "watch again". A new admin is not trusted until the owner
+  watches again; the poll names them in a notice line.
+- **Comments.** A comment wakes only on an issue or pull request a trusted login opened (or an
+  accepted alert issue), or when it is a steer line. A stranger's pull request is never worked.
+  `thread` hides any text, and any title, last changed by someone untrusted.
+- **A fresh copy from GitHub.** A session never runs in the user's checkout. Each wake clones the default branch
+  from the checkout's origin URL, which must be exactly the watched repo on GitHub (checked at `watch` and at every
+  wake), borrowing objects from the checkout only while cloning. The copy is checked to hold only the default
+  branch and to borrow nothing, or the wake fails. The owner's local branches, stashes and unpushed commits are
+  not in it, and nothing done in it can move or delete the owner's branches.
+- **A short environment.** The session's environment is an allow list (PATH, HOME, locale, the SSH agent and a
+  few more, plus the variables that name its repo and issues), so a token set in the owner's shell never reaches
+  it. It still has the owner's `gh` sign-in, SSH agent and home folder.
+- **Permissions.** Per repo: `restricted` (default) or `full`. Restricted runs Claude Code with `--restricted`,
+  `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
+  list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
+  written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
+  restricted mode, so the session follows the playbook's own steps. `full` is `bypassPermissions` and needs
+  `--i-understand`.
+- **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`,
+  `push` and `pr`, inside a copy, with git hooks off. A branch is `issue-it/<n>-<words>`, never forced: new, or the
+  one this skill already pushed for that issue, as a fast-forward. `push` refuses merge commits, binary files and
+  anything its secret check catches. The secret check is a net for known token shapes, not a proof: it misses
+  unknown formats, split or encoded secrets. One pull request per issue; `@mentions` and closing keywords in
+  anything the skill posts are put in backticks.
+- **The scripts hold a session to its job.** With `ISSUE_IT_SESSION` set, or inside a copy, the scripts refuse
+  every change to what is watched, who is trusted, the permission, the test commands, the schedule and a
+  lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
+  questions and results. Lessons keep only their fields (600 characters each), always wait for the owner, and a
+  later session sees only the confirmed ones' plain words.
+- **How far.** A woken session never merges (outside the low-risk rule), deploys, releases, publishes or runs a
+  data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
+  `/resolve-it` is called in its propose-only form, in full permission only.
+- **Low-risk.** Plain text by extension only. Tests are not low-risk. Agent instruction files, any rename and any
+  entry with no patch stop. Merging also needs `permission: full`.
+- **Also:** the marker skips only the signed-in login's own comments; alert issues show number, labels and author
+  only; a session past `session_minutes` is killed (checked by process id and start time); one repo's failure
+  does not stop the others; `schedule` cannot reach the real launchd from a test; bad input is refused without a
+  traceback.
+
+**What these limits are worth.** With a test command set, a session can run any code it writes, as the owner: it
+can read the owner's home folder (SSH keys, cloud keys), use the owner's SSH agent and GitHub sign-in, reach the
+network, and change this skill's own settings. So "a session cannot widen its own powers" and "a session acts on
+its own repo and issues only" hold only for a restricted repo with no test command. In full mode every never-rule
+is prose. Also accepted: `/issue-it <issue>` typed by the owner runs in the current session and checkout.
+
+## Low-risk merging (off by default)
+
+`issue.py lowrisk <repo> <pr>` decides from the pull request's changed paths alone, so no model
+judges it. Deny wins: any path under workflows, infra, auth, migrations, schemas, secrets,
+installers, release or deploy files, or lock files means "stop". Only when every path matches the
+allow list (plain text by extension) is it "low-risk". Merging also needs: the repo opted in, all
+checks green on the current head, the branch current with the default branch, and an independent
+review recorded. The list lives in `support/references/low-risk.md` and in the script.
+
+## Stages
+
+`looking` -> `needs-answer` (a question is waiting) -> `cause-found` -> `fix-ready` (PR linked) ->
+`done` | `nothing-wrong` | `stuck`. Labels are `issue-it:<stage>`.
+
+## Commands
+
+    /issue-it                     what is open, per repo
+    /issue-it watch <owner/repo> [path]   start watching a repo (its local checkout)
+    /issue-it unwatch <owner/repo>
+    /issue-it trust <owner/repo> add|remove|list [login]
+    /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full
+    /issue-it on | off            the background job (macOS launchd)
+    /issue-it poll [--dry-run]    one pass now
+    /issue-it <issue url or owner/repo#n>   work one issue now, in this session
+    /issue-it lessons [list waiting | confirm <id> | ignore <id>]
+    /issue-it update              the installer's --check, what is new, the installer, the check again
+    /issue-it help
+
+## Not in the first release
+
+GitHub Actions as a runner; Windows scheduling (the installer
+works there; the background job is macOS only and says so).

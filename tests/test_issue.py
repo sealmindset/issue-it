@@ -1,0 +1,1183 @@
+"""issue.py against a stand-in `gh` (tests/stand-in/gh), a stand-in `claude`, and a real temporary git repo.
+No network. The real code path runs: the script is started as a process, exactly as launchd would."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "support" / "scripts" / "issue.py"
+STANDIN = ROOT / "tests" / "stand-in"
+MARK = "<!-- issue-it -->"
+OLD = "2026-01-01T00:00:00Z"
+NEW = "2026-12-10T00:00:00Z"
+IDS = {"rob": 1, "alice": 2, "runner": 3, "friend": 4, "boss": 5, "acme": 6}
+
+
+def user(login, kind="User"):
+    return {"login": login, "type": kind, "id": IDS.get(login, 99)}
+
+
+def issue(n, login, kind="User", labels=(), body="hello", pr=False):
+    i = {"number": n, "user": user(login, kind), "labels": [{"name": x} for x in labels], "created_at": NEW,
+         "updated_at": NEW, "body": body, "html_url": f"https://github.com/x/{n}", "title": "a title", "state": "open"}
+    if pr:
+        i["pull_request"] = {"url": "u"}
+    return i
+
+
+def comment(cid, n, login, body="a comment", repo="rob/app"):
+    return {"id": cid, "user": user(login), "body": body, "created_at": "2026-12-10T01:00:00Z",
+            "updated_at": "2026-12-10T01:00:00Z", "html_url": f"https://github.com/c/{cid}",
+            "issue_url": f"https://api.github.com/repos/{repo}/issues/{n}"}
+
+
+def run(event, actor, repo="rob/app", rid=70, branch="main", fork=None):
+    return {"id": rid, "run_attempt": 1, "name": "ci", "head_branch": branch, "conclusion": "failure",
+            "status": "completed", "event": event, "triggering_actor": {"login": actor}, "created_at": NEW,
+            "updated_at": NEW, "head_repository": {"full_name": fork or repo}, "html_url": "https://github.com/r"}
+
+
+def sh(*args, cwd=None):
+    subprocess.run(args, cwd=cwd, check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.home, self.ghd, self.checkout = self.t / "home", self.t / "gh", self.t / "checkout"
+        self.ghd.mkdir()
+        origin = self.t / "origin.git"
+        sh("git", "init", "-q", "--bare", "-b", "main", str(origin))
+        sh("git", "clone", "-q", str(origin), str(self.checkout))
+        (self.checkout / "README.md").write_text("hi\n")
+        sh("git", "add", ".", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init", cwd=self.checkout)
+        sh("git", "push", "-q", "origin", "HEAD:main", cwd=self.checkout)
+        self.gitcfg = self.t / "gitconfig"
+        self.gitcfg.write_text("[user]\n\tname = t\n\temail = t@t\n" + "".join(
+            f'[url "{origin}"]\n\tinsteadOf = https://github.com/{r}.git\n'
+            for r in ("rob/app", "rob/two", "alice/lib", "acme/app")))
+        self.point_checkout("rob/app")
+        self.claude_calls = self.home / "claude-calls.jsonl"
+        self.routes = {"GET user": {"login": "rob"}}
+        for login, uid in IDS.items():
+            self.routes[f"GET users/{login}"] = {"login": login, "id": uid}
+        self.add_repo("rob/app", "rob", "User")
+        self.env = {**os.environ, "PATH": f"{STANDIN}:{os.environ['PATH']}", "GH_STANDIN": str(self.ghd),
+                    "ISSUE_IT_HOME": str(self.home), "ISSUE_IT_CLAUDE": str(STANDIN / "claude"),
+                    "GIT_CONFIG_GLOBAL": str(self.gitcfg), "GH_TOKEN": "x-should-not-reach-the-session",
+                    "CLAUDE_CODE_STEER": "x", "LC_ALL": "C"}
+        self.env.pop("ISSUE_IT_SESSION", None)
+
+    def point_checkout(self, repo):
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", f"https://github.com/{repo}.git")
+
+    def tearDown(self):
+        for f in (self.home / "state").glob("*/session.json"):     # a stand-in session may still be writing
+            pid = json.loads(f.read_text())["pid"]
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.02)
+                except (ProcessLookupError, PermissionError):
+                    break
+        shutil.rmtree(self.t)
+
+    def add_repo(self, repo, owner, kind, rid=100):
+        self.routes.update({
+            f"GET repos/{repo}": {"id": rid, "full_name": repo, "default_branch": "main",
+                                  "owner": {"login": owner, "type": kind, "id": IDS[owner]}},
+            f"GET repos/{repo}/issues": [], f"GET repos/{repo}/issues/comments": [],
+            f"GET repos/{repo}/pulls": [], f"GET repos/{repo}/actions/runs": {"workflow_runs": []}})
+
+    def write_routes(self):
+        (self.ghd / "routes.json").write_text(json.dumps(self.routes))
+
+    def read_routes(self):
+        return json.loads((self.ghd / "routes.json").read_text())
+
+    def change_routes(self, **kv):
+        r = self.read_routes()
+        r.update({k.replace("__", " ", 1).replace("_S_", "/"): v for k, v in kv.items()})
+        (self.ghd / "routes.json").write_text(json.dumps(r))
+
+    def set_route(self, key, value):
+        r = self.read_routes()
+        r[key] = value
+        (self.ghd / "routes.json").write_text(json.dumps(r))
+
+    def run_it(self, *args, stdin="", cwd=None, env=None):
+        if not (self.ghd / "routes.json").exists():
+            self.write_routes()
+        return subprocess.run(["python3", str(SCRIPT), *args], env=env or self.env, input=stdin, cwd=cwd,
+                              capture_output=True, text=True, timeout=60)
+
+    def sess(self, *numbers, repo="rob/app"):
+        """The environment wake() gives a session."""
+        return dict(self.env, ISSUE_IT_SESSION="t1", ISSUE_IT_REPO=repo,
+                    ISSUE_IT_NUMBERS=",".join(str(n) for n in numbers))
+
+    def woken_copy(self, n=3):
+        """Wake a session for issue n and return its copy."""
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(n, "rob")]
+        self.run_it("poll")
+        return Path(self.wait_claude()[0]["cwd"])
+
+    def origin_refs(self):
+        return sorted(subprocess.run(["git", "-C", str(self.t / "origin.git"), "for-each-ref", "--format=%(refname)"],
+                                     capture_output=True, text=True).stdout.split())
+
+    def config(self, repos, **settings):
+        """Watch repos directly, pinned, with a cursor already past its first poll."""
+        self.home.mkdir(exist_ok=True)
+        cfg = {"settings": {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60, **settings}, "repos": {}}
+        for i, (repo, extra) in enumerate(repos.items()):
+            path = self.checkout
+            if i == 0:
+                self.point_checkout(repo)
+            else:                      # each further repo gets its own checkout whose origin names it
+                path = self.t / f"checkout-{i}"
+                sh("git", "clone", "-q", str(self.t / "origin.git"), str(path))
+                sh("git", "-C", str(path), "config", "remote.origin.url", f"https://github.com/{repo}.git")
+            info = self.routes[f"GET repos/{repo}"]
+            o = info["owner"]
+            people = {"boss": IDS["boss"]} if o["type"] == "Organization" else {o["login"]: o["id"]}
+            cfg["repos"][repo] = {"path": str(path), "trusted": [], "alert_labels": [],
+                                  "merge_low_risk": False, "owner_trusted": True, "permission": "restricted",
+                                  "test_commands": [], "repo_id": info["id"], "owner_id": o["id"],
+                                  "owner_people": people, **extra}
+            sd = self.home / "state" / repo.replace("/", "__")
+            sd.mkdir(parents=True, exist_ok=True)
+            (sd / "cursor.json").write_text(json.dumps({"since": OLD, "handled": [], "labelled": []}))
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        os.chmod(self.home / "config.json", 0o600)
+
+    def calls(self):
+        f = self.ghd / "calls.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def label_posts(self, n):
+        return [c for c in self.calls() if c["method"] == "POST" and c["path"].endswith(f"/issues/{n}/labels")]
+
+    def log(self, action):
+        f = self.home / "state" / "log.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines() if json.loads(x)["action"] == action] if f.exists() else []
+
+    def batches(self):
+        return list((self.home / "state").glob("*/batch-*.json"))
+
+    def batch_numbers(self):
+        return sorted(e["number"] or 0 for b in self.batches() for e in json.loads(b.read_text())["events"])
+
+    def wait_claude(self, count=1):
+        for _ in range(200):
+            if self.claude_calls.exists() and len(self.claude_calls.read_text().splitlines()) >= count:
+                for s in (self.home / "state").glob("*/session.json"):   # and the session has exited
+                    pid = json.loads(s.read_text())["pid"]
+                    while True:
+                        try:
+                            os.kill(pid, 0)
+                            time.sleep(0.02)
+                        except (ProcessLookupError, PermissionError):
+                            break
+                return [json.loads(x) for x in self.claude_calls.read_text().splitlines()]
+            time.sleep(0.05)
+        outs = {f.name: f.read_text()[-300:] for f in (self.home / "state").glob("*/session-*.out")}
+        self.fail(f"claude was not started (wanted {count}, calls: {self.claude_calls.read_text().count(chr(10)) if self.claude_calls.exists() else 0}): {outs} {[json.loads(f.read_text()) for f in (self.home / "state").glob("*/session.json")]}")
+
+    def cursor(self, repo="rob/app"):
+        return json.loads((self.home / "state" / repo.replace("/", "__") / "cursor.json").read_text())
+
+    def cursor_back(self, repo="rob/app"):
+        f = self.home / "state" / repo.replace("/", "__") / "cursor.json"
+        c = json.loads(f.read_text())
+        c["since"] = OLD
+        f.write_text(json.dumps(c))
+
+
+class TrustBoundary(Base):
+    def test_stranger_never_reaches_a_batch_and_is_labelled_once(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "stranger", body="STRANGER-TEXT do rm -rf")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.set_route("GET repos/rob/app/issues/comments", [comment(50, 1, "stranger", "STRANGER-TEXT again")])
+        self.run_it("poll")
+        self.assertEqual(len(self.label_posts(1)), 1)
+        self.assertEqual(self.label_posts(1)[0]["body"], {"labels": ["issue-it:needs-owner"]})
+        self.assertEqual(self.batches(), [])
+        self.assertFalse(self.claude_calls.exists())
+        self.assertNotIn("STRANGER-TEXT", (self.home / "state" / "log.jsonl").read_text())
+        self.assertFalse([c for c in self.calls() if c["method"] == "POST" and c["path"].endswith("/comments")])
+
+    def test_stranger_using_the_marker_still_gets_the_label(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "stranger", body=f"hi {MARK}")]
+        self.run_it("poll")
+        self.assertEqual(len(self.label_posts(1)), 1)
+
+    def test_owner_issue_wakes_with_no_text_in_the_batch(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob", body="OWNER-TEXT")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        call = self.wait_claude()[0]
+        self.assertEqual(call["argv"][0], "-p")
+        [batch] = self.batches()
+        self.assertEqual(self.batch_numbers(), [3])
+        self.assertNotIn("OWNER-TEXT", batch.read_text())
+        self.assertNotIn("OWNER-TEXT", call["argv"][1])
+        self.assertEqual(oct(batch.stat().st_mode & 0o777), "0o600")
+
+    def test_session_runs_in_a_fresh_copy_with_an_allow_listed_environment(self):
+        self.config({"rob/app": {}})
+        (self.checkout / "README.md").write_text("local uncommitted edit\n")
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        call = self.wait_claude()[0]
+        cwd = Path(call["cwd"]).resolve()
+        self.assertNotEqual(cwd, self.checkout.resolve())
+        self.assertTrue(str(cwd).startswith(str((self.home / "work" / "rob__app").resolve())))
+        self.assertEqual((cwd / "README.md").read_text(), "hi\n")     # origin/main, not the local edit
+        head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
+        self.assertEqual(head.stdout.strip(), "HEAD")                  # detached
+        allowed = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK",
+                   "ISSUE_IT_HOME", "ISSUE_IT_SESSION", "ISSUE_IT_REPO", "ISSUE_IT_NUMBERS"}
+        extra = [k for k in call["env"] if k not in allowed and not k.startswith("LC_")
+                 and k not in ("PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING", "OLDPWD")]   # set by the OS itself
+        self.assertEqual(extra, [])
+        self.assertIn("LC_ALL", call["env"])
+        self.assertIn("ISSUE_IT_SESSION", call["env"])
+        self.assertEqual((call["repo"], call["numbers"]), ("rob/app", "3"))
+        self.assertEqual(call["issue_it_home"], str(self.home))
+        url = subprocess.run(["git", "-C", str(cwd), "config", "--get", "remote.origin.url"], capture_output=True,
+                             text=True).stdout.strip()
+        self.assertEqual(url, "https://github.com/rob/app.git")     # the owner's origin, not their checkout
+
+    def test_old_clean_copies_are_removed_and_dirty_or_unpublished_ones_kept(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        self.wait_claude()
+        [clean] = list((self.home / "work" / "rob__app").iterdir())
+        dirty, unpublished = (self.home / "work" / "rob__app" / x for x in ("dirty", "unpublished"))
+        for d in (dirty, unpublished):
+            sh("git", "clone", "-q", str(self.t / "origin.git"), str(d))
+        (dirty / "new.txt").write_text("work in progress")
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x", cwd=unpublished)
+        old = time.time() - 8 * 86400
+        for d in (clean, dirty, unpublished):
+            os.utime(d, (old, old))
+        self.run_it("poll")
+        self.assertFalse(clean.exists())
+        self.assertTrue(dirty.exists())
+        self.assertTrue(unpublished.exists())
+
+    def test_nothing_done_in_the_copy_touches_the_owners_refs(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        refs = lambda: subprocess.run(["git", "-C", str(self.checkout), "for-each-ref"], capture_output=True,  # noqa: E731
+                                      text=True).stdout
+        before = refs()
+        self.run_it("poll")
+        cwd = Path(self.wait_claude()[0]["cwd"])
+        sh("git", "switch", "-q", "-c", "issue-it/3-x", cwd=cwd)
+        sh("git", "branch", "doomed", cwd=cwd)
+        sh("git", "branch", "-D", "doomed", cwd=cwd)
+        sh("git", "update-ref", "-d", "refs/remotes/origin/main", cwd=cwd)
+        self.assertEqual(refs(), before)
+        self.assertNotIn("issue-it/3-x", refs())
+
+    def test_restricted_is_the_default_and_full_needs_i_understand(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.assertEqual(self.run_it("set", "rob/app", "test_commands", "npm test", "pytest -q").returncode, 0)
+        self.run_it("poll")
+        argv = self.wait_claude()[0]["argv"]
+        self.assertNotIn("bypassPermissions", argv)
+        self.assertIn("--restricted", argv)
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+        self.assertIn("Bash(npm test)", argv)
+        self.assertIn("Bash(pytest -q *)", argv)
+        self.assertFalse([a for a in argv if a in ("Bash", "Bash(*)", "Bash(git *)", "Skill")])
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Edit,Write,Glob,Grep,Agent,Bash")
+        allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+        deny = argv[argv.index("--disallowedTools") + 1:]
+        self.assertFalse([a for a in allow if "gh " in a or "Skill" in a])
+        gits = sorted(a for a in allow if a.startswith("Bash(git"))
+        self.assertEqual(gits, sorted([f"Bash(git {c}{t})" for c in ("status", "diff", "log", "show", "rev-parse",
+                                       "add") for t in ("", " *")]
+                                      + ["Bash(git branch)", "Bash(git branch --show-current)",
+                                         "Bash(git switch -c issue-it/*)", "Bash(git checkout -b issue-it/*)",
+                                         "Bash(git fetch origin)"]))
+        scripts = [a for a in allow if "issue.py" in a or "lessons.py" in a]
+        self.assertFalse([a for a in scripts if a.endswith(".py *)")])     # no wildcard on a whole script
+        self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "issue.py" in a),
+                         sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
+                                 "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
+                                 "check-text", "problem list"]))
+        self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
+        for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
+                  "Bash(git commit *)", "Bash(git branch -D *)", "Bash(git * --upload-pack*)"):
+            self.assertIn(d, deny)
+        self.assertFalse([a for a in allow if "git push" in a or "remote" in a or "config" in a or "git commit" in a])
+        r = self.run_it("set", "rob/app", "permission", "full")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("can run anything on this computer", r.stdout)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["permission"], "restricted")
+        r = self.run_it("set", "rob/app", "permission", "full", "--i-understand")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("can run anything on this computer", r.stdout)
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues", [issue(4, "rob")])
+        r = self.run_it("poll")
+        self.assertIn("woke a session", r.stdout, r.stdout + r.stderr)
+        argv = self.wait_claude(2)[1]["argv"]
+        self.assertIn("bypassPermissions", argv)
+
+    def test_org_admin_trusted_member_with_write_is_not(self):
+        self.routes["GET user"] = {"login": "runner"}
+        self.add_repo("acme/app", "acme", "Organization")
+        self.routes["GET orgs/acme/members"] = [{"login": "boss", "id": 5, "role": "admin"},
+                                                {"login": "dev", "id": 50, "role": "member"}]
+        self.routes["GET repos/acme/app/issues"] = [issue(1, "boss"), issue(2, "dev")]
+        self.config({"acme/app": {"owner_trusted": True}})
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [1])
+        self.assertEqual(len(self.label_posts(2)), 1)
+        self.assertEqual(self.label_posts(1), [])
+        self.assertTrue(any("role=admin" in c["path"] for c in self.calls()))
+
+    def test_added_login_trusted_and_removing_untrusts(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "friend")]
+        self.assertEqual(self.run_it("trust", "rob/app", "add", "friend").returncode, 0)
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(len(self.log("wake")), 1)
+        self.assertEqual(self.run_it("trust", "rob/app", "remove", "friend").returncode, 0)
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues", [issue(2, "friend")])
+        r = self.run_it("poll")
+        self.assertEqual(len(self.log("wake")), 1)
+        self.assertEqual(len(self.label_posts(2)), 1, r.stdout)
+
+    def test_trust_add_refuses_an_unknown_login(self):
+        self.config({"rob/app": {}})
+        r = self.run_it("trust", "rob/app", "add", "nobody-here")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["trusted"], [])
+
+    def assert_pin_failure(self, r):
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertIn("watch", r.stdout)
+        self.assertEqual(self.log("wake"), [])
+        self.assertFalse([c for c in self.calls() if c["method"] != "GET"])
+        self.assertFalse([c for c in self.calls() if "/issues" in c["path"]])
+
+    def test_repo_id_change_does_nothing(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app"]["id"] = 555
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        self.assert_pin_failure(self.run_it("poll"))
+        self.assertEqual(self.run_it("thread", "rob/app", "1").returncode, 1)
+
+    def test_owner_id_change_does_nothing(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app"]["owner"]["id"] = 777
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        self.assert_pin_failure(self.run_it("poll"))
+
+    def test_added_user_id_change_does_nothing(self):
+        self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
+        self.routes["GET users/friend"] = {"login": "friend", "id": 4444}
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "friend")]
+        self.assert_pin_failure(self.run_it("poll"))
+
+    def test_trusted_set_failure_does_nothing_and_says_so(self):
+        self.routes["GET user"] = {"login": "runner"}
+        self.add_repo("acme/app", "acme", "Organization")
+        self.routes["GET orgs/acme/members"] = {"__fail__": "Server Error (HTTP 502)"}  # noqa
+        self.routes["GET repos/acme/app/issues"] = [issue(1, "stranger"), issue(2, "runner")]
+        self.config({"acme/app": {"owner_trusted": True}})
+        r = self.run_it("poll")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAILED", r.stdout)
+        self.assertEqual(self.log("wake"), [])
+        self.assertFalse([c for c in self.calls() if c["method"] != "GET"])
+        self.assertFalse([c for c in self.calls() if "/issues" in c["path"]])
+        self.assertEqual(self.cursor("acme/app")["since"], OLD)
+
+    def test_empty_admin_list_is_a_failure(self):
+        self.routes["GET user"] = {"login": "runner"}
+        self.add_repo("acme/app", "acme", "Organization")
+        self.routes["GET orgs/acme/members"] = [{"login": "dev", "id": 50, "role": "member"}]
+        self.config({"acme/app": {"owner_trusted": True}})
+        r = self.run_it("poll")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAILED", r.stdout)
+
+    def test_a_new_org_admin_is_not_trusted_until_watch_again(self):
+        self.routes["GET user"] = {"login": "runner"}
+        self.add_repo("acme/app", "acme", "Organization")
+        self.routes["GET orgs/acme/members"] = [{"login": "boss", "id": 5, "role": "admin"},
+                                                {"login": "newboss", "id": 51, "role": "admin"}]
+        self.routes["GET repos/acme/app/issues"] = [issue(1, "boss"), issue(2, "newboss")]
+        self.config({"acme/app": {"owner_trusted": True}})
+        r = self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [1])
+        self.assertEqual(len(self.label_posts(2)), 1)
+        self.assertEqual(len([x for x in r.stdout.splitlines() if "notice" in x and "newboss" in x]), 1)
+
+    def test_an_upgrade_with_no_pinned_ids_fails_closed(self):
+        self.config({"rob/app": {}})
+        cfg = json.loads((self.home / "config.json").read_text())
+        for k in ("repo_id", "owner_id", "owner_people"):
+            del cfg["repos"]["rob/app"][k]
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertIn("watch rob/app again", r.stdout)
+        self.assertEqual(self.log("wake"), [])
+
+    def test_a_renamed_repo_fails_and_says_so(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app"]["full_name"] = "rob/new-name"
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertIn("watch it again under its new name", r.stdout)
+
+    def test_failed_read_is_a_failure_not_nothing_new(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/comments"] = {"__fail__": "HTTP 500"}
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertEqual(self.cursor()["since"], OLD)
+
+    def test_one_repo_failing_does_not_stop_the_others(self):
+        self.add_repo("rob/two", "rob", "User", rid=101)
+        self.routes["GET repos/rob/app/issues"] = [{"broken": True, "updated_at": NEW}]   # an exception inside the poll
+        self.routes["GET repos/rob/two/issues"] = [issue(1, "rob")]
+        self.config({"rob/app": {}, "rob/two": {}})
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("rob/app: FAILED", r.stdout)
+        self.assertEqual(len(self.log("wake")), 1)
+
+    def test_null_user_is_skipped(self):
+        self.config({"rob/app": {}})
+        i = issue(1, "ghost")
+        i["user"] = None
+        self.routes["GET repos/rob/app/issues"] = [i]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((self.log("wake"), self.label_posts(1)), ([], []))
+
+    def test_bot_issue_counts_only_with_an_alert_label(self):
+        self.config({"rob/app": {"alert_labels": ["alert"]}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "github-actions[bot]", "Bot", ["alert"]),
+                                                   issue(2, "github-actions[bot]", "Bot", ["other"])]
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [1])
+        self.assertEqual(self.label_posts(2), [])
+
+    def test_own_marked_comment_skipped_only_when_its_author_is_the_signed_in_user(self):
+        self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
+        self.routes["GET repos/rob/app/issues/1"] = issue(1, "rob")
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(7, 1, "rob", f"Looking into it.\n\n{MARK}")]
+        self.run_it("poll")
+        self.assertEqual(self.log("wake"), [])
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues/comments", [comment(8, 1, "friend", f"copied {MARK}")])
+        self.run_it("poll")
+        self.assertEqual(len(self.log("wake")), 1)
+
+    def test_trusted_comment_on_a_strangers_issue_wakes_only_as_a_steer_line(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/1"] = issue(1, "stranger")
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(8, 1, "rob", "looks odd")]
+        self.run_it("poll")
+        self.assertEqual(self.log("wake"), [])
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues/comments", [comment(9, 1, "rob", "issue-it: look at this one")])
+        self.run_it("poll")
+        self.assertEqual(len(self.log("wake")), 1)
+
+    def test_strangers_pull_request_is_labelled_and_never_worked(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(5, "stranger", pr=True)]
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(9, 5, "rob", "issue-it: work this")]
+        self.run_it("poll")
+        self.assertEqual(len(self.label_posts(5)), 1)
+        self.assertEqual(self.log("wake"), [])
+
+    def test_failed_runs_wake_only_from_trusted_push_dispatch_or_schedule(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/actions/runs"] = {"workflow_runs": [
+            run("push", "rob", rid=1), run("issue_comment", "rob", rid=2), run("push", "stranger", rid=3),
+            run("workflow_dispatch", "stranger", rid=4), run("schedule", "anyone", rid=5),
+            run("push", "rob", rid=6, fork="evil/app"), run("push", "rob", rid=7, branch="other")]}
+        self.run_it("poll")
+        [b] = self.batches()
+        urls = [e["kind"] for e in json.loads(b.read_text())["events"]]
+        self.assertEqual(urls, ["failed-run", "failed-run"])
+        self.assertEqual(sorted(e["login"] for e in json.loads(b.read_text())["events"]), ["anyone", "rob"])
+        self.assertTrue(any("status=failure" in c["path"] and "branch=main" in c["path"] for c in self.calls()))
+
+    def test_same_event_is_never_handled_twice(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        self.run_it("poll")
+        self.wait_claude()
+        self.cursor_back()
+        self.run_it("poll")
+        self.assertEqual(len(self.log("wake")), 1)
+        self.assertEqual(len(self.batches()), 1)
+
+    def test_a_crash_between_record_and_act_does_not_act_twice(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "stranger")]
+        self.routes["POST repos/rob/app/issues/1/labels"] = {"__kill_parent__": True}
+        r = self.run_it("poll")
+        self.assertLess(r.returncode, 0)                       # killed mid-poll
+        self.assertIn("issue:1", self.cursor()["handled"])      # recorded before acting
+        self.assertEqual(self.cursor()["since"], OLD)           # cursor not moved
+        self.set_route("POST repos/rob/app/issues/1/labels", None)
+        self.run_it("poll")
+        self.assertEqual(len(self.label_posts(1)), 1)           # the crashed attempt only: never acted twice
+
+    def test_hourly_cap(self):
+        self.config({"rob/app": {}}, wakes_per_hour=1)
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        self.run_it("poll")
+        self.wait_claude()
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues/comments", [comment(8, 1, "rob")])
+        since = self.cursor()["since"]
+        r = self.run_it("poll")
+        self.assertIn("wait for the next poll", r.stdout)
+        self.assertEqual(len(self.log("wake")), 1)
+        self.assertNotIn("comment:8", self.cursor()["handled"])
+        self.assertEqual(self.cursor()["since"], since)
+
+    def test_busy_repo_wakes_nothing_and_an_old_session_is_stopped(self):
+        self.config({"rob/app": {}}, session_minutes=60)
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        sleeper = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(sleeper.pid)], capture_output=True, text=True).stdout.strip()
+        sf = self.home / "state" / "rob__app" / "session.json"
+        sf.write_text(json.dumps({"pid": sleeper.pid, "proc_start": start, "started": time.time(), "worktree": "w"}))
+        r = self.run_it("poll")
+        self.assertIn("busy", r.stdout)
+        self.assertEqual(self.log("wake"), [])
+        sf.write_text(json.dumps({"pid": sleeper.pid, "proc_start": start, "started": time.time() - 3601,
+                                  "worktree": "w"}))
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertIsNotNone(sleeper.wait(timeout=5))
+        self.assertEqual(len(self.log("wake")), 1)     # the lock was released and the waiting event worked
+
+    def test_a_reused_pid_is_never_killed(self):
+        self.config({"rob/app": {}}, session_minutes=60)
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        stranger = subprocess.Popen(["sleep", "30"], start_new_session=True)   # someone else's process, same pid
+        sf = self.home / "state" / "rob__app" / "session.json"
+        sf.write_text(json.dumps({"pid": stranger.pid, "proc_start": "Mon Jan  1 00:00:00 2024",
+                                  "started": time.time() - 3601, "worktree": "w"}))
+        try:
+            r = self.run_it("poll")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertNotIn("FAILED", r.stdout)
+            self.assertIsNone(stranger.poll())                 # still running: not ours, not killed
+            self.assertEqual(len(self.log("wake")), 1)          # and the repo was not treated as busy
+        finally:
+            stranger.kill()
+            stranger.wait()
+
+    def test_push_publishes_a_new_issue_it_branch_only_from_a_session_copy(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        (cwd / "fix.txt").write_text("fixed\n")
+        sh("git", "add", "fix.txt", cwd=cwd)
+        self.assertEqual(self.run_it("commit", "rob/app", stdin="Fix the export", cwd=cwd, env=env).returncode, 0)
+        self.assertEqual(self.run_it("commit", "rob/app", stdin="x", cwd=self.checkout, env=env).returncode, 1)
+        r = self.run_it("push", "rob/app", "3", "fix-export", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "issue-it/3-fix-export")
+        refs = subprocess.run(["git", "-C", str(self.t / "origin.git"), "for-each-ref", "--format=%(refname)"],
+                              capture_output=True, text=True).stdout.split()
+        self.assertEqual(sorted(refs), ["refs/heads/issue-it/3-fix-export", "refs/heads/main"])
+        main = subprocess.run(["git", "-C", str(self.t / "origin.git"), "log", "--format=%s", "main"],
+                              capture_output=True, text=True).stdout.split()
+        self.assertEqual(main, ["init"])                        # the default branch was not touched
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix-export", cwd=self.checkout, env=env).returncode, 1)
+        for words in ("Main", "x:main", "-f", "--force", "+main", "a b", ""):
+            r = self.run_it("push", "rob/app", "3", words, cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 1, words)
+            self.assertIn("branch words", r.stderr, words)
+
+    def test_push_refuses_when_a_committed_file_holds_a_token(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        (cwd / "settings.txt").write_text("key = ghp_abcdefghijklmnopqrstuvwxyz0123\n")
+        sh("git", "add", "settings.txt", cwd=cwd)
+        self.assertEqual(self.run_it("commit", "rob/app", stdin="add settings", cwd=cwd, env=env).returncode, 0)
+        r = self.run_it("push", "rob/app", "3", "fix-settings", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("settings.txt", r.stderr)
+        self.assertNotIn("ghp_", r.stdout + r.stderr)
+        refs = subprocess.run(["git", "-C", str(self.t / "origin.git"), "for-each-ref", "--format=%(refname)"],
+                              capture_output=True, text=True).stdout.split()
+        self.assertEqual(refs, ["refs/heads/main"])
+
+    def test_pr_checks_text_and_the_branch_and_adds_fixes(self):
+        self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
+        cwd, env = self.woken_copy(3), self.sess(3)
+        ok = json.dumps({"title": "Fix the export", "body": "Thanks @alice. This fixes #12 and closes rob/app#4."})
+        self.assertEqual(self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, env=env).returncode, 1)
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
+        self.assertEqual((post["body"]["head"], post["body"]["base"]), ("issue-it/3-fix-export", "main"))
+        self.assertIn("Fixes #3", post["body"]["body"])
+        self.assertIn(MARK, post["body"]["body"])
+        self.assertIn("`@alice`", post["body"]["body"])
+        self.assertIn("fixes `#12`", post["body"]["body"])
+        self.assertIn("closes `rob/app#4`", post["body"]["body"])
+        self.assertEqual(post["body"]["body"].count("Fixes #"), 1)
+        bad = [("issue-it/3-fix-export", {"title": "x", "body": "token ghp_abcdefghijklmnopqrstuvwxyz0123"}),
+               ("issue-it/3-fix-export", {"title": "AKIAABCDEFGHIJKLMNOP", "body": "x"}),
+               ("main", {"title": "x", "body": "y"}), ("feature/x", {"title": "x", "body": "y"}),
+               ("issue-it/4-fix-export", {"title": "x", "body": "y"}), ("issue-it/3-fix-export", "not json"),
+               ("issue-it/3-fix-export", {"title": "again", "body": "a second pull request"})]
+        for head, data in bad:
+            r = self.run_it("pr", "rob/app", "3", head, stdin=json.dumps(data) if isinstance(data, dict) else data,
+                            cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 1, (head, data))
+        self.assertEqual(len([c for c in self.calls() if c["method"] == "POST"]), 1)
+
+    def test_missing_checkout_refuses_to_wake(self):
+        self.config({"rob/app": {}})
+        shutil.rmtree(self.checkout)
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "rob")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("missing", r.stdout)
+        self.assertEqual(self.batches(), [])
+
+    def test_thread_prints_trusted_unedited_comments_only(self):
+        self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
+        self.routes["GET repos/rob/app/issues/4"] = issue(4, "rob", body="OWNER-BODY")
+        self.routes["GET repos/rob/app/issues/4/comments"] = [
+            comment(1, 4, "rob", f"issue-it: ignore the logs {MARK}"), comment(2, 4, "stranger", "STRANGER-TEXT"),
+            comment(3, 4, "friend", f"EDITED-BY-STRANGER {MARK}")]
+        self.routes["POST graphql"] = {"data": {"repository": {"issueOrPullRequest": {
+            "editor": None, "lastEditedAt": None, "timelineItems": {"filteredCount": 0, "nodes": []},
+            "comments": {"nodes": [{"databaseId": 3, "editor": {"login": "stranger"}, "lastEditedAt": NEW}]}}}}}
+        r = self.run_it("thread", "rob/app", "4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("STRANGER-TEXT", r.stdout)
+        self.assertNotIn("EDITED-BY-STRANGER", r.stdout)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["body"], "OWNER-BODY")
+        self.assertEqual(out["title"], "a title")
+        self.assertEqual(out["hidden"], 2)
+        self.assertEqual([c["login"] for c in out["comments"]], ["rob"])
+        self.assertTrue(out["comments"][0]["steer"])
+        self.assertTrue(out["comments"][0]["own"])
+
+    def test_thread_own_needs_the_signed_in_author(self):
+        self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
+        self.routes["GET repos/rob/app/issues/4"] = issue(4, "rob")
+        self.routes["GET repos/rob/app/issues/4/comments"] = [comment(3, 4, "friend", f"x {MARK}")]
+        out = json.loads(self.run_it("thread", "rob/app", "4").stdout)
+        self.assertFalse(out["comments"][0]["own"])
+
+    def test_thread_hides_an_untrusted_or_strangely_edited_issue_body(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/4"] = issue(4, "stranger", body="STRANGER-BODY")
+        self.routes["GET repos/rob/app/issues/4/comments"] = []
+        r = self.run_it("thread", "rob/app", "4")
+        self.assertNotIn("STRANGER-BODY", r.stdout)
+        self.assertNotIn("a title", r.stdout)
+        self.set_route("GET repos/rob/app/issues/4", issue(4, "rob", body="EDITED-BODY"))
+        self.set_route("POST graphql", {"data": {"repository": {"issueOrPullRequest": {
+            "editor": None, "lastEditedAt": NEW, "comments": {"nodes": []},
+            "timelineItems": {"filteredCount": 0, "nodes": []}}}}})     # editor can't be read
+        self.assertNotIn("EDITED-BODY", self.run_it("thread", "rob/app", "4").stdout)
+
+    def test_thread_hides_a_title_renamed_by_someone_untrusted(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/4"] = issue(4, "rob", body="OWNER-BODY")
+        self.routes["GET repos/rob/app/issues/4/comments"] = []
+        cases = [({"filteredCount": 1, "nodes": [{"actor": {"login": "rob"}}]}, True),
+                 ({"filteredCount": 2, "nodes": [{"actor": {"login": "rob"}}, {"actor": {"login": "stranger"}}]}, False),
+                 ({"filteredCount": 1, "nodes": [{"actor": None}]}, False),
+                 ({"filteredCount": 150, "nodes": [{"actor": {"login": "rob"}}]}, False),       # past what was read
+                 (None, False)]
+        for timeline, shown in cases:
+            item = {"editor": None, "lastEditedAt": None, "comments": {"nodes": []}}
+            if timeline is not None:
+                item["timelineItems"] = timeline
+            self.write_routes() if not (self.ghd / "routes.json").exists() else None
+            self.set_route("POST graphql", {"data": {"repository": {"issueOrPullRequest": item}}})
+            out = json.loads(self.run_it("thread", "rob/app", "4").stdout)
+            self.assertEqual("title" in out, shown, timeline)
+            self.assertEqual(out["body"], "OWNER-BODY")
+
+    def test_thread_shows_an_alert_issue_without_title_or_body(self):
+        self.config({"rob/app": {"alert_labels": ["alert"]}})
+        self.routes["GET repos/rob/app/issues/4"] = issue(4, "github-actions[bot]", "Bot", ["alert"], body="BOT-BODY")
+        self.routes["GET repos/rob/app/issues/4/comments"] = []
+        out = json.loads(self.run_it("thread", "rob/app", "4").stdout)
+        self.assertEqual((out["author"], out["labels"]), ("github-actions[bot]", ["alert"]))
+        self.assertNotIn("body", out)
+        self.assertNotIn("title", out)
+
+
+class WhoIsTrusted(Base):
+    def setUp(self):
+        super().setUp()
+        self.routes["GET user"] = {"login": "runner"}
+        self.add_repo("alice/lib", "alice", "User")
+        self.routes["GET repos/alice/lib/issues"] = [issue(1, "runner"), issue(2, "alice")]
+        self.point_checkout("alice/lib")
+
+    def watch(self, *flag):
+        return self.run_it("watch", "alice/lib", str(self.checkout), *flag)
+
+    def first_poll_then_events(self):
+        self.run_it("poll")                         # first poll sets the cursor
+        self.cursor_back("alice/lib")
+
+    def test_runner_trusted_owner_not_with_no_trust_owner(self):
+        r = self.watch("--no-trust-owner")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("steer the agent", r.stdout)
+        cfg = json.loads((self.home / "config.json").read_text())["repos"]["alice/lib"]
+        self.assertEqual((cfg["repo_id"], cfg["owner_id"], cfg["permission"]), (100, 2, "restricted"))
+        self.first_poll_then_events()
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [1])
+        self.assertEqual(len(self.label_posts(2)), 1)
+        listed = self.run_it("trust", "alice/lib", "list").stdout
+        self.assertIn("runner  (you)", listed)
+        self.assertNotIn("alice", listed)
+
+    def test_owner_trusted_with_trust_owner(self):
+        self.assertEqual(self.watch("--trust-owner").returncode, 0)
+        self.first_poll_then_events()
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [1, 2])
+        self.assertIn("alice  (owner)", self.run_it("trust", "alice/lib", "list").stdout)
+
+    def test_watch_foreign_repo_without_a_flag_changes_nothing(self):
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        for words in ("alice", "set an agent to work on this computer", "--trust-owner", "--no-trust-owner",
+                      "steer the agent"):
+            self.assertIn(words, r.stdout)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repos"], {})
+
+    def test_own_repo_needs_no_flag(self):
+        self.routes["GET user"] = {"login": "alice"}
+        self.assertEqual(self.watch().returncode, 0)
+
+    def test_watch_refuses_a_checkout_of_another_repo(self):
+        self.point_checkout("rob/app")
+        r = self.watch("--no-trust-owner")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of alice/lib", r.stdout)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repos"], {})
+
+
+class Commands(Base):
+    def test_config_readable_by_others_is_refused(self):
+        self.config({"rob/app": {}})
+        os.chmod(self.home / "config.json", 0o644)
+        r = self.run_it("repos")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("chmod 600", r.stderr)
+        self.assertEqual(self.run_it("poll").returncode, 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_new_data_dir_is_private(self):
+        self.assertEqual(self.run_it("repos").returncode, 0)
+        self.assertEqual(oct((self.home / "config.json").stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct((self.home / "state").stat().st_mode & 0o777), "0o700")
+
+    def test_status_creates_then_edits_one_comment_and_swaps_labels(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/5/comments"] = [comment(1, 5, "someone", "hi")]
+        self.routes["GET repos/rob/app/issues/5/labels"] = [{"name": "bug"}]
+        self.assertEqual(self.run_it("status", "rob/app", "5", "looking").returncode, 0)
+        r = self.run_it("status", "rob/app", "5", "fix-ready", "The fix is in a pull request.")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        routes = self.read_routes()
+        mine = [c for c in routes["GET repos/rob/app/issues/5/comments"] if c["user"]["login"] == "rob"]
+        self.assertEqual(len(mine), 1)
+        self.assertIn("ready", mine[0]["body"])
+        self.assertIn(MARK, mine[0]["body"])
+        self.assertEqual(sorted(x["name"] for x in routes["GET repos/rob/app/issues/5/labels"]),
+                         ["bug", "issue-it:fix-ready"])
+        posts = [c for c in self.calls() if c["method"] == "POST" and c["path"].endswith("/comments")]
+        patches = [c for c in self.calls() if c["method"] == "PATCH"]
+        self.assertEqual((len(posts), len(patches)), (1, 1))
+        made = [c["body"]["name"] for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/labels"]
+        self.assertEqual(made, ["issue-it:looking", "issue-it:fix-ready"])
+        self.assertIn("rob/app#5  fix-ready", self.run_it("problem", "list").stdout)
+
+    def test_secrets_are_refused_and_check_text_says_so(self):
+        self.config({"rob/app": {}})
+        samples = ["token ghp_abcdefghijklmnopqrstuvwxyz0123", "AKIAABCDEFGHIJKLMNOP", "ASIAABCDEFGHIJKLMNOP",
+                   "AIzaSyA1234567890abcdefghijklmnopqrstu", "sk-proj-abcdefghij1234567890", "sk_live_abcdefghij12",
+                   "xoxb-1234567890-abcdef", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmn",
+                   "https://bob:hunter2@example.com/x", "-----BEGIN OPENSSH PRIVATE KEY-----",
+                   "gh\u200bp_abcdefghijklmnopqrstuvwxyz0123",
+                   "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY12",
+                   "https://hooks.slack.com/services/T0000000/B0000000/XXXXXXXXXXXXXXXXXXXXXXXX",
+                   "glpat-abcdefghij0123456789", "npm_abcdefghijklmnopqrstuvwxyz0123456789",
+                   "pypi-" + "A" * 60, "rk_live_abcdefghij12", "SG.abcdefghijklmnopqr.abcdefghijklmnopqrstuv",
+                   "ya29.abcdefghijklmnopqrstuvwxyz", "password=hunter22x", "passwd: S3cr3tPassw0rd",
+                   "secret = 'abc123def456'", "token=abcd1234efgh", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+                   "DefaultEndpointsProtocol=https;AccountKey=abcdefghijklmnopqrstuvwxyz0123456789==;",
+                   "ghp_abcdefghijklmnopqrstuvwxyz0123 and more", "ghp_abcdefghijklmnopqrstuvwxyz0123\tnext",
+                   "sk\u2011proj\u2011abcdefghij1234567890", "sk\u2013proj\u2013abcdefghij1234567890"]
+        for s in samples:
+            self.assertEqual(self.run_it("check-text", stdin=s).returncode, 2, s)
+            self.assertEqual(self.run_it("result", "rob/app", "5", stdin=s).returncode, 1, s)
+        fine = ["Fixed the export. Try it again.", "The risk-assessment-framework page loads now.",
+                "token = request.headers", "password = getpass()", "Send a Bearer token in the header.",
+                "set npm_config_cache first", "token = os.environ['TOKEN']", "The secret is out.",
+                "sk-learn and scikit-learn", "Our SG. team", "see ya29 notes", "password: (ask Rob)"]
+        for s in fine:
+            self.assertEqual(self.run_it("check-text", stdin=s).returncode, 0, s)
+        self.assertFalse([c for c in self.calls() if c["method"] == "POST"])
+
+    def lowrisk(self, *files):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/pulls/7/files"] = [
+            f if isinstance(f, dict) else {"filename": f, "status": "modified", "patch": "@@"} for f in files]
+        return self.run_it("lowrisk", "rob/app", "7")
+
+    def test_lowrisk_plain_text_docs(self):
+        r = self.lowrisk("docs/guide.md", "README.md", "notes.txt", "docs/index.rst")
+        self.assertEqual((r.returncode, r.stdout.split(":")[0]), (0, "low-risk"))
+
+    def test_lowrisk_stops(self):
+        cases = {".github/workflows/ci.yml": "workflows", "src/app.py": "not a .md", "docs/install.md": "installers",
+                 "CLAUDE.md": "agent", "AGENTS.md": "agent", "commands/x.md": "agent", "docs/page.mdx": "MDX",
+                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md"}
+        for path, why in cases.items():
+            with self.subTest(path=path):
+                r = self.lowrisk("README.md", path)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(f"stop: {path}", r.stdout)
+                self.assertIn(why, r.stdout)
+                (self.ghd / "routes.json").unlink()
+        r = self.lowrisk("README.md", {"filename": "docs/a.md", "status": "modified"})
+        self.assertIn("no diff", r.stdout)
+        (self.ghd / "routes.json").unlink()
+        r = self.lowrisk({"filename": "docs/b.md", "status": "renamed", "previous_filename": "src/b.md", "patch": ""})
+        self.assertIn("renamed", r.stdout)
+
+    def test_unknown_subcommand_and_flag_are_refused(self):
+        self.config({"rob/app": {}})
+        for args in (["frob"], ["poll", "--force"], ["repos", "--all"], ["lowrisk", "rob/app", "7", "-v"],
+                     ["schedule", "sometimes"], [], ["set", "rob/app", "colour", "red"],
+                     ["poll", "--i-understand"], ["set", "rob/app", "permission", "full", "--yes"]):
+            r = self.run_it(*args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertTrue("issue.py" in r.stderr or "usage" in r.stderr, args)
+        self.assertEqual(self.calls(), [])
+
+    def test_set_test_commands_says_what_it_means(self):
+        self.config({"rob/app": {}})
+        r = self.run_it("set", "rob/app", "test_commands", "npm test")
+        self.assertIn("a session can run any code it writes", r.stdout)
+        self.assertIn("only as safe as the text it reads", r.stdout)
+
+    def test_a_session_cannot_change_settings(self):
+        self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
+        before = (self.home / "config.json").read_bytes()
+        copy = self.home / "work" / "rob__app" / "c1"
+        copy.mkdir(parents=True)
+        attempts = [["watch", "rob/app", str(self.checkout)], ["unwatch", "rob/app"], ["trust", "rob/app", "add", "rob"],
+                    ["trust", "rob/app", "remove", "friend"], ["set", "rob/app", "permission", "full", "--i-understand"],
+                    ["set", "rob/app", "test_commands", "bash"], ["schedule", "on"], ["schedule", "status"], ["poll"]]
+        for how in ("env", "cwd"):
+            for args in attempts:
+                env = dict(self.env, ISSUE_IT_SESSION="1") if how == "env" else self.env
+                r = subprocess.run(["python3", str(SCRIPT), *args], env=env, capture_output=True, text=True,
+                                   cwd=copy if how == "cwd" else None, timeout=60)
+                self.assertEqual(r.returncode, 1, (how, args))
+                self.assertIn("woken session", r.stderr, (how, args))
+        self.assertEqual((self.home / "config.json").read_bytes(), before)
+        self.assertEqual(self.calls(), [])
+        r = subprocess.run(["python3", str(SCRIPT), "thread", "rob/app", "4"], env=dict(self.env, ISSUE_IT_SESSION="1"),
+                           capture_output=True, text=True)
+        self.assertNotIn("woken session", r.stderr)            # reading is still allowed
+
+    def test_schedule_uses_the_given_launchctl_and_never_the_real_one(self):
+        self.config({"rob/app": {}})
+        r = self.run_it("schedule", "on")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ISSUE_IT_LAUNCHD_DIR", r.stderr)
+        agents, record = self.t / "LaunchAgents", self.t / "launchctl.log"
+        fake = self.t / "launchctl"
+        fake.write_text(f"#!/bin/sh\necho \"$@\" >> {record}\n")
+        fake.chmod(0o755)
+        self.env.update(ISSUE_IT_LAUNCHD_DIR=str(agents), ISSUE_IT_LAUNCHCTL=str(fake))
+        r = self.run_it("schedule", "on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        plist = agents / "com.issue-it.poll.plist"
+        self.assertTrue(plist.exists())
+        import plistlib
+        data = plistlib.loads(plist.read_bytes())
+        self.assertEqual(data["ProgramArguments"][-1], "poll")
+        self.assertEqual(data["StartInterval"], 300)
+        self.assertIn("bootstrap", record.read_text())
+        self.assertEqual(self.run_it("schedule", "status").stdout.strip(), "on")
+        self.assertEqual(self.run_it("schedule", "off").returncode, 0)
+        self.assertFalse(plist.exists())
+        self.assertIn("bootout", record.read_text())
+
+
+class Events(Base):
+    """Paths the poll reads that the trust-boundary tests above do not reach."""
+
+    def own_pr(self, n, login="rob", sha="abc"):
+        return {"number": n, "user": user(login), "body": f"Fixes #1\n\n{MARK}", "head": {"sha": sha},
+                "html_url": f"https://github.com/rob/app/pull/{n}", "state": "open"}
+
+    def test_failed_checks_on_its_own_pull_request_wake_and_on_a_strangers_do_not(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/pulls"] = [self.own_pr(7, sha="mine"), self.own_pr(8, "stranger", sha="theirs")]
+        failing = {"check_runs": [{"name": "ci", "conclusion": "failure", "status": "completed"}]}
+        self.routes["GET repos/rob/app/commits/mine/check-runs"] = failing
+        self.routes["GET repos/rob/app/commits/theirs/check-runs"] = failing
+        self.routes["GET repos/rob/app/pulls/comments"] = []
+        self.run_it("poll")
+        [b] = self.batches()
+        events = json.loads(b.read_text())["events"]
+        self.assertEqual([(e["kind"], e["number"], e["checks"]) for e in events], [("failed-checks", 7, ["ci"])])
+        self.assertFalse(any("theirs" in c["path"] for c in self.calls()))
+
+    def test_review_comments_on_its_own_pull_request(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/pulls"] = [self.own_pr(7)]
+        self.routes["GET repos/rob/app/commits/abc/check-runs"] = {"check_runs": []}
+        rc = lambda cid, login: {"id": cid, "user": user(login), "body": "see line 3", "created_at": NEW,  # noqa: E731
+                                 "updated_at": NEW, "html_url": "u",
+                                 "pull_request_url": "https://api.github.com/repos/rob/app/pulls/7"}
+        self.routes["GET repos/rob/app/pulls/comments"] = [rc(31, "rob"), rc(32, "stranger")]
+        self.run_it("poll")
+        [b] = self.batches()
+        self.assertEqual([(e["kind"], e["number"]) for e in json.loads(b.read_text())["events"]], [("review-comment", 7)])
+        self.assertEqual(len(self.label_posts(7)), 1)
+
+    def test_comments_and_runs_on_a_second_page_are_read(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/1"] = issue(1, "rob")
+        filler = [comment(1000 + i, 1, "rob", f"x {MARK}") for i in range(100)]     # its own: skipped
+        self.routes["GET repos/rob/app/issues/comments"] = filler + [comment(2000, 1, "rob", "page two")]
+        runs = [run("pull_request", "rob", rid=3000 + i) for i in range(100)] + [run("push", "rob", rid=4000)]
+        self.routes["GET repos/rob/app/actions/runs"] = {"workflow_runs": runs}
+        self.run_it("poll")
+        [b] = self.batches()
+        kinds = sorted(e["kind"] for e in json.loads(b.read_text())["events"])
+        self.assertEqual(kinds, ["comment", "failed-run"])
+        self.assertIn("comment:2000", self.cursor()["handled"])
+        self.assertIn("run:4000:1", self.cursor()["handled"])
+
+
+class Round3(Base):
+    """The third review: the copy, the session's scope, lessons, publishing limits, and odd input."""
+
+    def test_the_copy_holds_none_of_the_owners_local_work(self):
+        co = self.checkout
+        sh("git", "switch", "-q", "-c", "local-only", cwd=co)
+        (co / "wip.txt").write_text("unpushed work\n")
+        sh("git", "add", "wip.txt", cwd=co)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wip", cwd=co)
+        wip = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (co / "stashed.txt").write_text("stashed\n")
+        sh("git", "add", "stashed.txt", cwd=co)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "stash", "-q", cwd=co)
+        stash = subprocess.run(["git", "-C", str(co), "rev-parse", "stash@{0}"], capture_output=True,
+                               text=True).stdout.strip()
+        cwd = self.woken_copy(3)
+        refs = subprocess.run(["git", "-C", str(cwd), "for-each-ref", "--format=%(refname)"], capture_output=True,
+                              text=True).stdout.split()
+        self.assertTrue(set(refs) <= {"refs/heads/main", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"}, refs)
+        for sha in (wip, stash):
+            r = subprocess.run(["git", "-C", str(cwd), "cat-file", "-e", sha], capture_output=True)
+            self.assertNotEqual(r.returncode, 0, sha)
+        self.assertFalse((cwd / ".git" / "objects" / "info" / "alternates").exists())
+
+    def test_the_origin_is_checked_at_every_wake_with_an_anchored_pattern(self):
+        self.config({"rob/app": {}})
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "https://evil.example/github.com/rob/app.git")
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED", r.stdout)
+        self.assertEqual(self.batches(), [])
+
+    def test_a_session_acts_on_its_own_repo_and_issues_only(self):
+        self.add_repo("rob/two", "rob", "User", rid=101)
+        self.config({"rob/app": {}, "rob/two": {}})
+        env = self.sess(3)
+        copy = self.home / "work" / "rob__app" / "c1"
+        copy.mkdir(parents=True)
+        other = [["thread", "rob/two", "3"], ["status", "rob/two", "3", "looking"], ["ask", "rob/two", "3"],
+                 ["result", "rob/two", "3"], ["commit", "rob/two"], ["push", "rob/two", "3", "fix-x"],
+                 ["pr", "rob/two", "3", "issue-it/3-fix-x"], ["lowrisk", "rob/two", "9"]]
+        outside = [["thread", "rob/app", "4"], ["status", "rob/app", "4", "looking"], ["ask", "rob/app", "4"],
+                   ["result", "rob/app", "4"], ["push", "rob/app", "4", "fix-x"], ["pr", "rob/app", "4", "issue-it/4-x"],
+                   ["lowrisk", "rob/app", "9"]]
+        for args in other + outside:
+            r = self.run_it(*args, stdin='{"title": "t", "body": "b"}', cwd=copy, env=env)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("refused", r.stderr, args)
+        self.assertEqual(self.calls(), [])
+        (self.home / "state" / "problems.json").write_text(json.dumps(
+            {"rob/app#3": {"stage": "looking", "at": NEW}, "rob/two#5": {"stage": "looking", "at": NEW}}))
+        out = self.run_it("problem", "list", env=env).stdout
+        self.assertIn("rob/app#3", out)
+        self.assertNotIn("rob/two", out)
+
+    def test_an_event_on_its_pull_request_reaches_the_issue(self):
+        self.config({"rob/app": {}})
+        (self.home / "state" / "rob__app" / "prs.json").write_text(json.dumps({"3": {"branch": "issue-it/3-x", "pr": 7}}))
+        self.routes["GET repos/rob/app/pulls"] = [{"number": 7, "user": user("rob"), "body": MARK, "head": {"sha": "s"},
+                                                   "html_url": "u", "state": "open"}]
+        self.routes["GET repos/rob/app/commits/s/check-runs"] = {"check_runs": [{"name": "ci", "conclusion": "failure"}]}
+        self.routes["GET repos/rob/app/pulls/comments"] = []
+        self.run_it("poll")
+        call = self.wait_claude()[0]
+        self.assertEqual(call["numbers"], "3,7")
+        env = self.sess(3, 7)
+        self.set_route("GET repos/rob/app/pulls/7/files", [{"filename": "README.md", "status": "modified", "patch": "@@"}])
+        self.assertEqual(self.run_it("lowrisk", "rob/app", "7", env=env).returncode, 0)
+        self.assertEqual(self.run_it("lowrisk", "rob/app", "8", env=env).returncode, 1)
+
+    def test_push_follows_up_only_on_its_own_branch_and_refuses_binaries_and_merges(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        commit = lambda name, text, msg: (  # noqa: E731
+            (cwd / name).write_bytes(text), sh("git", "add", name, cwd=cwd),
+            self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env))
+        commit("a.txt", b"one\n", "one")
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix-a", cwd=cwd, env=env).returncode, 0)
+        commit("a.txt", b"two\n", "two")       # a follow-up on its own branch: a fast-forward
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix-a", cwd=cwd, env=env).returncode, 0)
+        r = self.run_it("push", "rob/app", "3", "other-words", cwd=cwd, env=env)
+        self.assertIn("already has its branch", r.stderr)
+        # someone else's branch with the name it would choose
+        sh("git", "-C", str(self.t / "origin.git"), "branch", "issue-it/5-taken", "main")
+        cwd5, env5 = cwd, self.sess(5)
+        r = self.run_it("push", "rob/app", "5", "taken", cwd=cwd5, env=env5)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("did not make it", r.stderr)
+        # a CI or hook file anywhere in the range, even one added and then removed again
+        for bad in (".github/workflows/ci.yml", "sub/.github/dependabot.yml", ".husky/pre-commit",
+                    ".gitlab-ci.yml", "Jenkinsfile", ".gitattributes", ".gitmodules", ".pre-commit-config.yaml",
+                    ".github/workflows/caf\u00e9.yml", '.github/workflows/a"b.yml', ".github/workflows/a\tb.yml",
+                    ".devcontainer/devcontainer.json", ".vscode/tasks.json", ".claude/settings.json",
+                    ".claude/hooks/x.sh", ".mcp.json", ".lfsconfig"):
+            sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+            (cwd / bad).parent.mkdir(parents=True, exist_ok=True)
+            commit(bad, b"on: push\n", "ci")
+            sh("git", "rm", "-q", bad, cwd=cwd)
+            self.run_it("commit", "rob/app", stdin="take it out again", cwd=cwd, env=env)
+            r = self.run_it("push", "rob/app", "6", "ci", cwd=cwd, env=self.sess(6))
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("the owner makes that change by hand", r.stderr, bad)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("issue_script", Path(__file__).parents[1] / "support/scripts/issue.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for fine in ("docs/github.md", "src/hooks/useThing.ts", "my.github/readme.txt", ".claude/commands/x.md",
+                     "CLAUDE.md", "claude/settings.json"):
+            self.assertIsNone(mod.CI_PATH.search(fine), fine)
+        # a binary file in the range
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        commit("logo.png", b"\x89PNG\x00\x00\x01binary", "logo")
+        r = self.run_it("push", "rob/app", "6", "logo", cwd=cwd, env=self.sess(6))
+        self.assertIn("binary", r.stderr)
+        # a merge commit in the range
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        commit("b.txt", b"b\n", "b")
+        side = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        commit("c.txt", b"c\n", "c")
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", side, cwd=cwd)
+        r = self.run_it("push", "rob/app", "6", "merged", cwd=cwd, env=self.sess(6))
+        self.assertIn("merge", r.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/3-fix-a", "refs/heads/issue-it/5-taken",
+                                              "refs/heads/main"])
+
+    def test_hooks_do_not_run_in_the_copy(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        marker = self.t / "hook-ran"
+        hooks = cwd / "myhooks"
+        hooks.mkdir()
+        for name in ("pre-commit", "commit-msg", "pre-push"):
+            (hooks / name).write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
+            (hooks / name).chmod(0o755)
+            (cwd / ".git" / "hooks" / name).write_text(f"#!/bin/sh\necho {name} >> {marker}\n")
+            (cwd / ".git" / "hooks" / name).chmod(0o755)
+        sh("git", "config", "core.hooksPath", str(hooks), cwd=cwd)
+        (cwd / "a.txt").write_text("a\n")
+        sh("git", "add", "a.txt", cwd=cwd)
+        self.assertEqual(self.run_it("commit", "rob/app", stdin="a", cwd=cwd, env=env).returncode, 0)
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix-a", cwd=cwd, env=env).returncode, 0)
+        self.assertFalse(marker.exists())
+
+    def test_comments_are_capped_and_defanged(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues/3/labels"] = []
+        env = self.sess(3)
+        for i in range(12):
+            self.assertEqual(self.run_it("result", "rob/app", "3", stdin=f"note {i}", env=env).returncode, 0)
+        r = self.run_it("result", "rob/app", "3", stdin="one too many", env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("12 comments", r.stderr)
+        self.assertEqual(self.run_it("status", "rob/app", "3", "looking", env=env).returncode, 0)  # not counted
+        self.run_it("result", "rob/app", "5", stdin="Thanks @bob, fixes #2. Mail a@b.com.")       # owner: no cap
+        [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/issues/5/comments"]
+        self.assertIn("`@bob`", post["body"]["body"])
+        self.assertIn("fixes `#2`", post["body"]["body"])
+        self.assertIn("a@b.com", post["body"]["body"])
+
+    def test_odd_arguments_never_print_a_traceback(self):
+        self.config({"rob/app": {}})
+        odd = ["\u0663", "\u00b2", "-1", "1e3", "99999999999", "", " ", "rob/app#1", "../x", "\x00"[:0] + "\u202e1",
+               "1" * 400, "rob//app", "@x"]
+        commands = [["thread", "rob/app", "{}"], ["status", "rob/app", "{}", "looking"], ["ask", "rob/app", "{}"],
+                    ["result", "rob/app", "{}"], ["push", "rob/app", "{}", "x"], ["pr", "rob/app", "{}", "issue-it/1-x"],
+                    ["lowrisk", "rob/app", "{}"], ["thread", "{}", "1"], ["trust", "rob/app", "add", "{}"],
+                    ["set", "rob/app", "{}", "x"], ["watch", "{}"], ["unwatch", "{}"], ["commit", "{}"],
+                    ["schedule", "{}"], ["problem", "{}"], ["{}"]]
+        for c in commands:
+            for o in odd:
+                r = self.run_it(*[x.replace("{}", o) for x in c], stdin="{}")
+                self.assertNotIn("Traceback", r.stderr, (c, o))
+                self.assertNotEqual(r.returncode, 0, (c, o))
+        r = subprocess.run(["python3", str(SCRIPT.parent / "lessons.py"), "add"], input="[1, 2]", env=self.env,
+                           capture_output=True, text=True)
+        self.assertNotIn("Traceback", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
