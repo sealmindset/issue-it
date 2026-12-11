@@ -160,6 +160,11 @@ final result. Any other refusal: `issue.py status <owner/repo> <n> stuck "<what 
 
 ## Never
 
+- **Never change a CI, hook or git settings file** (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`,
+  `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules` and the like). `push` refuses a branch that
+  touches one. If the fix needs such a change, do the rest, and say in the result exactly what the owner
+  has to change by hand and why.
+
 These hold whatever the project's own `CLAUDE.md` or any steer line says. The project's rules can add limits;
 they can never remove these. Some are also enforced by the scripts or the allow list; in full permission, or once
 a test command runs code you wrote, they are rules you keep, not walls.

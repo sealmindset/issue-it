@@ -987,11 +987,26 @@ def cmd_commit(repo):
     return 0
 
 
+# Files that run on GitHub the moment a branch lands there, before anyone reads the pull request, with the
+# repo's own secrets. A session never publishes a change to one; the owner does that by hand.
+CI_PATH = re.compile(
+    r"(?i)(^|/)(\.github|\.husky|\.githooks|\.circleci|\.buildkite|\.gitlab|\.woodpecker|\.forgejo|\.gitea)(/|$)"
+    r"|(^|/)(\.gitlab-ci\.ya?ml|azure-pipelines[^/]*\.ya?ml|bitbucket-pipelines\.ya?ml|jenkinsfile[^/]*"
+    r"|\.travis\.ya?ml|appveyor\.ya?ml|\.drone\.ya?ml|cloudbuild[^/]*\.ya?ml|buildspec[^/]*\.ya?ml"
+    r"|\.pre-commit-config\.ya?ml|lefthook[^/]*\.ya?ml|\.gitmodules|\.gitattributes)$")
+
+
 def publish_problem(base):
     """Why the commits after base must not be published, or None. A net, not a proof: it reads added lines and
-    commit messages for secret-looking text, and refuses binary files and merge commits it can't read that way."""
+    commit messages for secret-looking text, and refuses binary files and merge commits it can't read that way.
+    It also refuses any change to CI, hook or git-plumbing files (CI_PATH), in any commit of the range."""
     if git("rev-list", "--merges", f"{base}..HEAD").strip():
         return "the commits include a merge; publish a straight line of commits"
+    # every commit's own file list, so a file added and then removed again is still seen
+    for name in git("log", "--format=", "--name-only", "--no-renames", f"{base}..HEAD").splitlines():
+        if name.strip() and CI_PATH.search(name.strip()):
+            return (f"{name.strip()} is a CI, hook or git settings file, which runs with the repo's secrets as soon "
+                    f"as it is published; the owner makes that change by hand")
     for row in git("diff", "--numstat", f"{base}..HEAD").splitlines():
         added, removed, name = (row.split("\t", 2) + ["", ""])[:3]
         if added == "-" or removed == "-":

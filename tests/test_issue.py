@@ -1089,6 +1089,23 @@ class Round3(Base):
         r = self.run_it("push", "rob/app", "5", "taken", cwd=cwd5, env=env5)
         self.assertEqual(r.returncode, 1)
         self.assertIn("did not make it", r.stderr)
+        # a CI or hook file anywhere in the range, even one added and then removed again
+        for bad in (".github/workflows/ci.yml", "sub/.github/dependabot.yml", ".husky/pre-commit",
+                    ".gitlab-ci.yml", "Jenkinsfile", ".gitattributes", ".gitmodules", ".pre-commit-config.yaml"):
+            sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+            (cwd / bad).parent.mkdir(parents=True, exist_ok=True)
+            commit(bad, b"on: push\n", "ci")
+            sh("git", "rm", "-q", bad, cwd=cwd)
+            self.run_it("commit", "rob/app", stdin="take it out again", cwd=cwd, env=env)
+            r = self.run_it("push", "rob/app", "6", "ci", cwd=cwd, env=self.sess(6))
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("the owner makes that change by hand", r.stderr, bad)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("issue_script", Path(__file__).parents[1] / "support/scripts/issue.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for fine in ("docs/github.md", "src/hooks/useThing.ts", "my.github/readme.txt"):
+            self.assertIsNone(mod.CI_PATH.search(fine), fine)
         # a binary file in the range
         sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
         commit("logo.png", b"\x89PNG\x00\x00\x01binary", "logo")

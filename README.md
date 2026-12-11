@@ -84,6 +84,11 @@ Your own git hooks don't run in the copy. Before it publishes anything, it check
 like passwords or keys and refuses binary files; that check is a net for known formats, not a guarantee. The repo's
 own checks still run on the pull request.
 
+It never publishes a change to a workflow or hook file; that is yours to make by hand. But a branch it
+publishes does run the workflows you already have, on code it wrote, with the secrets those workflows use. If
+your pull request workflows hold secrets that matter, keep them behind a GitHub environment that needs your
+approval, or don't watch that repo.
+
 The repo's own files on its main branch (its `CLAUDE.md`, for one) steer the agent. Watch only a repo whose
 main branch you trust.
 

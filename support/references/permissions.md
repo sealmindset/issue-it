@@ -34,7 +34,9 @@ you set a test command or turn on `full`.
   - `push` runs only inside a copy and publishes `HEAD` as `issue-it/<n>-<words>`, never forced, hooks off. The
     branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this Mac), and
     then only a fast-forward. It refuses a range from the default branch that has a merge commit or a binary file,
-    and refuses when its secret check fires, naming the file (never the secret).
+    and refuses when its secret check fires, naming the file (never the secret). It also refuses any change to a
+    CI, hook or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
+    `.gitattributes`, `.gitmodules` and the like), in any commit of the range: you make that change by hand.
   - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
     "Fixes #n" itself.
@@ -97,6 +99,13 @@ acts on its own repo and issues only" hold only for a restricted repo with no te
 
 **In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
 bumps, not walls.
+
+**Publishing a branch runs your repo's CI on it.** A branch pushed into the same repo is not a fork: GitHub runs
+the repo's existing workflows on it, with whatever secrets those workflows use, as soon as it lands and before
+anyone reads the pull request. A session can't add or change a workflow, but the workflows you already have run
+the code on the branch (its tests, its build scripts), and a session wrote that code. If your pull request
+workflows hold secrets worth stealing, either keep them behind a GitHub environment that needs your approval, or
+don't watch that repo.
 
 Watch only repos whose default branch you trust (its `CLAUDE.md` and settings steer the session), and trust only
 people you would let run code on this computer.
