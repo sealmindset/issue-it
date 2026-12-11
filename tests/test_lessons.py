@@ -26,13 +26,14 @@ class Lessons(unittest.TestCase):
         return subprocess.run(["python3", str(SCRIPT), *a], env=self.env, input=stdin, capture_output=True, text=True)
 
     def test_add_search_review(self):
-        r = self.run_it("add", stdin=json.dumps(GOOD))
+        r = self.run_it("add", stdin=json.dumps({**GOOD, "status": "confirmed"}))   # a session can't pre-confirm
         self.assertEqual(r.stdout.strip(), "L0001", r.stderr)
         self.assertEqual(oct(os.stat(Path(self.t) / "lessons.jsonl").st_mode & 0o777), "0o600")
-        self.assertEqual(json.loads(self.run_it("search", "export", "button").stdout)[0]["id"], "L0001")
+        self.assertEqual(json.loads(self.run_it("search", "export", "button").stdout), [])   # waiting: not used yet
         self.assertIn("L0001", self.run_it("list", "waiting").stdout)
         self.run_it("confirm", "L0001")
         self.assertNotIn("L0001", self.run_it("list", "waiting").stdout)
+        self.assertEqual(json.loads(self.run_it("search", "export", "button").stdout)[0]["id"], "L0001")
         self.run_it("ignore", "L0001")
         self.assertEqual(json.loads(self.run_it("search", "export").stdout), [])
         self.run_it("undo", "L0001")
@@ -43,6 +44,20 @@ class Lessons(unittest.TestCase):
         self.assertNotEqual(self.run_it("add", stdin=json.dumps({**GOOD, "plain": ""})).returncode, 0)
         self.assertNotEqual(self.run_it("add", stdin=json.dumps({**GOOD, "fault": "luck"})).returncode, 0)
         self.assertNotEqual(self.run_it("add", stdin=json.dumps({**GOOD, "verified": "not recorded"})).returncode, 0)
+
+    def test_a_session_cannot_review_lessons(self):
+        self.run_it("add", stdin=json.dumps(GOOD))
+        before = (Path(self.t) / "lessons.jsonl").read_bytes()
+        copy = Path(self.t) / "work" / "rob__app" / "c1"
+        copy.mkdir(parents=True)
+        for cmd in ("confirm", "ignore", "undo"):
+            r = subprocess.run(["python3", str(SCRIPT), cmd, "L0001"], env={**self.env, "ISSUE_IT_SESSION": "1"},
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, cmd)
+            r = subprocess.run(["python3", str(SCRIPT), cmd, "L0001"], env=self.env, cwd=copy,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, cmd)
+        self.assertEqual((Path(self.t) / "lessons.jsonl").read_bytes(), before)
 
     def test_unknown_command_refused(self):
         self.assertEqual(self.run_it("delete", "L0001").returncode, 1)

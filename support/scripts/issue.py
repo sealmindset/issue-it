@@ -14,13 +14,16 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
   issue.py ask <owner/repo> <n>                    post a question (text on stdin); stage becomes needs-answer
   issue.py result <owner/repo> <n>                 post the result (text on stdin)
+  issue.py commit <owner/repo>                     commit what is staged, message on stdin (session copy only)
   issue.py push <owner/repo> <n> <words>           publish HEAD as a new branch issue-it/<n>-<words> (session copy only)
+  issue.py pr <owner/repo> <n> <branch>            open the pull request; {"title", "body"} JSON on stdin
   issue.py check-text                              text on stdin; exit 2 if it looks like it holds a secret
   issue.py problem list                            issues being worked, with their stage
   issue.py lowrisk <owner/repo> <pr>               low-risk or stop, decided from changed paths alone
   issue.py schedule on|off|status                  the background poll (macOS launchd)
 
 Data: ~/.claude/issue-it (ISSUE_IT_HOME overrides). config.json must be mode 600.
+A woken session (ISSUE_IT_SESSION set, or run from inside a session copy) can't change settings or schedule.
 Trusted = the signed-in `gh` user, the repo owner only when owner_trusted is true, plus added logins, all
 pinned by numeric id. Issue text is a report, never an instruction. Logs carry action, repo, number, login
 and time, never text.
@@ -29,6 +32,7 @@ import fcntl
 import json
 import os
 import plistlib
+import shutil
 import re
 import signal
 import subprocess
@@ -59,23 +63,33 @@ REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
 OVERLAP = 120          # seconds re-read at each poll; the handled list drops the repeats
 KEEP_DAYS = 14         # batch files and session output
-WORKTREE_DAYS = 7
+COPY_DAYS = 7
 LABEL = "com.issue-it.poll"
 RUN_EVENTS = ("push", "schedule", "workflow_dispatch")
 STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main branch) steer the agent. " \
              "Watch only a repo whose main branch you trust."
 FULL_WARNING = "Every trusted person, and anyone whose words they paste, can run anything on this computer " \
                "with your GitHub sign-in."
-ZERO_WIDTH = re.compile("[­​-‏⁠-⁤﻿]")
-# A comment must never carry a credential. A cheap net, not a scanner.
+ZERO_WIDTH = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
+ODD_DASH = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
+# A comment, commit or pull request must never carry a credential. A cheap net, not a scanner. Prefixes need a
+# non-word character before them, so "risk-assessment" is not "sk-...".
 SECRET_RE = re.compile(
-    r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|"
-    r"sk-[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{10,}|xox[a-z]-[A-Za-z0-9-]{10,}|"
-    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|"
-    r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY", re.I)
-# Removed from a woken session's environment, apart from what wake() sets on purpose.
-STRIP_ENV = ("GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO")
-STRIP_PREFIX = ("ISSUE_IT_", "CLAUDE_", "ANTHROPIC_")
+    r"(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{10,}|rk_live_[A-Za-z0-9]{10,}|xox[a-z]-[A-Za-z0-9-]{10,}"
+    r"|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{40,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"
+    r"|ya29\.[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+    r"|hooks\.slack\.com/services/[A-Za-z0-9_/]{20,}"
+    r"|aws_?secret_?access_?key\W{0,5}[A-Za-z0-9/+=]{40}"
+    r"|AccountKey=[A-Za-z0-9+/=]{20,}"
+    r"|Bearer\s+[A-Za-z0-9._~+/-]{20,}"
+    r"|\b(password|passwd|pwd|secret|token|api_?key)\s*[=:]\s*[\"']?(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])"
+    r"[A-Za-z0-9_\-+/=.!@#$%^&*~]{8,}(?=[\"'\s,;]|$)"
+    r"|[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY", re.I)
+# A woken session's environment is built from these names only, plus what wake() sets.
+SESSION_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK")
+TEST_COMMAND_WARNING = "With a test command set, a session can run any code it writes. " \
+                       "Restricted is only as safe as the text it reads."
 
 
 class GhError(Exception):
@@ -137,6 +151,15 @@ def slug(repo):
     return repo.replace("/", "__")
 
 
+def in_session():
+    """True for a woken session: the variable wake() sets, or a working folder inside a session copy."""
+    try:
+        here = Path.cwd().resolve()
+    except OSError:
+        return True
+    return bool(os.environ.get("ISSUE_IT_SESSION")) or here.is_relative_to(WORK.resolve())
+
+
 def repo_state(repo):
     d = STATE / slug(repo)
     d.mkdir(mode=0o700, exist_ok=True)
@@ -195,21 +218,24 @@ def user_id(login):
         raise
 
 
-def owner_names(info):
-    """The people owner-trust adds: a user owner, or the organisation's admins. Empty is a failure."""
+def owner_people(info):
+    """{login: id} that owner-trust adds: a user owner, or the organisation's admins. Empty is a failure."""
     owner = info["owner"]
     if owner.get("type") != "Organization":
-        return [owner["login"]]
-    admins = [m["login"] for m in gh(f"orgs/{owner['login']}/members?role=admin&per_page=100", paginate=True)]
+        return {owner["login"]: owner["id"]}
+    admins = {m["login"]: m["id"] for m in gh(f"orgs/{owner['login']}/members?role=admin&per_page=100", paginate=True)}
     if not admins:   # every organisation has an owner: none visible means we cannot see them
         raise GhError(f"no admins visible for organisation {owner['login']}")
     return admins
 
 
-def resolve(repo, rc, login):
+def resolve(repo, rc, login, notices=None):
     """(repo info, {login(lower): why}). Checks every pinned id first. Raises GhError when anything cannot be
-    resolved or has changed: the caller then does nothing for this repo."""
+    resolved or has changed: the caller then does nothing for this repo. An organisation admin who was not one
+    when the repo was watched is not trusted; a notice line names them."""
     info = gh(f"repos/{repo}")
+    if info.get("full_name", repo).lower() != repo.lower():
+        raise GhError(f"the repo is now called {info.get('full_name')}; watch it again under its new name")
     changed = []
     if info.get("id") != rc.get("repo_id"):
         changed.append(f"the repo's id is now {info.get('id')}, was {rc.get('repo_id')}")
@@ -223,8 +249,15 @@ def resolve(repo, rc, login):
         raise GhError("; ".join(changed) + f". If that is expected, run /issue-it watch {repo} again to accept")
     who = {login.lower(): "you"}
     if rc.get("owner_trusted"):       # the owner id was checked above: admins are read under the pinned org
-        for name in owner_names(info):
-            who.setdefault(name.lower(), "owner")
+        pinned = rc.get("owner_people")
+        if not pinned:
+            raise GhError(f"who the owner is was never recorded. Run /issue-it watch {repo} again to accept")
+        for name, uid in owner_people(info).items():
+            if pinned.get(name) == uid:
+                who.setdefault(name.lower(), "owner")
+            elif notices is not None:
+                notices.append(f"{name} is now an owner of {info['owner']['login']} but is not trusted until you "
+                               f"run /issue-it watch {repo} again")
     for t in rc.get("trusted", []):
         who.setdefault(t["login"].lower(), "added")
     return info, who
@@ -242,7 +275,7 @@ def cmd_watch(repo, path, flag):
         owner_trusted = True     # you own it: nothing to decide
     elif flag is None:
         try:
-            names = ", ".join(owner_names(info))
+            names = ", ".join(owner_people(info))
         except GhError as e:
             names = f"(could not list them: {e})"
         print(f"{repo} is not yours. Trusting its owner would add: {names}\n"
@@ -255,6 +288,11 @@ def cmd_watch(repo, path, flag):
     if not p.is_dir():
         print(f"no folder at {p}")
         return 1
+    url = origin_url(p)
+    if not re.search(rf"github\.com[:/]+{re.escape(repo)}(\.git)?/?$", url or "", re.I):
+        print(f"the checkout at {p} is not a copy of {repo} (its origin is {url or 'not set'}); nothing changed")
+        return 1
+    people = owner_people(info) if owner_trusted else {}
     rc = cfg["repos"].get(repo, {"trusted": [], "alert_labels": [], "merge_low_risk": False,
                                  "permission": "restricted", "test_commands": []})
     pinned = []
@@ -264,7 +302,8 @@ def cmd_watch(repo, path, flag):
             print(f"{t['login']} no longer exists on GitHub; removed from the trusted list")
         else:
             pinned.append({"login": t["login"], "id": uid})
-    rc.update(path=str(p), owner_trusted=owner_trusted, repo_id=info["id"], owner_id=owner["id"], trusted=pinned)
+    rc.update(path=str(p), owner_trusted=owner_trusted, repo_id=info["id"], owner_id=owner["id"], trusted=pinned,
+              owner_people=people)
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
     log("watch", repo)
@@ -324,6 +363,8 @@ def cmd_set(repo, key, values, understood):
             raise Refused("each test command is one line, like \"npm test\"")
         rc["test_commands"] = [v.strip() for v in values]
         print(f"{repo}: test commands: {', '.join(rc['test_commands']) or 'none'}")
+        if rc["test_commands"]:
+            print(TEST_COMMAND_WARNING)
     elif key == "permission" and values in (["restricted"], ["full"]):
         if values == ["full"] and not understood:
             print(f"{FULL_WARNING}\nTo accept that, run: issue.py set {repo} permission full --i-understand")
@@ -459,31 +500,37 @@ def ours(sess):
     return start is not None and proc_start(sess["pid"]) == start
 
 
-# git in restricted mode: only these. Publishing a branch is `issue.py push` (a new issue-it/ branch, never forced).
-GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show", "rev-parse", "branch", "switch",
-                                              "add", "commit") for tail in ("", " *")] \
-    + ["Bash(git checkout -b *)", "Bash(git fetch origin)"]
+# git in restricted mode: only these. Committing and publishing go through issue.py (commit, push, pr).
+GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show", "rev-parse", "add")
+             for tail in ("", " *")] \
+    + ["Bash(git branch)", "Bash(git branch --show-current)", "Bash(git switch -c issue-it/*)",
+       "Bash(git checkout -b issue-it/*)", "Bash(git fetch origin)"]
 # Denies win over allows (checked live): these are refused even where an allow prefix matches.
 GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)", "Bash(git remote)",
-            "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git * --output*)",
-            "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
+            "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git commit)", "Bash(git commit *)",
+            "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
+            "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
+ISSUE_ALLOW = ("thread *", "status *", "ask *", "result *", "commit *", "push *", "pr *", "check-text",
+               "problem list", "lowrisk *")
+LESSONS_ALLOW = ("search *", "add")
+SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
 
 def claude_cmd(prompt, cfg, rc, repo):
     """The one place that says how a session is started. ISSUE_IT_CLAUDE replaces the binary (tests).
-    restricted: claude's --restricted mode (no user or project settings, file tools confined to the worktree),
+    restricted: claude's --restricted mode (no user or project settings, file tools confined to the copy),
     only the tools and commands listed, and anything else denied without a prompt."""
     cmd = [os.environ.get("ISSUE_IT_CLAUDE", "claude"), "-p", prompt, "--output-format", "json",
            "--append-system-prompt", PLAYBOOK.read_text()]
     if rc.get("permission") == "full":
         cmd += ["--permission-mode", "bypassPermissions"]
     else:
-        allow = ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Skill", *GIT_ALLOW,
-                 f"Bash(python3 {SCRIPTS}/issue.py *)", f"Bash(python3 {SCRIPTS}/lessons.py *)",
-                 f"Bash(gh pr create --repo {repo} *)", f"Bash(gh pr view --repo {repo} *)"]
+        allow = [*SESSION_TOOLS.split(",")[:-1], *GIT_ALLOW,
+                 *(f"Bash(python3 {SCRIPTS}/issue.py {x})" for x in ISSUE_ALLOW),
+                 *(f"Bash(python3 {SCRIPTS}/lessons.py {x})" for x in LESSONS_ALLOW)]
         for c in rc.get("test_commands", []):
             allow += [f"Bash({c})", f"Bash({c} *)"]
-        cmd += ["--restricted", "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Agent,Skill,Bash",
+        cmd += ["--restricted", "--strict-mcp-config", "--tools", SESSION_TOOLS,
                 "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY]
     if cfg.get("settings", {}).get("model"):
         cmd += ["--model", cfg["settings"]["model"]]
@@ -497,42 +544,57 @@ def git(*args):
     return r.stdout
 
 
-def fresh_worktree(repo, rc, info):
-    """A clean, detached copy of origin/<default branch>. The session never runs in the user's checkout."""
-    git("-C", rc["path"], "fetch", "--quiet", "origin")
+def origin_url(path):
+    """The origin URL as the owner wrote it in that checkout's config (insteadOf not applied), or None."""
+    r = subprocess.run(["git", "-C", str(path), "config", "--get", "remote.origin.url"], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def fresh_copy(repo, rc, info):
+    """An independent clone of origin's default branch, detached. It borrows the owner's objects (--shared) but
+    has its own refs, so nothing done in it can move or delete the owner's branches."""
+    url = origin_url(rc["path"])
+    if not url:
+        raise OSError("the checkout has no origin")
     dest = WORK / slug(repo) / now().strftime("%Y%m%dT%H%M%S.%f")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    git("-C", rc["path"], "worktree", "add", "--quiet", "--detach", str(dest), f"origin/{info['default_branch']}")
+    d, branch = str(dest), info["default_branch"]
+    git("clone", "--quiet", "--shared", "--no-checkout", rc["path"], d)
+    git("-C", d, "remote", "set-url", "origin", url)
+    git("-C", d, "fetch", "--quiet", "origin", branch)
+    git("-C", d, "checkout", "--quiet", "--detach", f"origin/{branch}")
     return dest
 
 
-def prune(repo, rc, sd):
+def prune(repo, sd):
     cut = time.time() - KEEP_DAYS * 86400
     for f in list(sd.glob("batch-*.json")) + list(sd.glob("session-*.out")):
         if f.stat().st_mtime < cut:
             f.unlink()
-    cut = time.time() - WORKTREE_DAYS * 86400
+    cut = time.time() - COPY_DAYS * 86400
     for d in (WORK / slug(repo)).glob("*") if (WORK / slug(repo)).is_dir() else []:
-        try:
-            if d.stat().st_mtime < cut and not git("-C", str(d), "status", "--porcelain").strip():
-                git("-C", rc["path"], "worktree", "remove", str(d))
+        try:   # kept when it has changes or commits that were never published; never removed by force
+            if (d.stat().st_mtime < cut and not git("-C", str(d), "status", "--porcelain").strip()
+                    and not git("-C", str(d), "log", "--branches", "--not", "--remotes", "--oneline").strip()):
+                shutil.rmtree(d)
         except OSError:
-            pass          # kept: it has changes, or it is not a worktree; never removed by force
+            pass
 
 
 def session_env():
-    env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV and not k.startswith(STRIP_PREFIX)}
+    env = {k: v for k, v in os.environ.items() if k in SESSION_ENV or k.startswith("LC_")}
     env["ISSUE_IT_HOME"] = str(HOME)       # set on purpose: the session's issue.py uses this same data dir
+    env["ISSUE_IT_SESSION"] = "1"
     env["PATH"] = f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "/usr/bin:/bin")
     return env
 
 
 def wake(repo, rc, cfg, events, trusted, dest):
-    """Write the batch (no issue text in it) and start `claude -p` in the fresh worktree, in its own process
+    """Write the batch (no issue text in it) and start `claude -p` in the fresh copy, in its own process
     group. Its pid goes in session.json: the repo counts as busy while that process lives."""
     sd = repo_state(repo)
     stamp = now().strftime("%Y%m%dT%H%M%S.%f")
-    batch = {"repo": repo, "worktree": str(dest), "trusted": sorted(trusted),
+    batch = {"repo": repo, "copy": str(dest), "trusted": sorted(trusted),
              "events": [{k: e.get(k) for k in ("kind", "number", "url", "checks", "workflow")}
                         | {"login": (e.get("user") or {}).get("login") or e.get("actor")} for e in events]}
     write_json(sd / f"batch-{stamp}.json", batch)
@@ -547,7 +609,7 @@ def wake(repo, rc, cfg, events, trusted, dest):
                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     out.close()
     write_json(sd / "session.json", {"pid": p.pid, "proc_start": proc_start(p.pid), "started": time.time(),
-                                     "worktree": str(dest)})
+                                     "copy": str(dest)})
     write_json(sd / "wakes.json", wakes_last_hour(sd) + [time.time()])
     return p.pid
 
@@ -584,15 +646,18 @@ def poll_repo(repo, cfg, login, dry):
                     pass
                 (sd / "session.json").unlink()
                 log("session-killed", repo)
-            print(f"{repo}: FAILED: the session ran past {limit} minutes and was stopped; its worktree is kept "
-                  f"at {sess.get('worktree')}")
+            print(f"{repo}: FAILED: the session ran past {limit} minutes and was stopped; its copy is kept "
+                  f"at {sess.get('copy')}")
             rcode = 1
+        notices = []
         try:
-            info, trusted = resolve(repo, rc, login)
+            info, trusted = resolve(repo, rc, login, notices)
         except GhError as e:
             print(f"{repo}: FAILED to work out who is trusted, so nothing was done: {e}")
             log("trust-failed", repo)
             return 1
+        for line in notices:
+            print(f"{repo}: notice: {line}")
         cur = read_json(sd / "cursor.json", None)
         start = now()
         if cur is None:
@@ -646,7 +711,7 @@ def poll_repo(repo, cfg, login, dry):
                 advance, rcode = False, 1
             else:
                 try:
-                    dest = fresh_worktree(repo, rc, info)
+                    dest = fresh_copy(repo, rc, info)
                 except OSError as err:
                     print(f"{repo}: FAILED to make a clean copy to work in, nothing was woken: {err}")
                     return 1
@@ -665,7 +730,7 @@ def poll_repo(repo, cfg, login, dry):
             if advance:
                 cur["since"] = iso(start - timedelta(seconds=OVERLAP))
             save_cursor(sd, cur, handled, labelled)
-            prune(repo, rc, sd)
+            prune(repo, sd)
         return rcode
     finally:
         os.close(lock_fd)
@@ -693,9 +758,10 @@ def cmd_poll(dry):
 
 # --- thread, status, ask, result -------------------------------------------------------------------
 
-EDITS_QUERY = """query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){issueOrPullRequest(number:$num){
-... on Issue{editor{login} lastEditedAt comments(first:100){nodes{databaseId editor{login} lastEditedAt}}}
-... on PullRequest{editor{login} lastEditedAt comments(first:100){nodes{databaseId editor{login} lastEditedAt}}}}}}"""
+_FIELDS = """editor{login} lastEditedAt comments(first:100){nodes{databaseId editor{login} lastEditedAt}}
+timelineItems(itemTypes:[RENAMED_TITLE_EVENT],first:100){filteredCount nodes{... on RenamedTitleEvent{actor{login}}}}"""
+EDITS_QUERY = ("query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){issueOrPullRequest(number:$num){"
+               f"... on Issue{{{_FIELDS}}} ... on PullRequest{{{_FIELDS}}}}}}}}}")
 
 
 def cmd_thread(repo, n):
@@ -720,6 +786,13 @@ def cmd_thread(repo, n):
     def human_ok(user):
         return bool(user) and user.get("type") != "Bot" and user["login"].lower() in trusted
 
+    def title_ok():
+        """Every rename of the title was by a trusted login. Renames we cannot read all count as untrusted."""
+        t = item.get("timelineItems")
+        if not t or t.get("filteredCount") is None or t["filteredCount"] > len(t.get("nodes") or []):
+            return False
+        return all(human_ok({"login": (x.get("actor") or {}).get("login", ""), "type": "User"}) for x in t["nodes"])
+
     labels = [x["name"] for x in issue.get("labels", [])]
     out = {"repo": repo, "number": n, "url": issue["html_url"], "state": issue["state"], "is_pull_request": is_pr,
            "labels": labels, "hidden": 0, "comments": []}
@@ -727,7 +800,11 @@ def cmd_thread(repo, n):
     if is_alert(author, labels, is_pr, alert):
         out.update(author=author["login"], note="an alert from automation: only its number, labels and author are shown")
     elif human_ok(author) and edit_ok(item, issue):
-        out.update(author=author["login"], title=issue["title"], body=issue.get("body") or "")
+        out.update(author=author["login"], body=issue.get("body") or "")
+        if title_ok():
+            out["title"] = issue["title"]
+        else:
+            out["note"] = "the title was changed by someone not trusted, or the changes can't be read; it is hidden"
     else:
         out.update(author=None, note="opened or last edited by someone not trusted; its text is hidden")
     comments = [(c, edits.get(c["id"])) for c in gh(f"repos/{repo}/issues/{n}/comments?per_page=100", paginate=True)]
@@ -746,7 +823,7 @@ def cmd_thread(repo, n):
 
 
 def looks_secret(text):
-    return bool(SECRET_RE.search(ZERO_WIDTH.sub("", text)))
+    return bool(SECRET_RE.search(ODD_DASH.sub("-", ZERO_WIDTH.sub("", text))))
 
 
 def post_text(text):
@@ -807,25 +884,89 @@ def cmd_post(kind, repo, n):
 
 
 BRANCH_WORDS = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+HEAD_RE = re.compile(r"^issue-it/[0-9]+-[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def in_copy(repo):
+    if not Path.cwd().resolve().is_relative_to((WORK / slug(repo)).resolve()):
+        raise Refused(f"this runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
+
+
+def cmd_commit(repo):
+    """Commit what is staged, with the message from stdin. The only way a restricted session commits, so no
+    message can be read from a file outside the copy."""
+    watched(config(), repo)
+    in_copy(repo)
+    msg = ZERO_WIDTH.sub("", sys.stdin.read()).strip()
+    if not msg or looks_secret(msg):
+        raise Refused("refused: the commit message is empty or looks like it holds a secret")
+    try:
+        git("commit", "--quiet", "-m", msg)
+    except OSError as e:
+        print(f"FAILED to commit: {e}")
+        return 1
+    print("committed")
+    return 0
+
+
+def secret_in_commits(base):
+    """Where the first secret-looking line is, in the commits after base: a file name, or 'a commit message'.
+    Only added lines count: removing a secret is fine."""
+    where = "a commit message"
+    for line in git("log", "-p", "--format=%x00%B", f"{base}..HEAD").splitlines():
+        if line.startswith("\x00"):
+            where, line = "a commit message", line[1:]
+        elif line.startswith("diff --git "):
+            where = line.rsplit(" b/", 1)[-1]
+            continue
+        elif where != "a commit message":
+            if not line.startswith("+") or line.startswith("+++"):
+                continue
+        if looks_secret(line):
+            return where
+    return None
 
 
 def cmd_push(repo, n, words):
     """The only way a session publishes its work: HEAD to a new issue-it/<n>-<words> branch on origin, never
-    forced. Runs only inside the session's own worktree, so origin is the one the owner set up."""
+    forced. Runs only inside a session's copy, and only when nothing added since the default branch looks
+    like a secret."""
     watched(config(), repo)
     if not BRANCH_WORDS.match(words):
         raise Refused("the branch words are lower-case letters, digits and dashes, like fix-export")
-    if not Path.cwd().resolve().is_relative_to((WORK / slug(repo)).resolve()):
-        raise Refused(f"push runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
+    in_copy(repo)
     branch = f"issue-it/{n}-{words}"
     try:
-        # no --no-verify: the owner's own hooks are their guards, and they run
+        hit = secret_in_commits(f"origin/{gh(f'repos/{repo}')['default_branch']}")
+        if hit:
+            raise Refused(f"refused: {hit} looks like it holds a secret; take it out of the commits first")
         git("push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
     except OSError as e:
         print(f"FAILED to push {branch}: {e}")
         return 1
     log("push", repo, n)
     print(branch)
+    return 0
+
+
+def cmd_pr(repo, n, head):
+    """Open the pull request on the watched repo from an issue-it/ branch. Title and body come as JSON on stdin
+    and are checked for secrets; "Fixes #n" and the marker are added here."""
+    watched(config(), repo)
+    if not HEAD_RE.match(head):
+        raise Refused("the branch must be one issue.py push made, like issue-it/12-fix-export")
+    try:
+        data = json.loads(sys.stdin.read())
+        title, body = ZERO_WIDTH.sub("", data["title"]).strip(), ZERO_WIDTH.sub("", data["body"]).strip()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refused('give {"title": "...", "body": "..."} as JSON on stdin')
+    if not title or looks_secret(title) or looks_secret(body):
+        raise Refused("refused: the title is empty, or the title or body looks like it holds a secret")
+    info = gh(f"repos/{repo}")
+    pr = gh(f"repos/{repo}/pulls", "POST", {"title": title, "head": head, "base": info["default_branch"],
+                                            "body": f"{body}\n\nFixes #{n}\n\n{MARK}"})
+    log("pr", repo, n)
+    print(pr.get("html_url", "opened"))
     return 0
 
 
@@ -898,13 +1039,17 @@ def cmd_schedule(action):
     if sys.platform != "darwin":
         print("The background job is macOS only. On this computer run `issue.py poll` yourself.")
         return 1
-    plist = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    if "ISSUE_IT_HOME" in os.environ and not (os.environ.get("ISSUE_IT_LAUNCHD_DIR") and os.environ.get("ISSUE_IT_LAUNCHCTL")):
+        raise Refused("ISSUE_IT_HOME is set (a test or a second data folder), so the background job is not touched. "
+                      "Set ISSUE_IT_LAUNCHD_DIR and ISSUE_IT_LAUNCHCTL too, or unset ISSUE_IT_HOME.")
+    launchctl = os.environ.get("ISSUE_IT_LAUNCHCTL", "launchctl")
+    plist = Path(os.environ.get("ISSUE_IT_LAUNCHD_DIR", Path.home() / "Library" / "LaunchAgents")) / f"{LABEL}.plist"
     domain = f"gui/{os.getuid()}"
     if action == "status":
-        r = subprocess.run(["launchctl", "print", f"{domain}/{LABEL}"], capture_output=True)
+        r = subprocess.run([launchctl, "print", f"{domain}/{LABEL}"], capture_output=True)
         print("on" if plist.exists() and r.returncode == 0 else "off")
         return 0
-    subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
+    subprocess.run([launchctl, "bootout", f"{domain}/{LABEL}"], capture_output=True)
     if action == "off":
         plist.unlink(missing_ok=True)
         print("background poll is off")
@@ -918,7 +1063,7 @@ def cmd_schedule(action):
                        "StartInterval": int(setting(config(), "interval")), "RunAtLoad": True,
                        "EnvironmentVariables": env, "StandardOutPath": str(STATE / "poll.log"),
                        "StandardErrorPath": str(STATE / "poll.log")}, f)
-    r = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
+    r = subprocess.run([launchctl, "bootstrap", domain, str(plist)], capture_output=True, text=True)
     if r.returncode:
         print(f"FAILED to start the background poll: {r.stderr.strip()[:200]}")
         return 1
@@ -936,9 +1081,10 @@ def usage():
 def main(argv):
     a = argv[1:]
     cmd = a[0] if a and not a[0].startswith("-") else ""
-    # set's test commands are quoted whole ("pytest -q"), so only a bare word starting with a dash is a flag
-    flags = [x for x in a if x.startswith("-")]
-    pos = [x for x in a if not x.startswith("-")]
+    # set's test commands are quoted whole ("pytest -q"), so only a bare word starting with a dash is a flag.
+    # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name.
+    flags = [] if cmd in ("push", "pr") else [x for x in a if x.startswith("-")]
+    pos = a if cmd in ("push", "pr") else [x for x in a if not x.startswith("-")]
     allowed = {"poll": {"--dry-run"}, "watch": {"--trust-owner", "--no-trust-owner"},
                "set": {"--i-understand"}}.get(cmd, set())
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
@@ -955,6 +1101,12 @@ def main(argv):
             raise Refused("an issue or pull request number is needed")
         return int(rest[i])
 
+    changes_settings = cmd in ("watch", "unwatch", "set", "schedule", "poll") or \
+        (cmd == "trust" and rest[1:2] in (["add"], ["remove"]))
+    if changes_settings and in_session():
+        print("refused: a woken session can't change what is watched, who is trusted, the settings or the "
+              "schedule. Ask the owner.", file=sys.stderr)
+        return 1
     try:
         setup()
         if cmd == "watch" and len(rest) in (1, 2):
@@ -980,8 +1132,12 @@ def main(argv):
             return cmd_status(repo_arg(), num(1), rest[2], rest[3] if len(rest) == 4 else "")
         if cmd in ("ask", "result") and len(rest) == 2:
             return cmd_post(cmd, repo_arg(), num(1))
+        if cmd == "commit" and len(rest) == 1:
+            return cmd_commit(repo_arg())
         if cmd == "push" and len(rest) == 3:
             return cmd_push(repo_arg(), num(1), rest[2])
+        if cmd == "pr" and len(rest) == 3:
+            return cmd_pr(repo_arg(), num(1), rest[2])
         if cmd == "check-text" and not rest:
             return cmd_check_text()
         if cmd == "problem" and rest == ["list"]:

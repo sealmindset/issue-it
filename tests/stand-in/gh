@@ -81,9 +81,12 @@ def paged(hit):
 out = None
 if base == "graphql" and hit is None:
     out = {"data": {"repository": {"issueOrPullRequest": {"editor": None, "lastEditedAt": None,
-                                                          "comments": {"nodes": []}}}}}
+                                                          "comments": {"nodes": []},
+                                                          "timelineItems": {"filteredCount": 0, "nodes": []}}}}}
 elif base == "graphql":
     out = hit
+elif method != "GET" and hit is not None:
+    out = hit                       # a canned answer for this write
 elif method == "GET":
     if hit is None:
         sys.exit("gh: Not Found (HTTP 404)")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """issue-it lessons: one private library on this Mac, tagged by repo. Nothing here goes to GitHub.
 
-  lessons.py search <words...>          the 6 closest lessons (confirmed and waiting; ignored ones are left out)
-  lessons.py add                        one JSON lesson on stdin; prints its id
+  lessons.py search <words...>          the 6 closest confirmed lessons, from every repo
+  lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner
   lessons.py list [waiting]             every lesson, or only those waiting for the owner
-  lessons.py confirm|ignore|undo <id>   the owner's call on a lesson
+  lessons.py confirm|ignore|undo <id>   the owner's call on a lesson (never from a woken session)
   lessons.py stats                      counts by repo, fault and status
 
 A lesson: repo, issue (number), reported (what was reported, in plain words), was (what it really was),
@@ -23,9 +23,19 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("ISSUE_IT_HOME", "~/.claude/issue-it")).expanduser()
 FILE = HOME / "lessons.jsonl"
+WORK = HOME / "work"
 REQUIRED = ("repo", "issue", "reported", "was", "fault", "fix", "verified", "plain", "next_time")
 FAULTS = ("code", "human", "outside")
 STOP = set("the a an is are was it to of in on for and or not with that this be but so if at as by from".split())
+
+
+def status(e):
+    return "waiting" if e.get("status", "waiting") in ("new", "waiting") else e["status"]
+
+
+def in_session():
+    """A woken session: the variable wake() sets, or a working folder inside a session copy."""
+    return bool(os.environ.get("ISSUE_IT_SESSION")) or Path.cwd().resolve().is_relative_to(WORK.resolve())
 
 
 def lock():
@@ -55,7 +65,7 @@ def search(q):
     q = words(q)
     hits = []
     for e in load():
-        if e.get("status") == "ignored":
+        if status(e) != "confirmed":     # only what the owner has confirmed guides a session
             continue
         n = len(q & words(" ".join(str(e.get(k, "")) for k in ("repo", "reported", "was", "fix", "next_time"))))
         if n:
@@ -71,7 +81,7 @@ def add(e):
         raise SystemExit("say what was seen after the fix, not 'not recorded'")
     with lock():
         es = load()
-        e.update(id=f"L{len(es) + 1:04d}", date=e.get("date") or date.today().isoformat(), status="new")
+        e.update(id=f"L{len(es) + 1:04d}", date=e.get("date") or date.today().isoformat(), status="waiting")
         save(es + [e])
     return e["id"]
 
@@ -93,15 +103,18 @@ def main(a):
         print(add(json.load(sys.stdin)))
     elif a in (["list"], ["list", "waiting"]):
         for e in load():
-            if len(a) == 1 or e.get("status", "new") == "new":
-                print(f'{e["id"]}  {e.get("date", "")}  {e.get("status", "new"):9}  {e.get("repo", "")}#{e.get("issue", "")}  {str(e.get("plain", ""))[:100]}')
+            if len(a) == 1 or status(e) == "waiting":
+                print(f'{e["id"]}  {e.get("date", "")}  {status(e):9}  {e.get("repo", "")}#{e.get("issue", "")}  {str(e.get("plain", ""))[:100]}')
     elif len(a) == 2 and a[0] in ("confirm", "ignore", "undo"):
-        review(a[1], {"confirm": "confirmed", "ignore": "ignored", "undo": "new"}[a[0]])
+        if in_session():
+            print("refused: only the owner confirms or ignores a lesson, never a woken session", file=sys.stderr)
+            return 1
+        review(a[1], {"confirm": "confirmed", "ignore": "ignored", "undo": "waiting"}[a[0]])
         print(f"{a[1].upper()}: {a[0]}")
     elif a == ["stats"]:
         es = load()
-        print(json.dumps({"total": len(es), **{k: dict(Counter(e.get(k, "new") for e in es).most_common())
-                                               for k in ("repo", "fault", "status")}}, indent=1))
+        print(json.dumps({"total": len(es), "status": dict(Counter(status(e) for e in es).most_common()),
+                          **{k: dict(Counter(e.get(k) for e in es).most_common()) for k in ("repo", "fault")}}, indent=1))
     else:
         print(__doc__, file=sys.stderr)
         return 1

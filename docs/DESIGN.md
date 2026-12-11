@@ -8,7 +8,7 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | Question | Decision |
 |---|---|
 | Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
-| Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in the repo's local checkout. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
+| Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
 | How far it goes | Stops at the open pull request. A repo can opt in (`merge_low_risk: true`) to merging low-risk fixes; everything else still stops. |
 | What wakes it | A new issue; a comment on an issue or pull request; review comments and failed checks on pull requests it opened; alert issues opened by automation; failed workflow runs on the default branch. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
@@ -69,16 +69,29 @@ above are tightened as follows.
 - **Pinned identities (rule 3).** `watch` records the repo's and owner's numeric ids; `trust add`
   records the user's. A change (a transferred repo, a re-registered login) stops that repo, with
   FAILED and "watch again to accept".
-- **A clean copy.** A session never runs in the user's checkout. Each wake fetches and makes a fresh
-  detached worktree of the default branch under `~/.claude/issue-it/work/`. It never checks out a
-  fork's branch. Steering variables are removed from the session's environment.
+- **A clean copy.** A session never runs in the user's checkout. Each wake makes an independent
+  clone under `~/.claude/issue-it/work/`, checked out detached at the default branch, so nothing a
+  session does can move or delete the owner's own branches. It never checks out a fork's branch.
+  The session's environment is a short allow list (PATH, HOME, locale, the SSH agent), so cloud
+  keys and tokens in the owner's shell never reach it.
 - **Comments.** A comment wakes only on an issue or pull request a trusted login opened (or an
   accepted alert issue), or when it is a steer line. A stranger's pull request is never worked.
 - **Permissions.** Per repo: `restricted` (default) or `full`. Restricted has no prompts-off mode:
   an explicit allow list (file tools, Agent, Skill, a short list of git subcommands, the skill's
-  own scripts, `gh pr create` and `gh pr view` for the repo, the repo's `test_commands`) and a deny
-  list. Publishing is only through `issue.py push`, to a new `issue-it/<n>-<words>` branch, never
-  forced. `full` needs `--i-understand`. See `support/references/permissions.md`.
+  own scripts by named subcommand, the repo's `test_commands`) and a deny list. Committing,
+  publishing a branch and opening the pull request go only through `issue.py commit`, `push` and
+  `pr`, which check the text for secrets; the branch is always a new `issue-it/<n>-<words>`, never
+  forced. Installed skills do not load in restricted mode, so the session follows the playbook's
+  own steps. `full` needs `--i-understand`. See `support/references/permissions.md`.
+- **A session cannot widen its own powers.** Called from inside a session, the scripts refuse every
+  change to who is trusted, the permission, the test commands, the schedule and a lesson's status,
+  in every mode.
+- **Second review (same day).** It found that a restricted session could run any subcommand of the
+  skill's script (so it could switch itself to full), publish a file from outside its copy, read
+  strangers' pull request text through an allowed `gh` command, and move the owner's branches
+  through a shared worktree. All four are closed as described above. Also: lessons count only once
+  confirmed; a new organisation admin is not trusted until the owner watches again; `schedule`
+  cannot reach the real launchd from a test.
 - **How far.** A woken session never merges (outside the low-risk rule), deploys, releases,
   publishes or runs a data operation, whatever the project's rules grant. Project rules can add
   limits, never remove these. `/resolve-it` is called in its propose-only form.

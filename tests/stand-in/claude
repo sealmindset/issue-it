@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Stand-in for `claude`: records its arguments, folder and environment names in $STANDIN_CALLS, then exits."""
+"""Stand-in for `claude`: records its arguments, folder and environment names in $ISSUE_IT_HOME/claude-calls.jsonl
+(the session environment is an allow list, so the record goes where the session is allowed to know about)."""
 import json
 import os
 import sys
 
-with open(os.environ["STANDIN_CALLS"], "a") as f:
+with open(os.path.join(os.environ["ISSUE_IT_HOME"], "claude-calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": sorted(os.environ),
                         "issue_it_home": os.environ.get("ISSUE_IT_HOME")}) + "\n")
