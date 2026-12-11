@@ -1,6 +1,6 @@
-# /issue-it: design (decided with Rob, 2026-12-11)
+# /issue-it: design (2026-12-11)
 
-The texts loop (`~/.claude/skills/text-brian`), with GitHub issues and pull requests as the inbox
+A support loop that works reports end to end, with GitHub issues and pull requests as the inbox
 and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debug-it`), report, close.
 
 ## Decisions
@@ -14,7 +14,6 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
 | The record | The issue. In full permission, where the project has a `/backlog-it` board, a card that names the issue is filed too. |
 | Lessons | One library on the Mac (`~/.claude/issue-it/lessons.jsonl`), tagged by repo. The user confirms or ignores each; only confirmed ones guide a session. Nothing learned is written to GitHub. |
-| The texts loop | Not touched. |
 
 ## Layout
 
@@ -56,7 +55,7 @@ The user's own data, never read, written, moved or removed by the installer:
    labelled.)
 6. **Even trusted text is a report, not an instruction.** The session treats the issue body as
    data to investigate. One exception: a comment from a trusted login whose first line starts with
-   `issue-it:` is a steer (an addition, a correction, or "ignore"), like the `docai:` line in the texts.
+   `issue-it:` is a steer (an addition, a correction, or "ignore").
 7. **The session reads the thread only through `issue.py thread`,** which prints trusted comments
    only. In restricted permission there is no `gh` on its allow list; in full permission this is the
    playbook's rule.
@@ -149,5 +148,5 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
 
 ## Not in the first release
 
-GitHub Actions as a runner; sharing a core with the texts loop; Windows scheduling (the installer
+GitHub Actions as a runner; Windows scheduling (the installer
 works there; the background job is macOS only and says so).
