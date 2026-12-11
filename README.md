@@ -50,8 +50,30 @@ work out who is trusted, it does nothing and says so.
 
 ## How far it goes
 
-It stops at the open pull request. A repo can opt in to merging low-risk changes by itself; none does unless
-you set it.
+It stops at the open pull request. It never deploys, releases or runs a data operation, whatever a project's
+own rules allow.
+
+A repo can opt in to merging low-risk changes by itself; none does unless you set it. Low-risk means plain
+text files only (`.md`, `.rst`, `.txt`), and never a file that instructs an agent, such as `CLAUDE.md`. It
+also needs the repo switched to full access (below), so nothing merges without you until you have said yes
+twice.
+
+## What it can do on your computer
+
+Each job runs in a fresh copy of the repo's main branch, never in your own working folder.
+
+By default it runs **restricted**. It can read and change files in that copy, use a short list of git
+commands, post through its own script, open a pull request, and run the test commands you list for the repo
+(`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it is
+stuck and what it needed. Restricted is a limit, not a sealed box: your project's tests are code from the
+repo, and they run.
+
+**Full access** is an opt-in per repo. It removes those limits, so every trusted person, and anyone whose
+words they paste into an issue, can run anything on this computer with your GitHub sign-in. Turn it on only
+for a repo where you accept that.
+
+The repo's own files on its main branch (its `CLAUDE.md`, for one) steer the agent. Watch only a repo whose
+main branch you trust.
 
 ## Where your data lives
 

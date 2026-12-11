@@ -58,12 +58,46 @@ The user's own data, never read, written, moved or removed by the installer:
 8. **Limits:** one problem worked at a time per repo (a lock), and at most N wakes per repo per
    rolling hour (default 6). Past the limit, events wait for the next poll.
 
+## What the security review changed (2026-12-11)
+
+An independent adversarial review of the first build found seven problems. All are fixed; the rules
+above are tightened as follows.
+
+- **Failed runs (rule 4).** A failed run on the default branch wakes only when its event is push,
+  schedule or workflow_dispatch, and for push and workflow_dispatch only when the run's
+  triggering actor is trusted. A stranger who makes a workflow fail wakes nothing.
+- **Pinned identities (rule 3).** `watch` records the repo's and owner's numeric ids; `trust add`
+  records the user's. A change (a transferred repo, a re-registered login) stops that repo, with
+  FAILED and "watch again to accept".
+- **A clean copy.** A session never runs in the user's checkout. Each wake fetches and makes a fresh
+  detached worktree of the default branch under `~/.claude/issue-it/work/`. It never checks out a
+  fork's branch. Steering variables are removed from the session's environment.
+- **Comments.** A comment wakes only on an issue or pull request a trusted login opened (or an
+  accepted alert issue), or when it is a steer line. A stranger's pull request is never worked.
+- **Permissions.** Per repo: `restricted` (default) or `full`. Restricted has no prompts-off mode:
+  an explicit allow list (file tools, Agent, Skill, a short list of git subcommands, the skill's
+  own scripts, `gh pr create` and `gh pr view` for the repo, the repo's `test_commands`) and a deny
+  list. Publishing is only through `issue.py push`, to a new `issue-it/<n>-<words>` branch, never
+  forced. `full` needs `--i-understand`. See `support/references/permissions.md`.
+- **How far.** A woken session never merges (outside the low-risk rule), deploys, releases,
+  publishes or runs a data operation, whatever the project's rules grant. Project rules can add
+  limits, never remove these. `/resolve-it` is called in its propose-only form.
+- **Low-risk.** Plain text by extension only. Tests are not low-risk. Agent instruction files, any
+  rename and any entry with no patch stop. Merging also needs `permission: full`.
+- **Also:** the marker skips only the signed-in login's own comments; text last edited by someone
+  untrusted is hidden; alert issues show number, labels and author only; a session past
+  `session_minutes` is killed; one repo's failure does not stop the others.
+
+Known limits, accepted: `git commit` runs the owner's own hooks; `/issue-it <issue>` typed by the
+owner runs in the current session and checkout; the never-rules in the playbook are prose, which is
+why restricted mode exists.
+
 ## Low-risk merging (off by default)
 
 `issue.py lowrisk <repo> <pr>` decides from the pull request's changed paths alone, so no model
 judges it. Deny wins: any path under workflows, infra, auth, migrations, schemas, secrets,
 installers, release or deploy files, or lock files means "stop". Only when every path matches the
-allow list (docs, Markdown, tests) is it "low-risk". Merging also needs: the repo opted in, all
+allow list (plain text by extension) is it "low-risk". Merging also needs: the repo opted in, all
 checks green on the current head, the branch current with the default branch, and an independent
 review recorded. The list lives in `support/references/low-risk.md` and in the script.
 

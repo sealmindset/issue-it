@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Stand-in for the GitHub CLI: answers `gh api` from $GH_STANDIN/routes.json and records every call in
-$GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" with the query string dropped. A route whose value is
-{"__fail__": "..."} fails the way gh does (message on stderr, exit 1). A GET with no route is a 404.
-Writes succeed and change the routes the way GitHub would for comments and labels, so a later read sees them."""
+$GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" without the query string; the query is honoured the
+way GitHub does (since, state, branch, status, created, role, per_page, page; --paginate --slurp gives every
+page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
+calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
+Writes succeed and change the routes the way GitHub would for comments and labels."""
 import json
 import os
+import signal
 import sys
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 d = os.environ["GH_STANDIN"]
 routes_f = os.path.join(d, "routes.json")
@@ -15,17 +18,20 @@ a = sys.argv[1:]
 if a[:1] != ["api"]:
     sys.exit("stand-in gh: only `gh api` is faked")
 a = a[1:]
-method, paginate, body, path, i = "GET", False, None, None, 0
+method, paginate, body, path, fields, i = "GET", False, None, None, {}, 0
 while i < len(a):
     if a[i] in ("-X", "--method"):
         method, i = a[i + 1], i + 2
+        continue
+    if a[i] in ("-f", "-F"):
+        k, _, v = a[i + 1].partition("=")
+        fields[k], i = v, i + 2
         continue
     if a[i] == "--paginate":
         paginate = True
     elif a[i] == "--input":
         body = json.loads(sys.stdin.read() or "null")
-        i += 1
-    elif a[i] == "--slurp":
+    elif a[i] in ("--slurp", "-"):
         pass
     elif a[i].startswith("-"):
         sys.exit(f"stand-in gh: unknown flag {a[i]}")
@@ -33,22 +39,59 @@ while i < len(a):
         path = a[i]
     i += 1
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"method": method, "path": path, "body": body}) + "\n")
-key = f"{method} {path.split('?')[0]}"
+    f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}) + "\n")
+base = urlsplit(path).path
+q = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
+key = f"{method} {base}"
 hit = routes.get(key)
+if isinstance(hit, dict) and hit.get("__kill_parent__"):
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(1)
 if isinstance(hit, dict) and "__fail__" in hit:
     sys.exit(f"gh: {hit['__fail__']}")
-parts = path.split("?")[0].split("/")
+parts = base.split("/")
 me = (routes.get("GET user") or {}).get("login", "me")
+
+
+def filt(items):
+    if "since" in q:
+        items = [x for x in items if x.get("updated_at", "") >= q["since"]]
+    if q.get("state", "all") != "all":
+        items = [x for x in items if x.get("state", "open") == q["state"]]
+    if "branch" in q:
+        items = [x for x in items if x.get("head_branch") == q["branch"]]
+    if "status" in q:
+        items = [x for x in items if q["status"] in (x.get("conclusion"), x.get("status"))]
+    if "created" in q:
+        items = [x for x in items if x.get("created_at", "") >= q["created"].lstrip(">=")]
+    if "role" in q:
+        items = [x for x in items if x.get("role") == q["role"]]
+    return items
+
+
+def paged(hit):
+    lkey = next((k for k in ("workflow_runs", "check_runs") if isinstance(hit, dict) and k in hit), None)
+    items = filt(hit[lkey] if lkey else hit)
+    per = int(q.get("per_page", 30))
+    chunks = [items[n:n + per] for n in range(0, len(items), per)] or [[]]
+    wrap = (lambda c: {"total_count": len(items), lkey: c}) if lkey else (lambda c: c)
+    return [wrap(c) for c in chunks] if paginate else wrap(chunks[min(int(q.get("page", 1)), len(chunks)) - 1])
+
+
 out = None
-if method == "GET":
+if base == "graphql" and hit is None:
+    out = {"data": {"repository": {"issueOrPullRequest": {"editor": None, "lastEditedAt": None,
+                                                          "comments": {"nodes": []}}}}}
+elif base == "graphql":
+    out = hit
+elif method == "GET":
     if hit is None:
         sys.exit("gh: Not Found (HTTP 404)")
-    out = [hit] if paginate else hit
+    out = paged(hit) if isinstance(hit, list) or (isinstance(hit, dict) and ({"workflow_runs", "check_runs"} & set(hit))) else hit
 elif method == "POST" and parts[-1] == "comments" and parts[-3] == "issues":
-    lst = routes.setdefault(f"GET {'/'.join(parts)}", [])
+    lst = routes.setdefault(f"GET {base}", [])
     out = {"id": 9000 + len(lst), "body": body["body"], "user": {"login": me, "type": "User"},
-           "created_at": "2026-12-11T00:00:00Z", "html_url": "u"}
+           "created_at": "2026-12-11T00:00:00Z", "updated_at": "2026-12-11T00:00:00Z", "html_url": "u"}
     lst.append(out)
 elif method == "PATCH" and parts[-2] == "comments":
     for k, v in routes.items():
@@ -58,10 +101,10 @@ elif method == "PATCH" and parts[-2] == "comments":
                     c["body"] = body["body"]
                     out = c
 elif method == "POST" and parts[-1] == "labels" and parts[-3] != "issues":
-    routes[f"GET {'/'.join(parts)}/{body['name'].replace(':', '%3A')}"] = body
+    routes[f"GET {base}/{body['name'].replace(':', '%3A')}"] = body
     out = body
 elif method == "POST" and parts[-1] == "labels":
-    lst = routes.setdefault(f"GET {'/'.join(parts)}", [])
+    lst = routes.setdefault(f"GET {base}", [])
     lst += [{"name": n} for n in body["labels"] if {"name": n} not in lst]
     out = lst
 elif method == "DELETE" and parts[-2] == "labels":
