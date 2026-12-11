@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """issue-it lessons: one private library on this Mac, tagged by repo. Nothing here goes to GitHub.
 
-  lessons.py search <words...>          the 6 closest confirmed lessons, from every repo
+  lessons.py search <words...>          the 6 closest confirmed lessons, from every repo: id, repo, plain, next_time
   lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner
-  lessons.py list [waiting]             every lesson, or only those waiting for the owner
+  lessons.py list [waiting]             every lesson in full, or only those waiting for the owner
   lessons.py confirm|ignore|undo <id>   the owner's call on a lesson (never from a woken session)
   lessons.py stats                      counts by repo, fault and status
 
 A lesson: repo, issue (number), reported (what was reported, in plain words), was (what it really was),
 fault (code | human | outside), fix, verified (what was seen after the fix), plain (two or three sentences
-the owner can judge), next_time (one sentence: what to check first next time).
+the owner can judge), next_time (one sentence: what to check first next time). Only these keys are kept, each
+cut to 600 characters, so nothing the owner doesn't see when approving can ride along. In a session the repo is
+always the session's own.
 """
 import fcntl
 import json
@@ -26,6 +28,8 @@ FILE = HOME / "lessons.jsonl"
 WORK = HOME / "work"
 REQUIRED = ("repo", "issue", "reported", "was", "fault", "fix", "verified", "plain", "next_time")
 FAULTS = ("code", "human", "outside")
+FIELD_CAP = 600
+SHOWN = ("id", "repo", "plain", "next_time")      # all a later session sees of a confirmed lesson
 STOP = set("the a an is are was it to of in on for and or not with that this be but so if at as by from".split())
 
 
@@ -36,6 +40,17 @@ def status(e):
 def in_session():
     """A woken session: the variable wake() sets, or a working folder inside a session copy."""
     return bool(os.environ.get("ISSUE_IT_SESSION")) or Path.cwd().resolve().is_relative_to(WORK.resolve())
+
+
+def session_repo():
+    """The repo a session works on, from the variable wake() sets or from the copy's folder; None outside one."""
+    if os.environ.get("ISSUE_IT_SESSION"):
+        return os.environ.get("ISSUE_IT_REPO", "")
+    try:
+        rel = Path.cwd().resolve().relative_to(WORK.resolve())
+    except ValueError:
+        return None
+    return rel.parts[0].replace("__", "/", 1) if rel.parts else ""
 
 
 def lock():
@@ -70,18 +85,24 @@ def search(q):
         n = len(q & words(" ".join(str(e.get(k, "")) for k in ("repo", "reported", "was", "fix", "next_time"))))
         if n:
             hits.append((n, e))
-    return [e for _, e in sorted(hits, key=lambda x: -x[0])[:6]]
+    return [{k: e.get(k) for k in SHOWN} for _, e in sorted(hits, key=lambda x: -x[0])[:6]]
 
 
 def add(e):
-    missing = [k for k in REQUIRED if not str(e.get(k, "")).strip()]
+    if not isinstance(e, dict):
+        raise SystemExit("give one JSON object")
+    e = {k: str(e.get(k, "")).strip()[:FIELD_CAP] for k in REQUIRED}      # nothing else is kept
+    repo = session_repo()
+    if repo is not None:
+        e["repo"] = repo
+    missing = [k for k in REQUIRED if not e[k]]
     if missing or e.get("fault") not in FAULTS:
         raise SystemExit(f"missing {missing}, or fault not one of {FAULTS}")
     if str(e["verified"]).strip().lower().rstrip(".") in ("not recorded", "n/a", "none", "unknown", "tbd"):
         raise SystemExit("say what was seen after the fix, not 'not recorded'")
     with lock():
         es = load()
-        e.update(id=f"L{len(es) + 1:04d}", date=e.get("date") or date.today().isoformat(), status="waiting")
+        e.update(id=f"L{len(es) + 1:04d}", date=date.today().isoformat(), status="waiting")
         save(es + [e])
     return e["id"]
 
@@ -100,11 +121,17 @@ def main(a):
     if len(a) > 1 and a[0] == "search":
         print(json.dumps(search(" ".join(a[1:])), ensure_ascii=False, indent=1))
     elif a == ["add"]:
-        print(add(json.load(sys.stdin)))
+        try:
+            data = json.load(sys.stdin)
+        except ValueError:
+            print("give one JSON object on stdin", file=sys.stderr)
+            return 1
+        print(add(data))
     elif a in (["list"], ["list", "waiting"]):
         for e in load():
-            if len(a) == 1 or status(e) == "waiting":
-                print(f'{e["id"]}  {e.get("date", "")}  {status(e):9}  {e.get("repo", "")}#{e.get("issue", "")}  {str(e.get("plain", ""))[:100]}')
+            if len(a) == 1 or status(e) == "waiting":   # in full: this is what the owner approves
+                print(f'{e["id"]}  {e.get("date", "")}  {status(e)}  {e.get("repo", "")}#{e.get("issue", "")}\n'
+                      f'  what happened: {e.get("plain", "")}\n  next time: {e.get("next_time", "")}')
     elif len(a) == 2 and a[0] in ("confirm", "ignore", "undo"):
         if in_session():
             print("refused: only the owner confirms or ignores a lesson, never a woken session", file=sys.stderr)

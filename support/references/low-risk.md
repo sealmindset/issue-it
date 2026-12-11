@@ -49,7 +49,9 @@ A merge also needs all of these, checked by the session at the time of merging:
    request.
 5. The project's own `CLAUDE.md` does not forbid it. The project's rules can add limits; they can't remove these.
 
-A session in `restricted` permission cannot merge at all (`gh pr merge` is not on its list), so low-risk merging
-only ever happens in `full` permission. See `permissions.md`.
+A session in `restricted` permission cannot merge at all (nothing on its list merges), so low-risk merging only
+ever happens in `full` permission, where these steps are the playbook's rules, not the script's. Inside a session,
+`lowrisk` judges only a pull request this skill opened for one of that session's issues; any other number is refused
+before GitHub is asked. See `permissions.md`.
 
 Keep this file and the `DENY` and `ALLOW` lists in `support/scripts/issue.py` the same.

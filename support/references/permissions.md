@@ -1,59 +1,102 @@
 # What a woken session may do
 
-Each watched repo has a `permission` setting: `restricted` (the default) or `full`.
+Each watched repo has a `permission` setting: `restricted` (the default) or `full`. Read the last section before
+you set a test command or turn on `full`.
 
 ## Either way
 
-- The session starts in a fresh, independent copy of the default branch (a clone under
-  `~/.claude/issue-it/work/`), never in your own checkout. The copy has its own branches, so nothing done in it
-  can move or delete yours. Its origin is your checkout's origin.
-- It can't change what is watched, who is trusted, the permission, the test commands, the schedule, or whether a
-  lesson is confirmed. `issue.py` and `lessons.py` refuse those to any session, whoever asks.
-- Its environment is built from a short list only: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
-  `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`, plus `ISSUE_IT_HOME` and `ISSUE_IT_SESSION`. Nothing else passes, so a token
-  in your shell (`GH_TOKEN` and the like) never reaches it. It uses your normal `gh` sign-in.
-- It is stopped by the next poll once it has run longer than `session_minutes` (default 60). The poll checks the
-  process id and the time that process started, so it never stops another program that reuses the id. Its copy
-  is kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.
+- **A fresh copy.** Each wake clones the repo's default branch from GitHub into `~/.claude/issue-it/work/`, using
+  your checkout's origin URL. That URL must be exactly `https://github.com/<owner>/<repo>`,
+  `git@github.com:<owner>/<repo>` or `ssh://git@github.com/<owner>/<repo>` (with or without `.git`); it is checked
+  at `watch` and again at every wake. The clone borrows objects from your checkout only while it is made, then
+  keeps its own. Afterwards it must hold only the default branch and borrow nothing; otherwise it is deleted and the
+  wake fails. Your local branches, stashes and unpushed commits are not in it, and nothing done in it can move or
+  delete your branches. The session starts in that copy, detached.
+- **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
+  `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
+  `ISSUE_IT_NUMBERS`. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
+  `gh` sign-in, your SSH agent and your home folder.
+- **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
+  - `issue.py` refuses watch, unwatch, trust add and remove, set, schedule and poll, and `lessons.py` refuses
+    confirm, ignore and undo;
+  - `thread`, `status`, `ask`, `result`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the session's
+    own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `push` and `pr` refuse an issue that is
+    not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
+    opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
+    its own repo only;
+  - `lessons.py add` stores the session's repo, whatever the lesson says.
+  
+  These checks are in the scripts. Whether a session can get around them depends on the permission and on test
+  commands (last section).
+- **Commit, push and pull request** go through `issue.py commit`, `push` and `pr`:
+  - `commit` runs only inside a copy, takes the message on stdin, refuses a message that looks like a secret, and
+    turns git hooks off (`core.hooksPath=/dev/null`, `--no-verify`).
+  - `push` runs only inside a copy and publishes `HEAD` as `issue-it/<n>-<words>`, never forced, hooks off. The
+    branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this Mac), and
+    then only a fast-forward. It refuses a range from the default branch that has a merge commit or a binary file,
+    and refuses when its secret check fires, naming the file (never the secret).
+  - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
+    `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
+    "Fixes #n" itself.
+- **Your git hooks do not run in the copy.** A hook runner that reads a file the session can edit would run its
+  code. The secret check is the guard there; the repo's own CI still runs on the pull request.
+- **The secret check is a net, not a proof.** It looks for known token shapes (GitHub, AWS, Google, Slack, Stripe,
+  GitLab, npm, PyPI, SendGrid, `sk-` keys, JWTs, Azure `AccountKey=`, private key headers, `Bearer` values,
+  `password=`-style assignments with a value that has letters and digits, URLs with a password in them) in the added lines and commit messages, after
+  removing invisible characters and odd dashes. It misses secrets in a format it doesn't know, split across lines,
+  encoded (base64 and the like), in a file name, or short. It doesn't read binary files, so `push` refuses them.
+- **What it posts is defanged.** In comments, pull request titles and bodies, an `@mention` and a closing keyword
+  with an issue reference (`fixes #12`, `closes owner/repo#3`, a link to an issue) are put in backticks, so they
+  notify nobody and close nothing. The one "Fixes #n" line `pr` adds is the exception.
+- **Caps.** At most 12 questions and results per session (status edits don't count) and one pull request per
+  issue.
+- **Time.** The next poll stops a session that has run longer than `session_minutes` (default 60). It checks the
+  process id and that process's start time, so it never stops another program that reuses the id. The copy is
+  kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.
 
 ## restricted
 
-The session is started with Claude Code's own restricted mode and a fixed list of what it may use. Anything not
-on the list is refused without asking.
+The session starts with these Claude Code flags: `--restricted --strict-mcp-config`,
+`--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an `--allowedTools` list and a
+`--disallowedTools` list. Restricted mode loads no user or project settings and keeps the file tools inside the
+copy. No MCP servers start, and installed skills such as `/resolve-it` and `/debug-it` are not there. With
+prompts set to `none`, anything not on the allow list is refused without asking, and a deny beats an allow.
 
-- Your user and project Claude Code settings are not loaded, no MCP servers start, and installed skills (such as
-  `/resolve-it` and `/debug-it`) are not available. Its file tools can't reach outside the copy.
-- Tools: read, edit, write and search files, and subagents.
-- `issue.py`, by its full path, for these only: `thread`, `status`, `ask`, `result`, `commit`, `push`, `pr`,
-  `check-text`, `problem list`, `lowrisk`. `lessons.py` for `search` and `add` only.
-- git: `status`, `diff`, `log`, `show`, `rev-parse`, `add`, `branch` (no arguments) and `branch --show-current`,
-  `switch -c issue-it/...`, `checkout -b issue-it/...`, and `fetch origin` exactly.
-- Always refused, even where an allowed command would match: `git -c`, `git -C`, `git config`, `git remote`, every
-  `git push` and `git commit`, deleting a branch, and any git command with `--output`, `--upload-pack`,
-  `--receive-pack` or `--exec`.
-- It commits only with `issue.py commit` (message on stdin, checked for secrets), so no message can be read from a
-  file outside the copy.
-- It publishes only with `issue.py push`, which first checks every line added since the default branch and refuses
-  if one looks like a secret (it names the file, never the secret). Then it runs
-  `git push origin HEAD:refs/heads/issue-it/<n>-<words>`: a new branch, never forced, never the default branch.
-- It opens the pull request only with `issue.py pr`, on the watched repo, from an `issue-it/` branch, with the
-  title and body checked for secrets and "Fixes #n" added. It can't read GitHub any other way than `issue.py thread`.
-- It can't merge. Low-risk merging needs `full`.
-- The commands you list with `issue.py set <owner/repo> test_commands "<cmd>" ...` (for example `"npm test"`).
+Allowed:
 
-**With a test command set, a session can run any code it writes. Restricted is only as safe as the text it
-reads.** The tests are code from the repo, and the session can change them before it runs them. Restricted stops
-the session from wandering; it does not make an untrusted repo or an untrusted reporter safe. Watch only repos
-whose default branch you trust, and trust only people you would let change that branch.
+- the tools Read, Edit, Write, Glob, Grep and Agent;
+- git: `status`, `diff`, `log`, `show`, `rev-parse` and `add` (with any arguments), `git branch` and
+  `git branch --show-current`, `git switch -c issue-it/...`, `git checkout -b issue-it/...`, and exactly
+  `git fetch origin`;
+- `issue.py`, by its full path and with this repo written in: `thread <repo> ...`, `status <repo> ...`,
+  `ask <repo> ...`, `result <repo> ...`, `commit <repo>`, `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`,
+  and `check-text` and `problem list`;
+- `lessons.py search ...` and `lessons.py add`;
+- the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments.
+
+Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git remote`, every `git push` and
+`git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
+or `--exec`. It can't merge: nothing on the list merges.
 
 ## full
 
-The session runs with every permission (`bypassPermissions`). It can run anything on this computer with your
-GitHub sign-in. It is set only by:
+The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list. It is set only by
 
     issue.py set <owner/repo> permission full --i-understand
 
 which prints: "Every trusted person, and anyone whose words they paste, can run anything on this computer with
-your GitHub sign-in."
+your GitHub sign-in." To go back: `issue.py set <owner/repo> permission restricted`.
 
-To go back: `issue.py set <owner/repo> permission restricted`.
+## What the limits are worth
+
+**With a test command set, a session can run any code it writes. Restricted is only as safe as the text it
+reads.** The session can change the tests before it runs them, and they run as you. That code can read your home
+folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change this
+skill's own settings and lessons in `~/.claude/issue-it/`. So "a session can't widen its own powers" and "a session
+acts on its own repo and issues only" hold only for a restricted repo with no test command set.
+
+**In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
+bumps, not walls.
+
+Watch only repos whose default branch you trust (its `CLAUDE.md` and settings steer the session), and trust only
+people you would let run code on this computer.

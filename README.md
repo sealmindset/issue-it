@@ -50,30 +50,44 @@ work out who is trusted, it does nothing and says so.
 
 ## How far it goes
 
-It stops at the open pull request. It never deploys, releases or runs a data operation, whatever a project's
-own rules allow.
+It stops at the open pull request: one per issue. Its instructions say never to deploy, release or run a data
+operation, whatever a project's own rules allow. In restricted mode (below) it also has no command that could;
+with full access, those instructions are all that stops it.
 
 A repo can opt in to merging low-risk changes by itself; none does unless you set it. Low-risk means plain
-text files only (`.md`, `.rst`, `.txt`), and never a file that instructs an agent, such as `CLAUDE.md`. It
-also needs the repo switched to full access (below), so nothing merges without you until you have said yes
-twice.
+text files only (`.md`, `.markdown`, `.rst`, `.txt`), and never a file that instructs an agent, such as
+`CLAUDE.md`. It also needs the repo switched to full access (below), so nothing merges without you until you
+have said yes twice.
 
 ## What it can do on your computer
 
-Each job runs in a fresh copy of the repo's main branch, never in your own working folder.
+Each job runs in a fresh copy of the repo's main branch, cloned from GitHub, never in your own working folder.
+Your local branches, stashes and unpushed work are not in the copy, and nothing done there can change your
+branches.
 
 By default it runs **restricted**. It can read and change files in that copy, use a short list of git
-commands, post through its own script, open a pull request, and run the test commands you list for the repo
-(`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it is
-stuck and what it needed. Restricted is a limit, not a sealed box: your project's tests are code from the
-repo, and they run.
+commands, post and open one pull request through its own script, and run the test commands you list for the
+repo (`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it
+is stuck and what it needed. It works only on that repo and the issues that woke it, and it can't change its own
+settings or who it listens to.
 
-**Full access** is an opt-in per repo. It removes those limits, so every trusted person, and anyone whose
-words they paste into an issue, can run anything on this computer with your GitHub sign-in. Turn it on only
-for a repo where you accept that.
+**Test commands change that.** With a test command set, it can run any code it writes, as you: that code can read
+your home folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change
+this skill's own settings. The limits above then hold only as far as the agent keeps its instructions. Set a test
+command only for a repo where you accept that.
+
+**Full access** is an opt-in per repo. It removes the limits, so every trusted person, and anyone whose words
+they paste into an issue, can run anything on this computer with your GitHub sign-in. Every rule is then only an
+instruction. Turn it on only for a repo where you accept that.
+
+Your own git hooks don't run in the copy. Before it publishes anything, it checks the change for things that look
+like passwords or keys and refuses binary files; that check is a net for known formats, not a guarantee. The repo's
+own checks still run on the pull request.
 
 The repo's own files on its main branch (its `CLAUDE.md`, for one) steer the agent. Watch only a repo whose
 main branch you trust.
+
+The details: `~/.claude/issue-it-support/references/permissions.md`.
 
 ## Where your data lives
 
