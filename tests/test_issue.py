@@ -887,6 +887,20 @@ class Commands(Base):
         self.assertEqual(made, ["issue-it:looking", "issue-it:fix-ready"])
         self.assertIn("rob/app#5  fix-ready", self.run_it("problem", "list").stdout)
 
+    def test_problem_list_says_so_when_nothing_is_being_worked(self):
+        self.config({"rob/app": {}})
+        r = self.run_it("problem", "list")
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stdout.strip(), "Nothing is being worked right now.")
+        (self.home / "state" / "problems.json").write_text(json.dumps(
+            {"rob/app#3": {"stage": "done", "at": NEW}}))
+        self.assertEqual(self.run_it("problem", "list").stdout.strip(), "Nothing is being worked right now.")
+        (self.home / "state" / "problems.json").write_text(json.dumps(
+            {"rob/app#3": {"stage": "looking", "at": NEW}}))
+        out = self.run_it("problem", "list").stdout
+        self.assertIn("rob/app#3  looking", out)
+        self.assertNotIn("Nothing is being worked", out)
+
     def test_secrets_are_refused_and_check_text_says_so(self):
         self.config({"rob/app": {}})
         samples = ["token ghp_abcdefghijklmnopqrstuvwxyz0123", "AKIAABCDEFGHIJKLMNOP", "ASIAABCDEFGHIJKLMNOP",

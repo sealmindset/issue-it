@@ -1662,11 +1662,15 @@ def cmd_check_text():
 
 def cmd_problems():
     sc = scope()
+    shown = 0
     for key, p in sorted(read_json(STATE / "problems.json", {}).items()):
         if sc is not None and key.rsplit("#", 1)[0].lower() != sc[0].lower():
             continue                       # a session sees its own repo only
         if p["stage"] in OPEN_STAGES:
             print(f"{key}  {p['stage']}  since {p['at']}")
+            shown += 1
+    if not shown:
+        print("Nothing is being worked right now.")   # an empty answer looks like a failure
     return 0
 
 

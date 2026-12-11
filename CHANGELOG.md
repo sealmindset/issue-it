@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead
+  of printing nothing.
+
 ## 0.5.0 -- 2026-12-12
 
 Small, tested code fixes can merge without you, on a repo where you turn that on. Off by default.
