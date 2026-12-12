@@ -5,7 +5,7 @@ type: story
 status: backlog
 category: watch
 priority: P3
-size: S
+size: M
 parent: E01
 files: [support/scripts/issue.py, tests/test_issue.py, commands/issue-it.md, support/references/permissions.md, README.md]
 created: 2026-12-12
@@ -47,3 +47,6 @@ _via /backlog-it capture · 2026-12-12_
 ## Scrum Master triage
 - type: story · size: S · placement: new epic E01 Watch configuration (confidence 0.7)
 - reasoning: The board is empty, and this changes how a watched checkout is bound to its GitHub repo (cmd_watch and fresh_copy in issue.py)
+
+## Answers
+- 2026-12-12: the work repo is on a GitHub Enterprise host, not github.com. So this grows past a remote name: the wake check (github_url_ok accepts only github.com URLs) and every gh call (gh api defaults to github.com; it needs --hostname or GH_HOST) must take the repo's host, stored per watched repo. Size S -> M. Still open: which host, and whether gh is already signed in to it (gh auth status --hostname <host>). Ask before Cause found.
