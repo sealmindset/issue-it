@@ -115,7 +115,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   `--i-understand`. Never add that flag yourself. Running it also ends a pause after a revert; say so when there
   was one. `off` needs no question and no flag.
 - **set merge_low_risk on|off**: run it and pass on the line it prints. `off` keeps every merge for the owner.
-  `on` merges low-risk documents only in a repo with full permission, which has its own warning.
+  `on` says whether low-risk documents merge from the next check or nothing happens until the repo has full
+  permission, which has its own warning.
 - **set permission full**: show the warning `issue.py set <repo> permission full` prints, and what it means
   (`permissions.md`). Ask with one select: **Keep restricted** or **Allow full**. Only on **Allow full** run it
   again with `--i-understand`. Never add that flag yourself.
