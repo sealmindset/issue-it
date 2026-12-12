@@ -1,0 +1,35 @@
+# Runs every test on each pull request and on each push to main. The job's check is named "tests": that is the
+# name `issue.py set sealmindset/issue-it test_checks "tests"` uses. It runs on pushes to main as well, because the
+# poll watches a merged code fix there and reverts it if this check fails.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # never cancel a run on main: the poll reads it
+
+jobs:
+  tests:
+    name: tests
+    runs-on: macos-latest      # the skill runs on macOS only (launchd), and so does its schedule test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: unit tests
+        run: python3 -m unittest discover -s tests
+      - name: installer test
+        run: bash tests/test-install.sh
+      - name: version test
+        run: bash tests/test-version.sh
