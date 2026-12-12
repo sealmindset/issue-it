@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.7.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.8.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -9,11 +9,15 @@ A Claude Code skill that looks after the issues on your GitHub repos, up to the 
 For each new problem reported on a repo you watch, it:
 
 1. Reads the issue.
-2. Finds the cause.
-3. Writes a fix on a new branch.
-4. Tests it.
-5. Opens a pull request that links the issue.
-6. Tells you, and stops.
+2. Finds the cause, and proves it before changing anything.
+3. Lists the other forms the same problem can take.
+4. Writes a fix on a new branch, with a test that fails first for each form.
+5. Has a separate reviewer try to break the fix, up to three rounds.
+6. Opens a pull request that links the issue.
+7. Tells you, and stops. After three failed attempts it stops and says it is stuck.
+
+Where `/resolve-it` is installed and the repo has full permission, it runs it (and `/debug-it` through it).
+Everywhere else it follows the same method from its own playbook.
 
 It learns from what you accept and reject, and keeps those lessons on your computer.
 

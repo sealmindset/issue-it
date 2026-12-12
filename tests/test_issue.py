@@ -2184,6 +2184,75 @@ class CodeFix(Base):
         self.assertEqual(self.batches(), [])                     # the revert is the answer, not a fix-forward
 
 
+class Method(unittest.TestCase):
+    """The fix method every session follows is in the playbook itself: a restricted session loads no skills."""
+
+    def setUp(self):
+        text = (ROOT / "commands" / "issue-it.md").read_text()
+        self.work = text.split("## Working an issue", 1)[1].split("\n## Never", 1)[0]
+        self.flat = " ".join(self.work.split())
+
+    def test_the_whole_resolve_it_runs_in_full_permission_with_every_limit_beside_it(self):
+        self.assertNotIn("--propose", self.work)
+        start = self.work.index("run `/resolve-it` on the issue")
+        para = " ".join(self.work[start:self.work.index("In restricted permission installed skills", start)].split())
+        for limit in ("this playbook wins", "whatever autonomy level", "only through `issue.py`",
+                      "Never deploy, release or merge", "Don't wait for the merge", "Never use AskUserQuestion",
+                      "no answer is never a yes", "drafts for the person are never sent",
+                      "no incident report, card, memory or `CLAUDE.md` change in the commit",
+                      "no pull request or post anywhere but this issue's", "Every rule under Never holds",
+                      "never stop to wait for a pick", "take the option it recommends",
+                      "don't take it", "weakens a test, a check or a guard",
+                      "File no card on a board inside this copy", "step 10 is still yours"):
+            self.assertIn(limit, para, limit)
+        self.assertIn("prints a board outside this copy", self.flat)
+        self.assertIn("Skip a board inside this copy", self.flat)
+        never = (ROOT / "commands" / "issue-it.md").read_text().split("\n## Never", 1)[1]
+        self.assertIn("any skill you run", " ".join(never.split())[:300])
+
+    def test_the_steps_name_only_git_commands_and_stages_a_session_is_allowed(self):
+        spec = importlib.util.spec_from_file_location("issue_method", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        allowed = {a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW}
+        used = set(re.findall(r"`git ([a-z-]+)", self.work))
+        self.assertTrue(used)
+        self.assertLessEqual(used, allowed)
+        stages = set(re.findall(r"status <owner/repo> <n> ([a-z-]+)", self.work)) \
+            | set(re.findall(r"report `([a-z-]+)`", self.work))
+        self.assertLessEqual(stages, set(mod.STAGES))
+
+    def test_an_attempt_is_defined_and_a_failed_fix_comes_out_first(self):
+        self.assertIn("An attempt is one cause you named that the evidence disproved, or one fix that did not make "
+                      "its failing test pass", self.flat)
+        self.assertIn("take the failed one out first", self.flat)
+        self.assertIn("the tests you added, one per variation handled in code", self.flat)
+        self.assertIn("The review passed when the last round left nothing but those", self.flat)
+        self.assertIn("take the failed one out first with the Edit tool", self.flat)
+        review = " ".join((ROOT / "commands" / "issue-it.md").read_text()
+                          .split("## When you are woken to review", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("Other forms of the same cause that the pull request body lists", review)
+
+    def test_every_session_is_given_the_method_in_plain_steps(self):
+        for step in ("**The outcome.**", "**Evidence, read-only.**", "**The cause, proven.**", "**Walk forward.**",
+                     "**The variations.**", "**One failing test for each**", "**Review rounds.**"):
+            self.assertIn(step, self.work, step)
+        self.assertIn("something missing", self.flat)            # both families of cause, not only the first idea
+        self.assertIn("something doing too much", self.flat)
+        self.assertIn("the shared place every caller goes through", self.flat)
+        self.assertIn("Nothing failed is a real answer", self.flat)
+
+    def test_the_stop_rule_is_named_with_its_numbers(self):
+        self.assertIn("After 2 failed attempts", self.flat)
+        self.assertIn("After 3, stop", self.flat)
+        self.assertIn("at most 3 rounds", self.flat)
+        self.assertRegex(self.flat, r"After 3, stop[^.]*`stuck`")
+
+    def test_the_method_adds_no_new_command_or_permission(self):
+        cmds = set(re.findall(r"`(?:issue|lessons)\.py ([a-z-]+)", self.work))
+        self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search"})
+
+
 GHE = "ghe.example.com"
 
 

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 -- 2026-12-12
+
+Every session now follows the full fix method, not a short version of it.
+
+- The playbook's working steps carry the method of `/resolve-it` and `/debug-it`: the outcome in one sentence,
+  evidence gathered read-only, a cause proven before any change (both kinds: something missing, something doing
+  too much), a walk forward to the outcome for causes hiding behind the first, the variations of the problem, one
+  failing test for each, and up to three review rounds by a separate reviewer.
+- A stop rule: after 2 failed attempts the session changes its angle; after 3 it stops and reports `stuck`.
+- "Nothing failed" is a real answer: when the evidence shows it works, it says what it checked.
+- In full permission with `/resolve-it` installed, the whole `/resolve-it` runs (it was `--propose` only). It
+  works inside the playbook, which wins wherever the two differ: it ends at the open pull request, sends none of
+  its drafts, asks nobody who isn't there, writes none of its records to GitHub, does not wait for the merge, and
+  never deploys, releases or merges. A restricted session loads no skills, so it follows the steps itself.
+- A session no longer files a card on a board kept inside the watched repo: the board's script stages the card,
+  which then went into the fix's pull request. A board set by hand in `$BACKLOG_DIR` outside the copy is still used.
+- Where a skill would stop to ask, the session takes the option the skill recommends, if the playbook allows it,
+  and says so in the pull request.
+- No new command and no new permission for any session.
+
 ## 0.7.0 -- 2026-12-12
 
 The merge settings do what the text says, and both have a command.
