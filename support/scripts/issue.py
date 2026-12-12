@@ -1945,7 +1945,8 @@ def main(argv):
         use_host(config()["repos"].get(rest[i], {}))      # its GitHub host, before any call about it
         if os.environ.get("ISSUE_IT_SESSION") and os.environ.get("GH_HOST", DEFAULT_HOST) != HOST:
             raise Refused(f"this session was started for {os.environ.get('GH_HOST', DEFAULT_HOST)}, and {rest[i]} is "
-                          f"now watched on {HOST}. Ask the owner")
+                          + (f"now on {HOST} in issue-it's settings" if rest[i] in config()["repos"]
+                             else "no longer watched") + ". Ask the owner")
         return rest[i]
 
     def num(i):

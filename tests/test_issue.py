@@ -77,6 +77,7 @@ class Base(unittest.TestCase):
                     "GIT_CONFIG_GLOBAL": str(self.gitcfg), "GH_TOKEN": "x-should-not-reach-the-session",
                     "CLAUDE_CODE_STEER": "x", "LC_ALL": "C"}
         self.env.pop("ISSUE_IT_SESSION", None)
+        self.env.pop("GH_HOST", None)          # a GH_HOST in the shell running the tests is not the test's
 
     def point_checkout(self, repo):
         sh("git", "-C", str(self.checkout), "config", "remote.origin.url", f"https://github.com/{repo}.git")
@@ -2298,6 +2299,11 @@ class NamedRemote(Base):
             self.assertEqual(r.returncode, 1, args)
             self.assertIn(f"started for {GHE}", r.stderr, args)
         self.assertEqual(self.calls()[n:], [])
+        self.assertIn("now on github.com in issue-it's settings", r.stderr)
+        self.assertEqual(self.run_it("unwatch", "rob/app").returncode, 0)
+        r = self.run_it("thread", "rob/app", "3", env=dict(self.sess(3), GH_HOST=GHE))
+        self.assertIn("no longer watched", r.stderr)
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
         r = self.run_it("thread", "rob/app", "3", env=self.sess(3))           # started for github.com: fine
         self.assertNotIn("started for", r.stderr)
 

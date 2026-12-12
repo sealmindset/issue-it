@@ -22,6 +22,8 @@ you set a test command or turn on `full`.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
   - `issue.py` refuses watch, unwatch, trust add and remove, set, schedule and poll, and `lessons.py` refuses
     confirm, ignore and undo;
+  - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
+    longer watched;
   - `thread`, `status`, `ask`, `result`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the session's
     own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `push` and `pr` refuse an issue that is
     not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
