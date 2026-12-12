@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 -- 2026-12-12
+
+Small, tested code fixes can merge without you, on a repo where you turn that on. Off by default.
+
+- `issue.py set <owner/repo> merge_code_fixes on|off`. Off for every repo, new watches included. A woken session
+  can't change it.
+- `lowrisk` answers `code-fix` for a change in `.py`, `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`, `.go` or `.rb`
+  that changes existing source only (5 files, 100 lines at most), adds or changes a test (300 lines at most), and
+  has no added line that starts a process, runs text as code, reaches the network, deserializes, calls native
+  code or deletes files. A change with only tests, or a shell script, stops.
+- New denials, for documents and code alike: payments (`payment`, `billing`, `checkout`, `invoice`, `stripe`,
+  `paypal`), `admin`, `middleware`, `sandbox`, `sql`, and dependency manifests (`package.json`,
+  `requirements*.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `Gemfile`, `pom.xml`, `build.gradle` and others).
+- A code fix merges only when the repo has test commands and names its test checks (`issue.py set <owner/repo>
+  test_checks "<check>" ...`), each of those succeeded on the exact head (skipped doesn't count, and no other
+  check stands in), and one code fix at a time.
+- Before merging one, the poll wakes a separate review session: restricted and read-only whatever the repo's
+  permission. It records `issue.py review <repo> <n> pass|fail` for that head and posts why on the pull request.
+  A push clears it; GitHub's rebase carries it over.
+- After a code fix merges, the poll watches its commit on the default branch. If a named test check fails there,
+  it reverts it with git alone, opens the revert and merges it once green, reopens the issue, marks it stuck and
+  pauses code merges until you run `merge_code_fixes on` again. A failed run on that commit wakes no session.
+- A woken session's pull request for a code fix says how its test failed first and then passed.
+
 ## 0.4.0 -- 2026-12-12
 
 Pull requests it opened no longer wait on you for the routine parts: they stay current, and low-risk ones merge.

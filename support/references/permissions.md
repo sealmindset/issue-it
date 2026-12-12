@@ -48,7 +48,10 @@ you set a test command or turn on `full`.
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. When
   GitHub reports a conflict, it wakes a session to redo the fix on the new default branch. When the branch is
-  current, it squash-merges the pull request if everything in `low-risk.md` holds. A branch someone else
+  current, it squash-merges the pull request if everything in `low-risk.md` holds. For a code fix that lacks only
+  its review, it wakes a review session instead (below). After merging a code fix it watches the commit on the
+  default branch; if a named test check fails there, it reverts it from a fresh copy with git alone (no model),
+  pushes `issue-it/<n>-revert`, opens and later merges that revert, and pauses code merges. A branch someone else
   pushed to, or an issue marked `stuck`, is left alone. No model decides any of this, and nothing is forced from
   this Mac except that one conflict redo.
 - **Your git hooks do not run in the copy.** A hook runner that reads a file the session can edit would run its
@@ -91,6 +94,16 @@ Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git r
 `git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
 or `--exec`. It can't merge: nothing on the list merges.
 
+## review sessions
+
+A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
+repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
+`diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
+commit, push, test command or lessons. The same deny list applies. `review` is refused unless the background check
+started that session as a review session (it checks the session id it recorded), so a fixing session can't
+record its own review by calling it. In a full-permission repo that is a rule, not a wall: a fixing session runs
+with no limits and could write the record itself (see below).
+
 ## full
 
 The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list. It is set only by
@@ -109,7 +122,9 @@ skill's own settings and lessons in `~/.claude/issue-it/`. So "a session can't w
 acts on its own repo and issues only" hold only for a restricted repo with no test command set.
 
 **In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
-bumps, not walls.
+bumps, not walls. That includes the code-fix review: a full session could forge a review record or `ready` in
+`~/.claude/issue-it/state/`. What still holds is on GitHub: the merge needs the pull request `clean`, current and
+green, with your named test checks succeeding on that exact head, and the revert watches main afterwards.
 
 **Publishing a branch runs your repo's CI on it.** A branch pushed into the same repo is not a fork: GitHub runs
 the repo's existing workflows on it, with whatever secrets those workflows use, as soon as it lands and before
