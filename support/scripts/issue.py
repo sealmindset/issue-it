@@ -436,10 +436,19 @@ def cmd_set(repo, key, values, understood):
             raise Refused("each test check is the name of one CI check, like \"tests\"")
         rc["test_checks"] = [v.strip() for v in values]
         print(f"{repo}: test checks: {', '.join(rc['test_checks']) or 'none'}. A code fix merges only when each of "
-              "these is green on its head; name the checks that run your tests, not any check")
+              "these is green on its head; name the checks that run your tests, not any check. They must also run "
+              "on pushes to the default branch, where a merged fix is watched; make them required in its branch "
+              "protection too")
     elif key == "merge_code_fixes" and values in (["on"], ["off"]):
         rc["merge_code_fixes"] = values == ["on"]
         rc.pop("code_merge_paused", None)          # turning it on (or off) is the owner's answer to a pause
+        if values == ["on"]:                       # and to a merged fix main never gave a result for
+            merged = read_json(merged_file(repo), [])
+            for m in merged:
+                if m["state"] == "watching" and time.time() - m.get("at", time.time()) > STALL_HOURS * 3600:
+                    m["state"] = "released"
+                    print(f"{repo}: no longer waiting on main's result for pull request #{m['pr']}")
+            write_json(merged_file(repo), merged)
         print(f"{repo}: code fixes {'merge without you when every rule in low-risk.md holds' if values == ['on'] else 'wait for you'}")
         if values == ["on"]:
             print(CODE_MERGE_WARNING)
@@ -742,8 +751,12 @@ def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main"):
                   f"python3 {SCRIPTS}/issue.py and python3 {SCRIPTS}/lessons.py. "
                   f"The batch:\n{json.dumps(batch, indent=1)}")
     env = session_env(repo, numbers, stamp)
+    review_shas = {}
     if review:
         env["ISSUE_IT_REVIEW"] = "1"
+        for issue_n, rec in read_json(prs_file(repo), {}).items():     # the head it judges, and only that one
+            if int(issue_n) in numbers and rec.get("sha"):
+                review_shas[issue_n] = rec["sha"]
     out = open(sd / f"session-{stamp}.out", "w")
     os.chmod(sd / f"session-{stamp}.out", 0o600)
     p = subprocess.Popen(claude_cmd(prompt, cfg, rc, repo, review), cwd=dest, env=env,
@@ -751,7 +764,7 @@ def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main"):
                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     out.close()
     write_json(sd / "session.json", {"pid": p.pid, "proc_start": proc_start(p.pid), "started": time.time(),
-                                     "copy": str(dest), "sid": stamp, "review": review})
+                                     "copy": str(dest), "sid": stamp, "review": review, "review_shas": review_shas})
     write_json(sd / "wakes.json", wakes_last_hour(sd) + [time.time()])
     return p.pid
 
@@ -794,8 +807,22 @@ def tests_passed(rc, runs):
     """Each check the owner named in test_checks ran on this commit and succeeded: skipped or neutral is not proof
     the tests ran. Any other green check (a secret scan) never stands in for them."""
     names = rc.get("test_checks") or []
-    ok = {r["name"] for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"}
-    return bool(names) and all(x in ok for x in names)
+    return bool(names) and all(check_result(runs, x) == "success" for x in names)
+
+
+FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+STALL_HOURS = 6
+
+
+def check_result(runs, name):
+    """success: it ran and every run of that name succeeded. failure: a run of it failed (another run of the same
+    name passing doesn't hide it). None: no result yet, or none that says anything (cancelled, skipped)."""
+    mine = [r for r in runs if r.get("name") == name]
+    if any(r.get("status") == "completed" and r.get("conclusion") in FAILED_CONCLUSIONS for r in mine):
+        return "failure"
+    if mine and all(r.get("status") == "completed" and r.get("conclusion") == "success" for r in mine):
+        return "success"
+    return None
 
 
 def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
@@ -804,6 +831,8 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
     commit adds a 'review' event to events instead. Returns a FAILED line, or None."""
     if rc.get("permission") != "full" or not rec.get("ready"):
         return None
+    if any(m["state"] == "reverting" for m in read_json(merged_file(repo), [])):
+        return None                        # main is being put back: nothing else lands until the revert has
     n, sha = p["number"], p["head"]["sha"]
     if p.get("draft"):
         return None
@@ -818,7 +847,7 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         return None
     if kind == "code-fix" and (rc.get("merge_code_fixes") is not True or rc.get("code_merge_paused")
                                or not rc.get("test_commands") or not rc.get("test_checks")
-                               or any(m["state"] in ("watching", "reverting") for m in read_json(merged_file(repo), []))):
+                               or any(m["state"] == "watching" for m in read_json(merged_file(repo), []))):
         return None                        # one code fix at a time: the last one must have passed on main first
     if kind not in ("low-risk", "code-fix"):
         return None
@@ -826,9 +855,12 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
     if runs is None or (kind == "code-fix" and not tests_passed(rc, runs)):
         return None
     if kind == "code-fix" and rec.get("review") != {"sha": sha, "verdict": "pass"}:
-        if not rec.get("review") or rec["review"].get("sha") != sha:     # no verdict for this commit yet: ask for one
-            events.append({"key": f"review:{n}:{sha}", "kind": "review", "number": n, "system": True,
-                           "url": p["html_url"]})
+        # no verdict for this commit: ask. While a review session runs the repo is busy, and one that ends without a
+        # verdict leaves 'none' (review_ended), so it is asked once per round. A push or a fixing wake clears the
+        # verdict and a later round asks again: the key is new each time, as the cursor skips a key it has seen
+        if (rec.get("review") or {}).get("sha") != sha:
+            events.append({"key": f"review:{n}:{sha}:{time.time_ns()}", "kind": "review", "number": n,
+                           "system": True, "url": p["html_url"]})
         return None
     if dry:
         print(f"{repo}: would merge pull request #{n} ({kind})")
@@ -836,12 +868,18 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
     try:   # sha: GitHub refuses if the head moved since it was read
         res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
     except GhError as e:
-        return f"FAILED to merge pull request #{n}: {e}"
+        try:     # the answer was lost, not the merge? Then it is watched like any other
+            after = gh(f"repos/{repo}/pulls/{n}")
+        except GhError:
+            after = {}
+        if not after.get("merged"):
+            return f"FAILED to merge pull request #{n}: {e}"
+        res = {"sha": after.get("merge_commit_sha")}
     log("merged", repo, n)
     print(f"{repo}: merged pull request #{n} ({kind}, reviewed, current, every check green)")
     if kind == "code-fix":                 # watched on the default branch, and reverted if its tests fail there
         merged = read_json(merged_file(repo), [])
-        merged.append({"issue": str(issue_n), "pr": n, "sha": res.get("sha"), "state": "watching"})
+        merged.append({"issue": str(issue_n), "pr": n, "sha": res.get("sha"), "state": "watching", "at": time.time()})
         write_json(merged_file(repo), merged)    # no sha: watch_merged reports it and pauses, never guesses one
     try:
         try:
@@ -938,6 +976,19 @@ def set_rec(repo, k, **changes):
         write_json(prs_file(repo), recs)
 
 
+def review_ended(repo, sess):
+    """A review session that ended without recording a verdict: record 'none' for the head it was given, so the
+    pull request waits for a person instead of being reviewed over and over. Returns FAILED lines."""
+    lines = []
+    for issue_n, sha in (sess.get("review_shas") or {}).items():
+        rec = read_json(prs_file(repo), {}).get(issue_n, {})
+        if rec.get("sha") == sha and not rec.get("review"):
+            set_rec(repo, issue_n, review={"sha": sha, "verdict": "none"})
+            lines.append(f"FAILED: the review session for #{issue_n} ended without a verdict, so its pull request "
+                         f"waits for you. Merge it yourself, or push a change to have it reviewed again")
+    return lines
+
+
 def poll_repo(repo, cfg, login, dry):
     """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess."""
     rc = cfg["repos"][repo]
@@ -952,7 +1003,11 @@ def poll_repo(repo, cfg, login, dry):
         rcode = 0
         sess = read_json(sd / "session.json", None)
         if sess and not ours(sess):
-            (sd / "session.json").unlink()     # it ended, or its pid now belongs to another process
+            if not dry:
+                for line in review_ended(repo, sess):
+                    print(f"{repo}: {line}")
+                    rcode = 1
+                (sd / "session.json").unlink()     # it ended, or its pid now belongs to another process
         elif sess:
             limit = setting(cfg, "session_minutes")
             if time.time() - sess["started"] < limit * 60:
@@ -963,6 +1018,8 @@ def poll_repo(repo, cfg, login, dry):
                     os.killpg(sess["pid"], signal.SIGKILL)
                 except OSError:
                     pass
+                for line in review_ended(repo, sess):
+                    print(f"{repo}: {line}")
                 (sd / "session.json").unlink()
                 log("session-killed", repo)
             print(f"{repo}: FAILED: the session ran past {limit} minutes and was stopped; its copy is kept "
@@ -1422,6 +1479,8 @@ def cmd_review(repo, n, verdict):
     rec = read_json(prs_file(repo), {}).get(str(n), {})
     if not rec.get("pr") or not rec.get("sha"):
         raise Refused(f"refused: #{n} has no pull request pushed and opened by this skill")
+    if (sess.get("review_shas") or {}).get(str(n)) != rec["sha"]:
+        raise Refused(f"refused: #{n}'s branch is not at the commit this review session was given")
     body = post_text(f"**Independent review of {rec['sha']}: {verdict}**\n\n{sys.stdin.read()}")
     gh(f"repos/{repo}/issues/{rec['pr']}/comments", "POST", {"body": body})
     set_rec(repo, str(n), review={"sha": rec["sha"], "verdict": verdict})
@@ -1442,12 +1501,15 @@ def revert(repo, rc, info, m):
     """A revert of merged commit m['sha'] on a new branch, as a pull request. Made from a fresh copy by git alone.
     Returns the record's new fields; raises OSError (a revert that conflicts included) or GhError."""
     dest = fresh_copy(repo, rc, info)
-    d, branch = str(dest), f"issue-it/{m['issue']}-revert"
-    git("-C", d, "-c", "user.name=issue-it", "-c", "user.email=issue-it@users.noreply.github.com",
-        "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", m["sha"])
-    git("-C", d, "-c", "core.hooksPath=/dev/null", "push", "--quiet", "--no-verify", "origin",
-        f"HEAD:refs/heads/{branch}")
-    sha = git("-C", d, "rev-parse", "HEAD").strip()
+    d, branch = str(dest), f"issue-it/{m['issue']}-revert-{m['pr']}"
+    try:
+        git("-C", d, "-c", "user.name=issue-it", "-c", "user.email=issue-it@users.noreply.github.com",
+            "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", m["sha"])
+        git("-C", d, "-c", "core.hooksPath=/dev/null", "push", "--quiet", "--no-verify", "origin",
+            f"HEAD:refs/heads/{branch}")
+        sha = git("-C", d, "rev-parse", "HEAD").strip()
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)     # made only for this; pushed or failed, nothing in it to keep
     names = ", ".join(rc["test_checks"])
     pr = gh(f"repos/{repo}/pulls", "POST", {
         "title": f"Revert #{m['pr']}: its tests failed on {info['default_branch']}", "head": branch,
@@ -1476,13 +1538,19 @@ def watch_merged(repo, rc, cfg, info, dry):
                 failed.append(f"FAILED: merged pull request #{m['pr']} but could not read its commit, so its tests "
                               f"on {info['default_branch']} can't be watched; code merges are paused")
                 continue
-            runs = {r["name"]: r for r in pages(f"repos/{repo}/commits/{m['sha']}/check-runs?per_page=100", "check_runs")}
-            mine = [runs.get(x) for x in rc.get("test_checks") or []]
-            if mine and all(r and r.get("status") == "completed" and r.get("conclusion") == "success" for r in mine):
+            runs = pages(f"repos/{repo}/commits/{m['sha']}/check-runs?per_page=100", "check_runs")
+            results = [check_result(runs, x) for x in rc.get("test_checks") or []]
+            if results and all(x == "success" for x in results):
                 m["state"] = "settled"
                 continue
-            if not any(r and r.get("status") == "completed" and r.get("conclusion") not in GREEN for r in mine):
-                continue                   # still running, or not started yet: the next poll looks again
+            if "failure" not in results:   # still running, not started, cancelled or skipped: look again next poll
+                hours = (time.time() - m.get("at", time.time())) / 3600
+                if hours > STALL_HOURS:
+                    failed.append(f"FAILED: pull request #{m['pr']}, merged as a code fix, has no result on "
+                                  f"{info['default_branch']} from {', '.join(rc.get('test_checks') or ['its test checks'])} "
+                                  f"after {int(hours)} hours, so code fixes wait. Make those checks run on pushes to "
+                                  f"{info['default_branch']}, or run `issue.py set {repo} merge_code_fixes on` to let it go")
+                continue
             undoing.add(m["sha"])
             if dry:
                 print(f"{repo}: would revert #{m['pr']}: its tests failed on {info['default_branch']}")
@@ -1531,9 +1599,11 @@ def merge_revert(repo, rc, info, m, dry):
     if p["head"]["sha"] != sha or (p.get("base") or {}).get("ref") != info["default_branch"] \
             or p.get("mergeable") is not True or p.get("mergeable_state") != "clean":
         return None
-    # ponytail: a revert left behind a moving default branch waits for a person; rebase it here if that happens
+    # ponytail: the poll merges nothing else while a revert is pending, so only a person moves main under it; then it
+    # says so at every poll and the person merges it. Rebase it here (UPDATE_BRANCH) if that turns out common.
     if gh(f"repos/{repo}/compare/{quote(info['default_branch'], safe='')}...{sha}").get("behind_by"):
-        return None
+        return (f"FAILED: the revert, pull request #{n}, is behind {info['default_branch']}, so it is not merged on "
+                f"its own. Update its branch on GitHub or merge it yourself")
     runs = all_green(repo, sha)
     if runs is None or not tests_passed(rc, runs):
         return None
@@ -1614,31 +1684,38 @@ DENY = [
 ]
 ALLOW = r"\.(md|markdown|rst)$"     # not .txt: requirements.txt, CMakeLists.txt and llms.txt are not documents
 
-# A code fix: only these languages, whose risky calls RISKY knows how to spot. Anything else, shell included, stops.
-CODE = r"\.(py|js|mjs|cjs|ts|tsx|jsx|go|rb)$"
-TEST = (r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.(js|mjs|cjs|ts|tsx|jsx)$"
-        r"|_spec\.rb$")
+# A code fix: only these languages, whose risky calls RISKY knows how to spot. Anything else, shell and Ruby included,
+# stops (Ruby can run a process too many unmarked ways: backticks, `system "x"`, `open("|x")`).
+CODE = r"\.(py|js|mjs|cjs|ts|tsx|jsx|go)$"
+# A test is known by its name, never by its folder alone: a folder rule would let any new file in tests/ or spec/ through
+# as a "test" (a helper that production imports, say). conftest.py and helpers count as source.
+TEST = (r"(^|/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.(js|mjs|cjs|ts|tsx|jsx)$"
+        r"|(^|/)__tests__/[^/]*\.(js|mjs|cjs|ts|tsx|jsx)$")
 SOURCE_FILES, SOURCE_LINES, TEST_LINES = 5, 100, 300
 # ponytail: patterns over added lines, so they stop accidents, not someone set on hiding a call (string building,
 # getattr). Tests, review and the revert on a red main are the real guard. Add a pattern when a new call needs one.
 RISKY = [
-    ("runs a process", r"\bsubprocess\b|\bos\.(system|popen|exec\w*|spawn\w*|fork)\b|\bchild_process\b|\bexecSync\b"
-                       r"|\bspawnSync\b|\bexec\.Command\b|\bsyscall\b|(?<![\w.])(system|spawn|popen)\s*\(|\bOpen3\b|%x[({]"),
-    ("runs code from text", r"(?<![\w.])(eval|exec|compile)\s*\(|\bnew\s+Function\b|\b__import__\b|\bimportlib\b"
-                            r"|\b(instance|class|module)_eval\b"),
+    ("runs a process", r"\bsubprocess\b|\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)\b"
+                       r"|\bcreate_subprocess_\w+|\bpty\b|\bchild_process\b|\bexecSync\b|\bexecFile(Sync)?\b"
+                       r"|\bspawnSync\b|\bexec\.Command\w*|\"os/exec\"|\bsyscall\b|(?<![\w.])(system|spawn|popen)\s*\("),
+    ("runs code from text", r"(?<![\w.])(eval|exec|compile|Function)\s*\(|\bnew\s+Function\b|\b__import__\b"
+                            r"|\bimportlib\b|\bbuiltins\b|\brunpy\b|\bvm\.\w+|['\"`](node:)?vm['\"`]"),
     ("reaches the network", r"\bsocket\b|\burllib\d?\b|\brequests\b|\bhttpx\b|\baiohttp\b|\bhttp\.client\b"
-                            r"|(?<![\w.])fetch\s*\(|\bXMLHttpRequest\b|\baxios\b|net/http|\bNet::HTTP\b|\bWebSocket\b"
-                            r"|['\"](node:)?(http|https|net|dgram|tls)['\"]|\bsmtplib\b|\bftplib\b"),
-    ("deserializes", r"\bpickle\b|\bmarshal\b|\bshelve\b|\bdill\b|\byaml\.load\b|\bunserialize\b|\bMarshal\.load\b"
-                     r"|\bYAML\.load\b"),
-    ("calls native code", r"\bctypes\b|\bcffi\b|\bffi\b|\"unsafe\""),
-    ("deletes files", r"\brmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\b|\.unlink\s*\(|\bfs\.(rm|rmSync|unlink"
-                      r"|unlinkSync|rmdir|rmdirSync)\b|\bos\.RemoveAll\b|\bos\.Remove\b|\bFileUtils\.rm\w*"),
+                            r"|(?<![\w.])fetch\s*\(|\b(window|globalThis|self)\.fetch\b|\bXMLHttpRequest\b|\baxios\b"
+                            r"|\bWebSocket\b|['\"`](node:)?(http|https|net|dgram|tls)['\"`]|net/http|\bnet\.(Dial|Listen)\w*"
+                            r"|\bhttp\.(Get|Post|Head|PostForm|NewRequest\w*|DefaultClient|Client)\b|\bsmtplib\b|\bftplib\b"),
+    ("deserializes", r"\bpickle\b|\bmarshal\b|\bshelve\b|\bdill\b|\byaml\.load\b|\b(unsafe|full)_load\b"),
+    ("calls native code", r"\bctypes\b|\bcffi\b|\bffi\b|\"unsafe\"|import\s+\"C\"|^\s*\"C\"\s*$"),
+    ("deletes files", r"\brmtree\b|\bos\.(remove|unlink|rmdir|removedirs)\b|\.(unlink|unlinkSync|rm|rmSync|rmdir"
+                      r"|rmdirSync)\s*\(|\bfs\.(promises\.)?(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\b"
+                      r"|\bos\.RemoveAll\b|\bos\.Remove\b"),
 ]
 
 
 def added_lines(f):
-    return [ZERO_WIDTH.sub("", x[1:]) for x in f["patch"].splitlines() if x.startswith("+") and not x.startswith("+++")]
+    """Every added line of the patch. Split on newlines only (splitlines would also split on a form feed or U+2028
+    and hide what follows from RISKY), and no '+++' header to skip: GitHub's patch has none."""
+    return [ZERO_WIDTH.sub("", x[1:]) for x in f["patch"].split("\n") if x.startswith("+")]
 
 
 def decide(files):
@@ -1664,8 +1741,12 @@ def decide(files):
         if re.search(ALLOW, name):
             continue
         if not re.search(CODE, name):
-            return "stop", f"{f['filename']} (not a .md, .markdown or .rst file, and not .py, .js, .ts, .tsx, .jsx, .go or .rb code)"
+            return "stop", f"{f['filename']} (not a .md, .markdown or .rst file, and not .py, .js, .ts, .tsx, .jsx or .go code)"
+        if f["status"] != "removed" and len(added_lines(f)) != f.get("additions"):
+            return "stop", f"{f['filename']} (its diff is cut short: not every added line can be read)"
         if re.search(TEST, name):
+            if f["status"] == "removed":
+                return "stop", f"{f['filename']} (a test file removed: a person decides that)"
             tests.append(f)
         elif f["status"] != "modified":
             return "stop", f"{f['filename']} (a source file {f['status']}: a code fix only changes existing source)"
@@ -1678,7 +1759,7 @@ def decide(files):
     lines = lambda fs: sum(f.get("additions", 0) + f.get("deletions", 0) for f in fs)  # noqa: E731
     if not source:
         return "stop", f"{tests[0]['filename']} (only tests changed: a person merges that)"
-    if not [t for t in tests if t["status"] != "removed" and added_lines(t)]:
+    if not [t for t in tests if added_lines(t)]:
         return "stop", f"{source[0]['filename']} (no test added or changed: a code fix comes with its test)"
     if len(source) > SOURCE_FILES or lines(source) > SOURCE_LINES:
         return "stop", (f"{source[0]['filename']} ({len(source)} source file(s), {lines(source)} line(s): over "

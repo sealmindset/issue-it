@@ -91,7 +91,9 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 - **set test_commands**: run it with each command quoted whole. Pass on what it prints: with a test command set,
   a session can run any code it writes.
 - **set test_checks**: run it with each check name quoted whole. Say to name only checks that run the tests: a
-  code fix merges on their green, and a secret scan or a lint check proves nothing about the tests.
+  code fix merges on their green, and a secret scan or a lint check proves nothing about the tests. They must also
+  run on pushes to the default branch, where a merged fix is watched, and are best made required in its branch
+  protection.
 - **set merge_code_fixes on**: before running it, say what it allows, in plain words: a small code fix with its
   test (`references/low-risk.md`), reviewed by a separate read-only session, merged with nobody reading it, and
   reverted with code merges paused if its test checks then fail on the default branch. Ask with one select:

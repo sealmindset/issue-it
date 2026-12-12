@@ -100,9 +100,9 @@ A code fix that would otherwise merge is first read by a review session. It runs
 repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
 `diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
 commit, push, test command or lessons. The same deny list applies. `review` is refused unless the background check
-started that session as a review session (it checks the session id it recorded), so a fixing session can't
-record its own review by calling it. In a full-permission repo that is a rule, not a wall: a fixing session runs
-with no limits and could write the record itself (see below).
+started that session as a review session (it checks the session id it recorded), and only for the commit that
+session was given, so a fixing session can't record its own review by calling it. In a full-permission repo that
+is a rule, not a wall: a fixing session runs with no limits and could write the record itself (see below).
 
 ## full
 
@@ -122,9 +122,11 @@ skill's own settings and lessons in `~/.claude/issue-it/`. So "a session can't w
 acts on its own repo and issues only" hold only for a restricted repo with no test command set.
 
 **In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
-bumps, not walls. That includes the code-fix review: a full session could forge a review record or `ready` in
-`~/.claude/issue-it/state/`. What still holds is on GitHub: the merge needs the pull request `clean`, current and
-green, with your named test checks succeeding on that exact head, and the revert watches main afterwards.
+bumps, not walls. That includes everything that lets a code fix merge: a full session could forge a review
+record or `ready` in `~/.claude/issue-it/state/`, or change `merge_code_fixes` and `test_checks` in
+`~/.claude/issue-it/config.json`. Only GitHub's own rules are walls: the poll merges only a `clean` pull request,
+so make your test checks **required** in the default branch's protection rules, and no merge gets past a red or
+missing one.
 
 **Publishing a branch runs your repo's CI on it.** A branch pushed into the same repo is not a fork: GitHub runs
 the repo's existing workflows on it, with whatever secrets those workflows use, as soon as it lands and before

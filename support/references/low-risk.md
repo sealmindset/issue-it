@@ -52,28 +52,31 @@ or one too big to list in full (3000 files or more), is **stop**. `.txt` is not 
 Otherwise, the answer is **code-fix** only when all of these hold. The first one that fails is the **stop**.
 
 1. Every file that is not a document is code in one of these languages: `.py`, `.js`, `.mjs`, `.cjs`, `.ts`,
-   `.tsx`, `.jsx`, `.go`, `.rb`. Shell scripts and every other language stop: the risky-call check below only
-   knows these.
-2. A **test file** is one under a `test/`, `tests/`, `__tests__/` or `spec/` folder, or named `test_*.py`,
-   `*_test.py`, `*_test.go`, `*.test.js` (or `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`), `*.spec.js` (the same) or
-   `*_spec.rb`. Every other code file is a **source file**.
-3. Source files are only changed: none added, removed or renamed. Test files may be added.
-4. No added line, in a source or a test file, does any of these:
+   `.tsx`, `.jsx`, `.go`. Shell scripts, Ruby and every other language stop: the risky-call check below only
+   knows these (Ruby can start a process in too many unmarked ways, such as backticks or `system "x"`).
+2. A **test file** is known by its name: `test_*.py`, `*_test.py`, `*_test.go`, `*.test.js` or `*.spec.js` (or
+   `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`), or a JavaScript or TypeScript file directly inside a `__tests__/`
+   folder. A folder alone doesn't make a test: `tests/conftest.py` or `spec/helpers.py` is a **source file**,
+   like every other code file.
+3. Source files are only changed: none added, removed or renamed. Test files may be added or changed, never removed.
+4. Every added line can be read: the diff GitHub gives holds as many added lines as the file's count of additions
+   (a cut-short diff stops).
+5. No added line, in a source or a test file, does any of these:
 
    | What | Added text that matches |
    |---|---|
-   | Runs a process | `subprocess`, `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.fork`, `child_process`, `execSync`, `spawnSync`, `exec.Command`, `syscall`, `system(`, `spawn(`, `popen(`, `Open3`, `%x(`, `%x{` |
-   | Runs code from text | `eval(`, `exec(`, `compile(`, `new Function`, `__import__`, `importlib`, `instance_eval`, `class_eval`, `module_eval` |
-   | Reaches the network | `socket`, `urllib`, `requests`, `httpx`, `aiohttp`, `http.client`, `fetch(`, `XMLHttpRequest`, `axios`, `net/http`, `Net::HTTP`, `WebSocket`, a quoted `http`, `https`, `net`, `dgram` or `tls` module, `smtplib`, `ftplib` |
-   | Deserializes | `pickle`, `marshal`, `shelve`, `dill`, `yaml.load`, `unserialize`, `Marshal.load`, `YAML.load` |
-   | Calls native code | `ctypes`, `cffi`, `ffi`, `"unsafe"` |
-   | Deletes files | `rmtree`, `os.remove`, `os.unlink`, `os.rmdir`, `os.removedirs`, `.unlink(`, `fs.rm`, `fs.rmSync`, `fs.unlink`, `fs.unlinkSync`, `fs.rmdir`, `fs.rmdirSync`, `os.RemoveAll`, `os.Remove`, `FileUtils.rm*` |
+   | Runs a process | `subprocess`, `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `os.fork*`, `create_subprocess_*`, `pty`, `child_process`, `execSync`, `execFile`, `execFileSync`, `spawnSync`, `exec.Command*`, `"os/exec"`, `syscall`, `system(`, `spawn(`, `popen(` |
+   | Runs code from text | `eval(`, `exec(`, `compile(`, `Function(`, `new Function`, `__import__`, `importlib`, `builtins`, `runpy`, `vm.` anything, a quoted `vm` module |
+   | Reaches the network | `socket`, `urllib`, `requests`, `httpx`, `aiohttp`, `http.client`, `fetch(`, `window.fetch`, `globalThis.fetch`, `self.fetch`, `XMLHttpRequest`, `axios`, `WebSocket`, a quoted (or backquoted) `http`, `https`, `net`, `dgram` or `tls` module, `net/http`, `net.Dial*`, `net.Listen*`, `http.Get`, `http.Post`, `http.Head`, `http.PostForm`, `http.NewRequest*`, `http.DefaultClient`, `http.Client`, `smtplib`, `ftplib` |
+   | Deserializes | `pickle`, `marshal`, `shelve`, `dill`, `yaml.load`, `unsafe_load`, `full_load` |
+   | Calls native code | `ctypes`, `cffi`, `ffi`, `"unsafe"`, Go's `import "C"` |
+   | Deletes files | `rmtree`, `os.remove`, `os.unlink`, `os.rmdir`, `os.removedirs`, `.unlink(`, `.unlinkSync(`, `.rm(`, `.rmSync(`, `.rmdir(`, `.rmdirSync(`, `fs.rm`, `fs.unlink`, `fs.rmdir` and their `Sync` and `fs.promises.` forms, `os.RemoveAll`, `os.Remove` |
 
    These are whole words, so `re.compile` and `rx.exec(` pass. They match the text of a line, so they stop an
-   accident or a careless fix, not someone set on hiding a call (a name built from strings). The review, the
-   tests and the revert below are the guard against that.
-5. Some source file changed, and some test file gained added lines (removing a test is not a test).
-6. At most **5** source files, with at most **100** changed lines between them (added plus removed). Test files
+   accident or a careless fix, not someone set on hiding a call (a name built from strings, `getattr`). The
+   review, the tests and the revert below are the guard against that.
+6. Some source file changed, and some test file gained added lines.
+7. At most **5** source files, with at most **100** changed lines between them (added plus removed). Test files
    don't count toward that, but have their own limit of **300** changed lines.
 
 ## Low-risk is not enough to merge
@@ -108,14 +111,26 @@ reads each one from GitHub or this Mac; no model judges any of them at merge tim
 A **code-fix** also needs all of these:
 
 10. The repo has test commands (`set ... test_commands`) and names the CI checks that run its tests
-    (`set ... test_checks "<check name>" ...`). Each named check ran on the current head and **succeeded**: skipped
-    or neutral is not proof the tests ran, and no other green check (a secret scan, a lint) stands in for one. You
+    (`set ... test_checks "<check name>" ...`). Every run of each named check on the current head **succeeded**:
+    skipped or neutral is not proof the tests ran, and no other green check (a secret scan, a lint) stands in for
+    one. Those checks must also run on pushes to the default branch, or a merged fix never settles (below). You
     may add a CI job that runs the new tests against the default branch and must fail there, and name it here too.
 11. A separate **review session** passed it, for this exact head. When everything else holds, the background
     check wakes a read-only session (restricted mode, whatever the repo's permission: it can read, run `git
-    status`, `diff`, `log` and `show`, read the thread and record a verdict, nothing else). Its verdict is posted
-    on the pull request. A push clears it; GitHub's rebase of the same change carries it to the new head.
-12. No earlier code fix on this repo is still being watched on the default branch or reverted: one at a time.
+    status`, `diff`, `log` and `show`, read the thread and record a verdict, nothing else). It may record a
+    verdict only for the commit it was given. Its verdict is posted on the pull request. A push, or waking a
+    fixing session for the issue, clears it, and a later round asks again; GitHub's rebase of the same change
+    carries it to the new head. A review session that ends without a verdict leaves the pull request for you,
+    with a FAILED line.
+12. No earlier code fix on this repo is still being watched on the default branch: one at a time.
+
+While a revert (below) is pending, the poll merges nothing at all, documents included.
+
+**What this is worth in full permission.** Code fixes merge only in `full` repos, where a fixing session runs with
+no limits as you. It could edit `~/.claude/issue-it/config.json` (`merge_code_fixes`, `test_checks`, the pause)
+or write a review record itself. So the switch, the named checks and the separate review are rules a session
+keeps, not walls. The walls are GitHub's: turn on branch protection for the default branch with your test checks
+**required**, and the poll can't merge past them (rule 9).
 
 It is squash-merged at the head it checked (GitHub refuses if the head moved since), its branch is deleted, and
 the issue is marked done; the issue closes from the pull request's "Fixes #n".
@@ -125,13 +140,19 @@ the issue is marked done; the issue closes from the pull request's "Fixes #n".
 The background check watches the commit it made on the default branch. When every check named in `test_checks`
 succeeds there, the fix is settled. When one fails there:
 
-1. It makes a revert of that commit with git alone, no model, in a fresh copy, pushes it to `issue-it/<n>-revert`
-   and opens a pull request for it.
+1. It makes a revert of that commit with git alone, no model, in a fresh copy, pushes it to
+   `issue-it/<n>-revert-<pr>` and opens a pull request for it. The copy is removed afterwards.
 2. Code merges pause for that repo (`code_merge_paused` in the config), until you run `set ... merge_code_fixes on`
    again.
 3. It reopens the issue, says why on it, and marks it `stuck`. A failed run on the reverted commit wakes no session.
 4. It squash-merges the revert once it is still at the commit it made, current, `clean` and green, including the
-   `test_checks`. A revert behind a moving default branch, or one a person changed or closed, waits for a person.
+   `test_checks`. A revert a person changed or closed is theirs. One left behind the default branch is reported
+   with a FAILED line at every poll, for a person to update or merge.
+
+A failed run is one that ended `failure`, `timed_out` or `startup_failure`, in any run of a named check, even if
+another run of the same name passed. `cancelled` or `skipped` is no result. If the named checks give no result on
+the default branch for 6 hours, the poll says so with a FAILED line at every poll, and code fixes keep waiting;
+`set ... merge_code_fixes on` lets that one go.
 
 If the revert can't be made (it conflicts), it stops: code merges pause, the issue says the owner is undoing it,
 and the poll prints FAILED. Inside a session,
