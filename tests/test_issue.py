@@ -2588,8 +2588,16 @@ class Escalate(Base):
         self.escalate()
         self.stage("looking")                         # leaving stuck takes its message with it, at once
         self.assertEqual(self.queue(), [])
-        self.run_it("poll")
+        qf = self.home / "state" / "rob__app" / "escalations.json"      # the poll's own net, if that drop was missed
+        qf.write_text(json.dumps({"3": {"at": 1, "tries": 0, "sent": False}}))
+        r = self.run_it("poll")
+        self.assertIn("dropped the Teams message for #3: it is no longer stuck", r.stdout)
         self.assertEqual((self.teams.bodies, self.queue()), ([], []))
+        qf.write_text(json.dumps({"3": {"at": 1, "tries": "x", "sent": False}}))   # a wrong value names the file
+        self.stage("stuck")
+        self.assertIn("escalations.json", self.run_it("poll").stdout)
+        qf.unlink()
+        self.stage("looking")
         self.escalate()
         self.run_it("set", "rob/app", "teams_webhook", "none")
         r = self.run_it("poll")

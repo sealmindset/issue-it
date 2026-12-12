@@ -1247,7 +1247,8 @@ def poll_repo(repo, cfg, login, dry):
             hint = (": escalations.json in this repo's state folder can't be read; delete it, and mark the "
                     "issue stuck again to send its message")
             try:                               # name the queue file only when it is the trouble
-                if all({"at", "tries", "sent"} <= set(x) for x in escalations(repo).values()):
+                if all("at" in x and isinstance(x["tries"], int) and isinstance(x["sent"], bool)
+                       for x in escalations(repo).values()):
                     hint = ""
             except Exception:
                 pass
@@ -1582,19 +1583,21 @@ def escalate(repo, n, note="", brief=None):
     """Hand issue n to a person: post the brief (already through post_text) as its own comment, label it
     needs-human, assign the repo's escalate_to logins, queue a Teams message when an address is set (the poll sends
     it; nothing here contacts Teams), and set the stage to stuck with status words that say which of those
-    happened. One message per time it gets stuck: none when it already was. Returns the line to print."""
+    happened. One message each time it is stuck: none when this time's was sent or still waits. Returns the line
+    to print."""
     if note:
         post_text(note)                    # a refused note changes nothing
     rc = config()["repos"][repo]
     people, hook = rc.get("escalate_to") or [], rc.get("teams_webhook")
     try:
         old, bad = (escalations(repo).get(str(n)) if hook else None), False
+        sent = bool(old) and old["sent"]
+        waiting = bool(old) and not sent and old["tries"] < TEAMS_TRIES
     except Exception:                      # a queue file that can't be read never stops the handover on GitHub
-        old, bad = None, True
-    waiting = bool(old) and not old["sent"] and old["tries"] < TEAMS_TRIES
+        old, bad, sent, waiting = None, True, False, False
     # One message each time it is stuck. The queue's entry for the issue is from this time (swap_stage drops it
     # when the issue leaves stuck), so: a new message unless this time's was sent or still waits.
-    queue = bool(hook) and not bad and not (old and (old["sent"] or waiting))
+    queue = bool(hook) and not bad and not sent and not waiting
     on_way = queue or waiting
     if brief:
         gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": brief})
