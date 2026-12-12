@@ -344,13 +344,14 @@ def cmd_watch(repo, path, flag, remote=None):
     url = remote_url(p, name) if p.is_dir() else None
     host = url_host(url)
     if not (host and github_url_ok(url, repo, host)):   # no call goes to a host unless the remote names the repo there
-        host = DEFAULT_HOST
+        host = None
     old = cfg["repos"].get(repo, {}).get("host", DEFAULT_HOST)
-    if repo in cfg["repos"] and host != old:
+    if repo in cfg["repos"] and host and host != old:
         print(f"{repo} is watched on {old}, and this remote names it on {host}. People are trusted by their id on "
               f"{old}; a login there may be someone else on {host}. Nothing changed. To move it, run "
               f"issue.py unwatch {repo}, then watch it again")
         return 1
+    host = host or old      # a remote that names nothing: the pinned host, and the plain refusals below
     use_host({"host": host})
     info = gh(f"repos/{repo}")
     login = me()
@@ -393,9 +394,16 @@ def cmd_watch(repo, path, flag, remote=None):
             del rc[k]
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
-    cursor = repo_state(repo) / "cursor.json"
+    sd = repo_state(repo)
+    if (sd / "cursor.json").exists() and read_json(sd / "cursor.json", {}).get("host", DEFAULT_HOST) != host:
+        # its memory (handled issues, pull requests, merges) is of another host: kept aside, and it starts fresh
+        sd.rename(sd.with_name(f"{sd.name}.was-{read_json(sd / 'cursor.json', {}).get('host', DEFAULT_HOST)}-"
+                               f"{now().strftime('%Y%m%dT%H%M%S')}"))
+        sd = repo_state(repo)
+    cursor = sd / "cursor.json"
     if not cursor.exists():     # the watch starts here: an issue opened before the first check is not lost
-        write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []})
+        write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []}
+                   | ({"host": host} if host != DEFAULT_HOST else {}))
     log("watch", repo)
     where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
     print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "

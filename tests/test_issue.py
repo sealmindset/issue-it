@@ -2207,6 +2207,37 @@ class NamedRemote(Base):
         self.assertIn("unwatch", r.stdout)
         self.assertEqual(json.dumps(self.repos()), before)
 
+    def test_rewatching_with_a_remote_that_names_nothing_keeps_the_host_and_says_not_a_copy(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        before, n = json.dumps(self.repos()), len(self.calls())
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/two.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of rob/app", r.stdout)
+        self.assertNotIn("is watched on", r.stdout)
+        self.assertEqual(json.dumps(self.repos()), before)
+        self.assertEqual({c.get("host") for c in self.calls()[n:]}, {GHE})
+
+    def test_a_repo_moved_to_another_host_starts_fresh_and_keeps_the_old_memory_aside(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.poll_one()
+        self.wait_claude()
+        sd = self.home / "state" / "rob__app"
+        self.assertIn("issue:3", json.loads((sd / "cursor.json").read_text())["handled"])
+        self.assertEqual(self.run_it("unwatch", "rob/app").returncode, 0)
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/app.git")
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.assertEqual(json.loads((sd / "cursor.json").read_text())["handled"], [])
+        kept = list((self.home / "state").glob(f"rob__app.was-{GHE}-*"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn("issue:3", (kept[0] / "cursor.json").read_text())
+        self.assertEqual(self.watch().returncode, 0)          # watching again on the same host keeps its memory
+        self.assertEqual(len(list((self.home / "state").glob("rob__app.was-*"))), 1)
+
     def test_a_remote_that_is_not_the_repo_makes_no_call_to_its_host(self):
         sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "git@gitlab.com:rob/mirror.git")
         r = self.watch()

@@ -14,8 +14,12 @@ Watch a repo through any remote of your checkout, on github.com or a GitHub Ente
   the next. Who you are is read per host. Sign `gh` in to the host first.
 - Watching again never moves a repo to another host: people are trusted by their id, and a login on one host may
   be someone else on another. It is refused; `unwatch`, then `watch`, moves it.
-- No call goes to a remote's host unless that remote names the repo there: a GitLab or other mirror as `origin` is
-  refused as "not a copy", with no call to it. A `GH_HOST` set in your shell no longer redirects a github.com repo.
+- No call goes to a remote's host unless that remote's URL names the repo there: a mirror as `origin` whose URL
+  names another repo is refused as "not a copy", with no call to its host. (A mirror on a non-GitHub host under the
+  same owner/repo name gets one `gh` call, which fails unless `gh` is signed in there.) A `GH_HOST` set in your
+  shell no longer redirects a github.com repo.
+- A repo moved to another host (`unwatch`, then `watch`) starts fresh there: what it remembered of the old host
+  (handled issues, pull requests, merges) is kept aside in its state folder, renamed `.was-<old host>-<time>`.
 - Fixed: the URL check accepted a lookalike letter (`gıthub.com`, a dotless i) as `github.com`.
 - Repos watched before keep working unchanged: no remote or host stored means `origin` on github.com.
 - `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead
