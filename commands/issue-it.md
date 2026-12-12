@@ -161,8 +161,9 @@ path of the scripts. Always run them with that full path written out, never `$S`
 8. **Stop at the open pull request. Never merge it yourself.** In full permission, if the independent review
    passed and nothing in the project's own rules forbids merging it, say so in the pull request body and run
    `issue.py ready <owner/repo> <n>` after the push. In restricted permission skip this: it is refused. The background check then keeps the branch current and merges
-   it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`:
-   after a follow-up or a redo, review again and run it again.
+   it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`, and
+   so does being woken for the issue: after a follow-up or a redo, review again and run it again; if you were woken
+   and changed nothing because the review still stands, run it again.
 9. **Report back on the issue** in plain words: what was wrong, what changed, what they should see once it is
    merged, and the pull request link: write it to `result.issue-it.tmp` and run
    `issue.py result <owner/repo> <n> < result.issue-it.tmp`. Mention any optional step you skipped. Then the final
