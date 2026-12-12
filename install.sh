@@ -105,6 +105,10 @@ if [ "${#changed[@]}" -gt 0 ] && [ "$overwrite" -eq 0 ]; then
   exit 1
 fi
 
+# --- the version being replaced: none on a first install, unknown when it cannot be read ---------------
+if [ -f "$SUP/VERSION" ]; then before="$(tr -d '[:space:]' < "$SUP/VERSION")"; elif [ -e "$SUP" ]; then before=""; else before="none"; fi
+[ -n "$before" ] || before="unknown"
+
 # --- install: build the new copy beside the old one, then swap it in ---------------------------------
 mkdir -p "$CLAUDE/commands"
 new="$SUP.new.$$"
@@ -124,4 +128,4 @@ rm -rf "$SUP"
 mv "$new" "$SUP"; new=""
 mv "$CMD.new.$$" "$CMD"
 
-echo "Installed /issue-it $ver: ~/.claude/commands/issue-it.md and ~/.claude/issue-it-support/ (your config in ~/.claude/issue-it/ was not touched). Restart Claude Code, then run /issue-it watch <owner/repo> and /issue-it on. The background job stays off until you turn it on."
+echo "Installed /issue-it $before -> $ver: ~/.claude/commands/issue-it.md and ~/.claude/issue-it-support/ (your config in ~/.claude/issue-it/ was not touched). Restart Claude Code, then run /issue-it watch <owner/repo> and /issue-it on. The background job stays off until you turn it on."

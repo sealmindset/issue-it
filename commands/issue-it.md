@@ -22,9 +22,16 @@ a pull request, and tells them what happened on the issue.
 `S=~/.claude/issue-it-support/scripts`. Your own data (watched repos, who you trust, lessons) is in
 `~/.claude/issue-it/` and never leaves this Mac. What a woken session may do: `~/.claude/issue-it-support/references/permissions.md`.
 
+**Every run opens with its version.** Read `~/.claude/issue-it-support/VERSION` first, and start the first line of
+every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read, never a guess): each route below,
+`update` (which then says the version before and after), and a woken session's own output. `help` shows its own line.
+
 ## help
 
-**When the input is exactly `help` (any case), `--help` or `-h`: show this table and do nothing else.**
+**When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
+
+**/issue-it 0.2.0.** `/issue-it update` checks for a newer one. What each release changed:
+https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
 |---|---|
@@ -55,7 +62,8 @@ a pull request, and tells them what happened on the issue.
 3. If the installer refuses because you changed an installed file by hand, show the files it named and ask (one
    select): keep them and stay on this version, or replace them. Never pass an overwrite flag without that pick.
 4. Run the check again. Only exit 0 is success; if it still reports a difference, say so.
-5. Say which version is installed now and to restart Claude Code. Stop.
+5. Say the version before and after, from the installer's line (`Installed /issue-it <before> -> <after>`), and to
+   restart Claude Code. Stop.
 
 ## The routes
 

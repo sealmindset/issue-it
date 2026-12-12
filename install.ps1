@@ -128,6 +128,11 @@ try {
         exit 1
     }
 
+    # --- the version being replaced: none on a first install, unknown when it cannot be read -----------
+    $verFile = Join-Path $Sup "VERSION"
+    $before = if (Test-Path -LiteralPath $verFile -PathType Leaf) { "$(Get-Content -LiteralPath $verFile -Raw)".Trim() } elseif (Test-Path -LiteralPath $Sup) { "" } else { "none" }
+    if (-not $before) { $before = "unknown" }
+
     # --- install: build the new copy beside the old one, then swap it in -----------------------------
     New-Item -ItemType Directory -Path $CmdDir -Force | Out-Null
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
@@ -143,7 +148,7 @@ try {
     Move-Item -LiteralPath $new -Destination $Sup
     Move-Item -LiteralPath $cmdNew -Destination $Cmd -Force
 
-    Write-Host "Installed /issue-it ${ver}: ~\.claude\commands\issue-it.md and ~\.claude\issue-it-support\ (your config in ~\.claude\issue-it\ was not touched). Restart Claude Code, then run /issue-it watch <owner/repo>. The background job (/issue-it on) is macOS only for now."
+    Write-Host "Installed /issue-it $before -> ${ver}: ~\.claude\commands\issue-it.md and ~\.claude\issue-it-support\ (your config in ~\.claude\issue-it\ was not touched). Restart Claude Code, then run /issue-it watch <owner/repo>. The background job (/issue-it on) is macOS only for now."
 } catch {
     Write-Host "issue-it: $($_.Exception.Message)"
     exit 1

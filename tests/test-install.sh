@@ -46,8 +46,8 @@ for kind in "${shells[@]}"; do
     && ok "$kind: a fresh install lands the command, scripts, references, installer, VERSION and CHANGELOG" || bad "$kind: fresh install (exit $rc: $out)"
   grep -q "  commands/issue-it.md$" "$S/INSTALLED" && grep -q "  issue-it-support/scripts/issue.py$" "$S/INSTALLED" \
     && ok "$kind: INSTALLED records sha256 and path" || bad "$kind: INSTALLED content"
-  [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] && printf '%s' "$out" | grep -q "^Installed /issue-it $ver" \
-    && printf '%s' "$out" | grep -q "/issue-it watch <owner/repo>" && ok "$kind: it prints one plain line that points to watch" || bad "$kind: output was: $out"
+  [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] && printf '%s' "$out" | grep -q "^Installed /issue-it none -> $ver: " \
+    && printf '%s' "$out" | grep -q "/issue-it watch <owner/repo>" && ok "$kind: it prints one plain line, none -> $ver, that points to watch" || bad "$kind: output was: $out"
   mine_same && ok "$kind: ~/.claude/issue-it/ is byte-identical after an install" || bad "$kind: user data changed"
   [ "$(stat -f %Lp "$C/issue-it/config.json" 2>/dev/null || stat -c %a "$C/issue-it/config.json")" = 600 ] && ok "$kind: config.json kept mode 600" || bad "$kind: config mode"
   [ ! -e "$H/Library/LaunchAgents" ] && [ -z "$(find "$H" -name '*.plist' 2>/dev/null)" ] && ok "$kind: no background job (no plist) was written" || bad "$kind: a plist exists"
@@ -62,14 +62,21 @@ for kind in "${shells[@]}"; do
     && grep -q "v1" "$S/references/low-risk.md" && ok "$kind: a changed repo file makes --check exit 2, names it, changes nothing" || bad "$kind: --check, changed (exit $rc: $out)"
   # update over unchanged installed files works and leaves the user's data alone
   out="$(inst)"; rc=$?
-  [ $rc -eq 0 ] && grep -q "v2" "$S/references/low-risk.md" && mine_same && ok "$kind: an update replaces unchanged files; user data byte-identical" || bad "$kind: update (exit $rc: $out)"
+  [ $rc -eq 0 ] && grep -q "v2" "$S/references/low-risk.md" && mine_same && printf '%s' "$out" | grep -q "^Installed /issue-it $ver -> $ver: " \
+    && ok "$kind: an update replaces unchanged files, says $ver -> $ver; user data byte-identical" || bad "$kind: update (exit $rc: $out)"
   out="$(inst --check)"; [ $? -eq 0 ] && ok "$kind: --check is current after the update" || bad "$kind: --check after update ($out)"
 
   # an older installed version: both versions and what is new
   echo "0.0.1" > "$S/VERSION"; printf '## 0.0.1 -- x\n' > /dev/null
   out="$(inst --check)"; rc=$?
   [ $rc -eq 2 ] && printf '%s' "$out" | grep -q "installed 0.0.1, latest $ver" && ok "$kind: --check on an older install gives both versions (exit 2)" || bad "$kind: --check, older (exit $rc: $out)"
-  cp "$R/VERSION" "$S/VERSION"
+  out="$(inst --overwrite)"; rc=$?
+  [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "^Installed /issue-it 0.0.1 -> $ver: " && [ "$(cat "$S/VERSION")" = "$ver" ] \
+    && ok "$kind: an install over 0.0.1 says 0.0.1 -> $ver" || bad "$kind: before -> after over an older install (exit $rc: $out)"
+  rm -f "$S/VERSION"
+  out="$(inst)"; rc=$?
+  [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "^Installed /issue-it unknown -> $ver: " \
+    && ok "$kind: an install whose installed VERSION cannot be read says unknown -> $ver, never a guess" || bad "$kind: unknown before (exit $rc: $out)"
 
   # Python's cache and a .DS_Store are nobody's edits
   mkdir -p "$S/scripts/__pycache__"; echo x > "$S/scripts/__pycache__/issue.cpython-313.pyc"; touch "$S/references/.DS_Store"

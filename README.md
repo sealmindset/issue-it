@@ -1,5 +1,7 @@
 # /issue-it
 
+**/issue-it 0.2.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
 ## What it does
@@ -119,4 +121,4 @@ you delete it yourself.
 
 ## Tests
 
-`bash tests/test-install.sh`
+`bash tests/test-install.sh` and `bash tests/test-version.sh`
