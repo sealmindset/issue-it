@@ -58,16 +58,17 @@ Otherwise, the answer is **code-fix** only when all of these hold. The first one
    `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx`), or a JavaScript or TypeScript file directly inside a `__tests__/`
    folder. A folder alone doesn't make a test: `tests/conftest.py` or `spec/helpers.py` is a **source file**,
    like every other code file.
-3. Source files are only changed: none added, removed or renamed. Test files may be added or changed, never removed.
+3. Source files are only changed: none added, removed or renamed. Test files may be added or changed, never
+   removed, and no test file loses more lines than it gains.
 4. Every added line can be read: the diff GitHub gives holds as many added lines as the file's count of additions
    (a cut-short diff stops).
 5. No added line, in a source or a test file, does any of these:
 
    | What | Added text that matches |
    |---|---|
-   | Runs a process | `subprocess`, `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `os.fork*`, `create_subprocess_*`, `pty`, `child_process`, `execSync`, `execFile`, `execFileSync`, `spawnSync`, `exec.Command*`, `"os/exec"`, `syscall`, `system(`, `spawn(`, `popen(` |
+   | Runs a process | `subprocess`, `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `os.fork*`, `create_subprocess_*`, `pty`, `child_process`, `execSync`, `execFile`, `execFileSync`, `spawnSync`, `exec.Command*`, `"os/exec"`, `os.StartProcess`, `Bun.spawn*`, `syscall`, `system(`, `spawn(`, `popen(` |
    | Runs code from text | `eval(`, `exec(`, `compile(`, `Function(`, `new Function`, `__import__`, `importlib`, `builtins`, `runpy`, `vm.` anything, a quoted `vm` module |
-   | Reaches the network | `socket`, `urllib`, `requests`, `httpx`, `aiohttp`, `http.client`, `fetch(`, `window.fetch`, `globalThis.fetch`, `self.fetch`, `XMLHttpRequest`, `axios`, `WebSocket`, a quoted (or backquoted) `http`, `https`, `net`, `dgram` or `tls` module, `net/http`, `net.Dial*`, `net.Listen*`, `http.Get`, `http.Post`, `http.Head`, `http.PostForm`, `http.NewRequest*`, `http.DefaultClient`, `http.Client`, `smtplib`, `ftplib` |
+   | Reaches the network | `socket`, `urllib`, `requests`, `httpx`, `aiohttp`, `http.client`, `fetch(`, `window.fetch`, `globalThis.fetch`, `self.fetch`, `this.fetch`, `sendBeacon`, `ListenAndServe*`, `XMLHttpRequest`, `axios`, `WebSocket`, a quoted (or backquoted) `http`, `https`, `net`, `dgram` or `tls` module, `net/http`, `net.Dial*`, `net.Listen*`, `http.Get`, `http.Post`, `http.Head`, `http.PostForm`, `http.NewRequest*`, `http.DefaultClient`, `http.Client`, `smtplib`, `ftplib` |
    | Deserializes | `pickle`, `marshal`, `shelve`, `dill`, `yaml.load`, `unsafe_load`, `full_load` |
    | Calls native code | `ctypes`, `cffi`, `ffi`, `"unsafe"`, Go's `import "C"` |
    | Deletes files | `rmtree`, `os.remove`, `os.unlink`, `os.rmdir`, `os.removedirs`, `.unlink(`, `.unlinkSync(`, `.rm(`, `.rmSync(`, `.rmdir(`, `.rmdirSync(`, `fs.rm`, `fs.unlink`, `fs.rmdir` and their `Sync` and `fs.promises.` forms, `os.RemoveAll`, `os.Remove` |
@@ -147,7 +148,8 @@ succeeds there, the fix is settled. When one fails there:
 3. It reopens the issue, says why on it, and marks it `stuck`. A failed run on the reverted commit wakes no session.
 4. It squash-merges the revert once it is still at the commit it made, current, `clean` and green, including the
    `test_checks`. A revert a person changed or closed is theirs. One left behind the default branch is reported
-   with a FAILED line at every poll, for a person to update or merge.
+   with a FAILED line at every poll, for a person to update or merge, and so is one that has not merged after 6
+   hours for any other reason (red, or blocked by a protection rule).
 
 A failed run is one that ended `failure`, `timed_out` or `startup_failure`, in any run of a named check, even if
 another run of the same name passed. `cancelled` or `skipped` is no result. If the named checks give no result on

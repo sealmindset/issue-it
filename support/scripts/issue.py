@@ -443,12 +443,15 @@ def cmd_set(repo, key, values, understood):
         rc["merge_code_fixes"] = values == ["on"]
         rc.pop("code_merge_paused", None)          # turning it on (or off) is the owner's answer to a pause
         if values == ["on"]:                       # and to a merged fix main never gave a result for
+            lk = open(repo_state(repo) / "lock", "a")  # the poll's own lock: never written under a running poll
+            fcntl.flock(lk, fcntl.LOCK_EX)
             merged = read_json(merged_file(repo), [])
             for m in merged:
                 if m["state"] == "watching" and time.time() - m.get("at", time.time()) > STALL_HOURS * 3600:
                     m["state"] = "released"
                     print(f"{repo}: no longer waiting on main's result for pull request #{m['pr']}")
             write_json(merged_file(repo), merged)
+            lk.close()
         print(f"{repo}: code fixes {'merge without you when every rule in low-risk.md holds' if values == ['on'] else 'wait for you'}")
         if values == ["on"]:
             print(CODE_MERGE_WARNING)
@@ -1519,7 +1522,8 @@ def revert(repo, rc, info, m):
                 f"The background check merges this revert once its checks are green.\n\n"
                 f"Code fixes stop merging on their own here until you run "
                 f"`issue.py set {repo} merge_code_fixes on`.\n\n<sub>Written by {version()}</sub>"}) or {}
-    return {"state": "reverting", "revert_pr": pr.get("number"), "revert_branch": branch, "revert_sha": sha}
+    return {"state": "reverting", "revert_pr": pr.get("number"), "revert_branch": branch, "revert_sha": sha,
+            "revert_at": time.time()}
 
 
 def watch_merged(repo, rc, cfg, info, dry):
@@ -1528,7 +1532,7 @@ def watch_merged(repo, rc, cfg, info, dry):
     say so on it, mark it stuck. Returns (the merged commits being undone, FAILED lines)."""
     f = merged_file(repo)
     merged, failed = read_json(f, []), []
-    undoing = {m["sha"] for m in merged if m["state"] not in ("watching", "settled")}
+    undoing = {m["sha"] for m in merged if m["state"] not in ("watching", "settled", "released")}
     for m in merged:
         if m["state"] == "watching":
             if not m.get("sha"):
@@ -1580,6 +1584,10 @@ def watch_merged(repo, rc, cfg, info, dry):
             line = merge_revert(repo, rc, info, m, dry)
             if line:
                 failed.append(line)
+            elif m["state"] == "reverting" and time.time() - m.get("revert_at", time.time()) > STALL_HOURS * 3600:
+                failed.append(f"FAILED: the revert, pull request #{m['revert_pr']}, has not merged after "
+                              f"{STALL_HOURS} hours (red, blocked or changed by someone), and nothing else merges "
+                              f"here until it does. Fix or merge it yourself")
     if not dry:
         write_json(f, merged)
     return undoing, failed
@@ -1697,11 +1705,11 @@ SOURCE_FILES, SOURCE_LINES, TEST_LINES = 5, 100, 300
 RISKY = [
     ("runs a process", r"\bsubprocess\b|\bos\.(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)\b"
                        r"|\bcreate_subprocess_\w+|\bpty\b|\bchild_process\b|\bexecSync\b|\bexecFile(Sync)?\b"
-                       r"|\bspawnSync\b|\bexec\.Command\w*|\"os/exec\"|\bsyscall\b|(?<![\w.])(system|spawn|popen)\s*\("),
+                       r"|\bspawnSync\b|\bexec\.Command\w*|\"os/exec\"|\bos\.StartProcess\b|\bBun\.spawn\w*|\bsyscall\b|(?<![\w.])(system|spawn|popen)\s*\("),
     ("runs code from text", r"(?<![\w.])(eval|exec|compile|Function)\s*\(|\bnew\s+Function\b|\b__import__\b"
                             r"|\bimportlib\b|\bbuiltins\b|\brunpy\b|\bvm\.\w+|['\"`](node:)?vm['\"`]"),
     ("reaches the network", r"\bsocket\b|\burllib\d?\b|\brequests\b|\bhttpx\b|\baiohttp\b|\bhttp\.client\b"
-                            r"|(?<![\w.])fetch\s*\(|\b(window|globalThis|self)\.fetch\b|\bXMLHttpRequest\b|\baxios\b"
+                            r"|(?<![\w.])fetch\s*\(|\b(window|globalThis|self|this)\.fetch\b|\bsendBeacon\b|\bListenAndServe\w*|\bXMLHttpRequest\b|\baxios\b"
                             r"|\bWebSocket\b|['\"`](node:)?(http|https|net|dgram|tls)['\"`]|net/http|\bnet\.(Dial|Listen)\w*"
                             r"|\bhttp\.(Get|Post|Head|PostForm|NewRequest\w*|DefaultClient|Client)\b|\bsmtplib\b|\bftplib\b"),
     ("deserializes", r"\bpickle\b|\bmarshal\b|\bshelve\b|\bdill\b|\byaml\.load\b|\b(unsafe|full)_load\b"),
@@ -1747,6 +1755,8 @@ def decide(files):
         if re.search(TEST, name):
             if f["status"] == "removed":
                 return "stop", f"{f['filename']} (a test file removed: a person decides that)"
+            if f.get("deletions", 0) > f.get("additions", 0):
+                return "stop", f"{f['filename']} (more test lines removed than added: a person decides that)"
             tests.append(f)
         elif f["status"] != "modified":
             return "stop", f"{f['filename']} (a source file {f['status']}: a code fix only changes existing source)"

@@ -1633,6 +1633,11 @@ class CodeFix(Base):
         cases["a helper in a tests folder as the test"] = [FIX[0], changed("src/tests/helpers.py", ["# x"], status="added")]
         cases["a test file deleted"] = [FIX[0], FIX[1], changed("tests/test_guard.py", ["x"], status="removed")]
         cases["ruby"] = [changed("lib/app.rb"), changed("spec/app_spec.rb")]
+        cases["a test gutted"] = [FIX[0], changed("tests/test_app.py", ["x"], removed=200)]
+        for line in ("p, _ := os.StartProcess(n, a, at)", "http.ListenAndServe(a, h)"):
+            cases[line] = [changed("pkg/a.go", [line]), changed("pkg/a_test.go", ["x"])]
+        for line in ("Bun.spawn(['ls'])", "this.fetch(u)", "navigator.sendBeacon(u, d)"):
+            cases[line] = [changed("src/app.js", [line]), changed("src/app.test.js", ["x"])]
         for line in ("asyncio.create_subprocess_shell(c)", "pty.spawn(c)", "os.posix_spawn(p, a, e)",
                      "yaml.unsafe_load(s)", "builtins.exec(c)", "runpy.run_path(p)"):
             cases[line] = [changed("src/app.py", [line]), FIX[1]]
@@ -1976,6 +1981,28 @@ class CodeFix(Base):
         self.assertEqual(self.merged()[0]["state"], "watching")
         self.run_it("set", "rob/app", "merge_code_fixes", "on")
         self.assertEqual(self.merged()[0]["state"], "released")
+
+    def test_a_revert_stuck_for_hours_is_reported(self):
+        self.revert_pending()
+        merged = self.merged()
+        merged[0]["revert_at"] = time.time() - 7 * 3600
+        (self.sd / "merged.json").write_text(json.dumps(merged))
+        self.set_route("GET repos/rob/app/commits/rv1/check-runs", {"check_runs": [
+            {"name": "tests", "status": "completed", "conclusion": "failure"}]})
+        r = self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("#11", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_failed_run_on_a_released_commit_still_wakes_a_session(self):
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "released"}]))
+        failing = run("push", "rob", rid=72)
+        failing["head_sha"] = "m9"
+        self.routes.update({"GET repos/rob/app/pulls": [], "GET repos/rob/app/actions/runs": {"workflow_runs": [failing]}})
+        self.write_routes()
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(len(self.batches()), 1)
 
     def test_a_revert_left_behind_main_is_reported(self):
         self.revert_pending()
