@@ -54,8 +54,9 @@ def session_repo():
         return os.environ.get("ISSUE_IT_REPO", "")
     try:
         rel = Path.cwd().resolve().relative_to(WORK.resolve())
-    except OSError:
-        return ""         # a session, as in_session() says, with no repo: add refuses
+    except OSError:       # a session, as in_session() says, whose repo can't be told
+        raise SystemExit("refused: this session's repo can't be told (its working folder can't be read), "
+                         "so no lesson is stored")
     except ValueError:
         return None
     return rel.parts[0].replace("__", "/", 1) if rel.parts else ""

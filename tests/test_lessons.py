@@ -92,6 +92,9 @@ class Lessons(unittest.TestCase):
                                 str(SCRIPT), *args], env=self.env, input=stdin, capture_output=True, text=True)
             self.assertEqual(r.returncode, 1, args)
             self.assertNotIn("Traceback", r.stderr, args)
+            if args == ["add"]:
+                self.assertEqual(r.stderr.strip(), "refused: this session's repo can't be told (its working folder "
+                                                   "can't be read), so no lesson is stored")
         self.assertEqual((Path(self.t) / "lessons.jsonl").read_bytes(), before)
 
     def test_only_the_lesson_fields_are_kept_and_search_shows_what_list_showed(self):
