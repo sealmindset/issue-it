@@ -76,11 +76,14 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue being worked and its stage in plain words, and whether the background check is on.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
-  - Exit 0: say it is watching, that sessions run in a restricted mode by default, and what it picks up from now
-    on: new issues, and new comments on any issue, older ones included (a trusted person's comment where a trusted
-    person opened the issue or pull request, or a comment that starts `issue-it:` on any issue). Nothing from before
-    the watch is replayed; only a comment from before it that someone edits after it counts as new. Offer `set ... test_commands` so a session can
-    run the tests.
+  - Exit 0: say it is watching, that sessions run in a restricted mode by default, and what wakes one from now
+    on: a trusted person's new issue; their comment on an issue or pull request a trusted person opened, or on an
+    alert issue (older ones too), or one that starts `issue-it:` on any issue; an alert issue from GitHub Actions
+    with one of the repo's alert labels; a failed run on the default branch that was scheduled or that a trusted
+    person started; and follow-ups on the pull requests it opened (trusted review comments, failed checks,
+    conflicts, and the read-only review of a code fix). Anyone else only gets a label. Nothing from before the
+    watch is replayed, but a comment edited after it, or a run started in the day before it that fails or is
+    re-run after it, counts as new. Offer `set ... test_commands` so a session can run the tests.
   - Exit 1 with "is not yours": show the names it printed and its sentence "These people will be able to set an
     agent to work on this computer by opening an issue". Ask with one select: **Listen to me only** (recommended) or **Listen to
     the owners too** (you are always trusted, and you can add people later). Run `watch` again with `--no-trust-owner` or

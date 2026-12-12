@@ -8,8 +8,11 @@
 - `permissions.md` quotes the whole warning `set ... permission full` prints, the low-risk merge sentence
   included, and names the revert branch `issue-it/<n>-revert-<pr>`, as the script makes it. A test now fails when
   the quoted warning and the script's differ.
-- `/issue-it watch` says exactly what it picks up: new issues, and new comments on any issue, older issues
-  included. It said only issues opened from now on.
+- `/issue-it watch` now names everything that wakes a session from then on: comments on older issues, failed
+  runs on the default branch, alert issues and follow-ups on its own pull requests included. It said only issues
+  opened from now on. `docs/DESIGN.md` lists the exact rules.
+- Fixed: `lessons.py` printed a traceback when run from a folder that had been deleted. Like `issue.py`, it now
+  treats that as a session and refuses.
 
 ## 0.6.0 -- 2026-12-12
 
