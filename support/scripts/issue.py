@@ -364,8 +364,9 @@ def cmd_watch(repo, path, flag, remote=None):
         print(f"{repo} was watched on {old}, and this remote names it on {host}. issue-it never moves a repo between "
               f"hosts: people are trusted by their id on {old}, a login there may be someone else on {host}, and what "
               f"it remembers (handled issues, pull requests, a running session) belongs to {old}. Nothing changed. "
-              f"To start over on {host}: issue.py unwatch {repo}, remove the folder {sd} and the lines for {repo} "
-              f"from {STATE / 'problems.json'}, then watch it again")
+              f"To start over on {host}, once no session is running for it: "
+              f"{f'issue.py unwatch {repo}, ' if repo in cfg['repos'] else ''}remove the folder {sd} and the lines "
+              f"for {repo} from {STATE / 'problems.json'}, then watch it again")
         return 1
     host = host or old      # a remote that names nothing: the pinned host, and the plain refusals below
     if host != DEFAULT_HOST and not signed_in(host):
@@ -1942,6 +1943,9 @@ def main(argv):
         if len(rest) <= i or not REPO_RE.match(rest[i]):
             raise Refused("a repo is written owner/repo")
         use_host(config()["repos"].get(rest[i], {}))      # its GitHub host, before any call about it
+        if os.environ.get("ISSUE_IT_SESSION") and os.environ.get("GH_HOST", DEFAULT_HOST) != HOST:
+            raise Refused(f"this session was started for {os.environ.get('GH_HOST', DEFAULT_HOST)}, and {rest[i]} is "
+                          f"now watched on {HOST}. Ask the owner")
         return rest[i]
 
     def num(i):

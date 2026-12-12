@@ -15,9 +15,10 @@ Watch a repo through any remote of your checkout, on github.com or a GitHub Ente
 - A repo is never moved to another host, even after `unwatch`: people are trusted by their id, a login on one host
   may be someone else on another, and what it remembers belongs to the old host. `watch` refuses, changes nothing,
   and names the state to remove by hand to start over.
-- No call goes to a host other than github.com unless the remote's URL names the repo there and `gh` is signed in
-  to it (`gh auth status`, asked with every token variable removed): a mirror on another forge gets no call and
-  no token. A `GH_HOST` set in your shell no longer redirects a github.com repo.
+- At watch, no call goes to a host other than github.com unless the remote's URL names the repo there and `gh` is
+  signed in to it (`gh auth status`, asked with every token variable removed): a mirror on another forge gets no call and
+  no token. A `GH_HOST` set in your shell no longer redirects a github.com repo. A session refuses every command once its
+  repo is watched on another host than the one it was started for.
 - Fixed: the URL check accepted a lookalike letter (`gıthub.com`, a dotless i) as `github.com`.
 - Repos watched before keep working unchanged: no remote or host stored means `origin` on github.com.
 - `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead

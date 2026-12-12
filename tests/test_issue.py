@@ -2177,7 +2177,7 @@ class NamedRemote(Base):
         self.assertTrue(self.calls())
         self.assertEqual({c.get("host") for c in self.calls()}, {GHE})
         before = len(self.calls())
-        self.run_it("thread", "rob/app", "3", env=self.sess(3))         # the session's own calls too
+        self.run_it("thread", "rob/app", "3", env=dict(self.sess(3), GH_HOST=GHE))   # the session's own calls too
         self.assertEqual({c.get("host") for c in self.calls()[before:]}, {GHE})
 
     def test_a_github_com_repo_polled_after_an_enterprise_one_still_goes_to_github_com(self):
@@ -2289,6 +2289,17 @@ class NamedRemote(Base):
         out = self.run_it("poll").stdout
         self.assertEqual(out.count("FAILED to read the signed-in user on github.com"), 2)
         self.assertEqual(len([c for c in self.calls() if c["path"] == "user"]), 1)
+
+    def test_a_session_refuses_every_command_once_its_repo_is_on_another_host(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)       # github.com
+        n = len(self.calls())
+        for args in (["thread", "rob/app", "3"], ["status", "rob/app", "3", "looking"], ["ask", "rob/app", "3"]):
+            r = self.run_it(*args, stdin="a question", env=dict(self.sess(3), GH_HOST=GHE))
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn(f"started for {GHE}", r.stderr, args)
+        self.assertEqual(self.calls()[n:], [])
+        r = self.run_it("thread", "rob/app", "3", env=self.sess(3))           # started for github.com: fine
+        self.assertNotIn("started for", r.stderr)
 
     def test_a_url_is_accepted_only_for_its_own_host(self):
         ok = self.rules().github_url_ok
