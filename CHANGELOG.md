@@ -12,14 +12,12 @@ Watch a repo through any remote of your checkout, on github.com or a GitHub Ente
 - A GitHub Enterprise host: every `gh` call for that repo goes to it (`--hostname`), the session's own calls
   included (`GH_HOST`); repos on github.com call `gh` exactly as before, and one repo's host never carries into
   the next. Who you are is read per host. Sign `gh` in to the host first.
-- Watching again never moves a repo to another host: people are trusted by their id, and a login on one host may
-  be someone else on another. It is refused; `unwatch`, then `watch`, moves it.
-- No call goes to a remote's host unless that remote's URL names the repo there: a mirror as `origin` whose URL
-  names another repo is refused as "not a copy", with no call to its host. (A mirror on a non-GitHub host under the
-  same owner/repo name gets one `gh` call, which fails unless `gh` is signed in there.) A `GH_HOST` set in your
-  shell no longer redirects a github.com repo.
-- A repo moved to another host (`unwatch`, then `watch`) starts fresh there: what it remembered of the old host
-  (handled issues, pull requests, merges) is kept aside in its state folder, renamed `.was-<old host>-<time>`.
+- A repo is never moved to another host, even after `unwatch`: people are trusted by their id, a login on one host
+  may be someone else on another, and what it remembers belongs to the old host. `watch` refuses, changes nothing,
+  and names the state to remove by hand to start over.
+- No call goes to a host other than github.com unless the remote's URL names the repo there and `gh` is signed in
+  to it (`gh auth status`, asked with every token variable removed): a mirror on another forge gets no call and
+  no token. A `GH_HOST` set in your shell no longer redirects a github.com repo.
 - Fixed: the URL check accepted a lookalike letter (`gıthub.com`, a dotless i) as `github.com`.
 - Repos watched before keep working unchanged: no remote or host stored means `origin` on github.com.
 - `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead

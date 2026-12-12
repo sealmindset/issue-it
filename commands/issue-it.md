@@ -85,10 +85,11 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   - Exit 1 with "is not a copy of": that remote of the folder (origin unless `--remote` named another) is another
     repo, or the remote doesn't exist. Ask which folder holds this repo, or which of its remotes names it
     (`git remote -v` there). Watching again keeps the remote it was given; `--remote origin` goes back to origin.
-  - Exit 1 with "is watched on": the remote now names the repo on another host. Say what it printed: people are
-    trusted by their id, which differs between hosts. Only the owner moves it: `unwatch`, then `watch`.
-  - On a GitHub Enterprise host, `gh` must be signed in to that host first. If the watch fails reading the repo
-    there, say to run `gh auth login --hostname <host>` and watch again.
+  - Exit 1 with "was watched on": the remote names the repo on another host than before. issue-it never moves a
+    repo between hosts. Say what it printed: people are trusted by their id, which differs between hosts, and its
+    memory of the old host stays. Starting over is the owner's, by hand, as the message says. Never do it for them.
+  - Exit 1 with "not signed in to": nothing was sent to that host. Pass on both cases it names: an Enterprise host
+    needs `gh auth login --hostname <host>`; a mirror needs `--remote` naming the remote that holds the repo.
   - Exit 1 with "watch again to accept": something about the repo, its owner or a trusted login changed on
     GitHub. Show what changed. Only if the owner says it is expected, run `watch` again.
 - **poll notices**: a line with "notice" names a new organisation owner who is not trusted yet. Pass it on; running

@@ -4,7 +4,7 @@ $GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" without the query string
 way GitHub does (since, state, branch, status, created, role, per_page, page; --paginate --slurp gives every
 page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
 calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
-Writes succeed and change the routes the way GitHub would for comments and labels."""
+`gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels."""
 import json
 import os
 import signal
@@ -15,6 +15,12 @@ d = os.environ["GH_STANDIN"]
 routes_f = os.path.join(d, "routes.json")
 routes = json.load(open(routes_f))
 a = sys.argv[1:]
+if a[:2] == ["auth", "status"]:     # signed in to H when the route "AUTH H" exists; records which tokens it saw
+    with open(os.path.join(d, "auth.jsonl"), "a") as f:
+        f.write(json.dumps({"host": a[a.index("--hostname") + 1],
+                            "tokens": sorted(k for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                                                                         "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"))}) + "\n")
+    sys.exit(0 if f"AUTH {a[a.index('--hostname') + 1]}" in routes else 1)
 if a[:1] != ["api"]:
     sys.exit("stand-in gh: only `gh api` is faked")
 a = a[1:]

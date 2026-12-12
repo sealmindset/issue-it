@@ -243,6 +243,18 @@ def use_host(rc):
     return HOST
 
 
+def signed_in(host):
+    """gh holds its own sign-in for host. Asked with every token variable removed, so a token from the shell is never
+    sent to a host the owner has not signed in to (a mirror on another forge, say)."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST")}
+    try:
+        return subprocess.run(["gh", "auth", "status", "--hostname", host], env=env, capture_output=True,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def gh(path, method="GET", body=None, paginate=False, fields=()):
     """One `gh api` call, to HOST. A failure raises GhError: it is never read as "nothing new"."""
     args = ["gh", "api", path]
@@ -345,13 +357,22 @@ def cmd_watch(repo, path, flag, remote=None):
     host = url_host(url)
     if not (host and github_url_ok(url, repo, host)):   # no call goes to a host unless the remote names the repo there
         host = None
-    old = cfg["repos"].get(repo, {}).get("host", DEFAULT_HOST)
-    if repo in cfg["repos"] and host and host != old:
-        print(f"{repo} is watched on {old}, and this remote names it on {host}. People are trusted by their id on "
-              f"{old}; a login there may be someone else on {host}. Nothing changed. To move it, run "
-              f"issue.py unwatch {repo}, then watch it again")
+    sd = STATE / slug(repo)
+    cur = read_json(sd / "cursor.json", None) if (sd / "cursor.json").exists() else None
+    old = cfg["repos"].get(repo, {}).get("host") or (cur or {}).get("host", DEFAULT_HOST)
+    if (repo in cfg["repos"] or cur is not None) and host and host != old:
+        print(f"{repo} was watched on {old}, and this remote names it on {host}. issue-it never moves a repo between "
+              f"hosts: people are trusted by their id on {old}, a login there may be someone else on {host}, and what "
+              f"it remembers (handled issues, pull requests, a running session) belongs to {old}. Nothing changed. "
+              f"To start over on {host}: issue.py unwatch {repo}, remove the folder {sd} and the lines for {repo} "
+              f"from {STATE / 'problems.json'}, then watch it again")
         return 1
     host = host or old      # a remote that names nothing: the pinned host, and the plain refusals below
+    if host != DEFAULT_HOST and not signed_in(host):
+        print(f"gh is not signed in to {host}, so nothing was sent there and nothing changed. If {host} is your "
+              f"GitHub Enterprise host, run gh auth login --hostname {host} and watch again. If it is a mirror, "
+              f"name the remote that holds the repo itself with --remote <name>")
+        return 1
     use_host({"host": host})
     info = gh(f"repos/{repo}")
     login = me()
@@ -394,13 +415,7 @@ def cmd_watch(repo, path, flag, remote=None):
             del rc[k]
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
-    sd = repo_state(repo)
-    if (sd / "cursor.json").exists() and read_json(sd / "cursor.json", {}).get("host", DEFAULT_HOST) != host:
-        # its memory (handled issues, pull requests, merges) is of another host: kept aside, and it starts fresh
-        sd.rename(sd.with_name(f"{sd.name}.was-{read_json(sd / 'cursor.json', {}).get('host', DEFAULT_HOST)}-"
-                               f"{now().strftime('%Y%m%dT%H%M%S')}"))
-        sd = repo_state(repo)
-    cursor = sd / "cursor.json"
+    cursor = repo_state(repo) / "cursor.json"
     if not cursor.exists():     # the watch starts here: an issue opened before the first check is not lost
         write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []}
                    | ({"host": host} if host != DEFAULT_HOST else {}))
@@ -1095,7 +1110,8 @@ def poll_repo(repo, cfg, login, dry):
         start = now()
         if cur is None:
             if not dry:
-                write_json(sd / "cursor.json", {"since": iso(start), "handled": [], "labelled": []})
+                write_json(sd / "cursor.json", {"since": iso(start), "handled": [], "labelled": []}
+                           | ({"host": rc["host"]} if "host" in rc else {}))
             print(f"{repo}: first poll; starting from now, history is not replayed")
             return rcode
         try:
