@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `lessons.py` looked for session copies in the old folder, from before 0.2.0. Run from inside a copy,
+  it now refuses `confirm`, `ignore` and `undo` and stores the copy's repo with `add`, as `issue.py` always has.
+  A woken session was already caught by `ISSUE_IT_SESSION`; this is the second check, for a copy without it.
+- `permissions.md` quotes the whole warning `set ... permission full` prints, the low-risk merge sentence
+  included, and names the revert branch `issue-it/<n>-revert-<pr>`, as the script makes it. A test now fails when
+  the quoted warning and the script's differ.
+- `/issue-it watch` now names the main things that wake a session, a trusted comment on an older issue and a
+  failed scheduled run included, and points to the full list in `docs/DESIGN.md`. It said only issues opened from
+  now on.
+- Fixed: watching a repo again after `unwatch` replayed everything since its last check before the unwatch. It
+  now starts from the new watch. Watching a repo that is still watched keeps its place, as before.
+- Fixed: `lessons.py` printed a traceback when run from a folder that had been deleted. Like `issue.py`, it now
+  treats that as a session and refuses.
+
 ## 0.6.0 -- 2026-12-12
 
 Watch a repo through any remote of your checkout, on github.com or a GitHub Enterprise host.

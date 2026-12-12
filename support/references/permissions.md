@@ -55,7 +55,7 @@ you set a test command or turn on `full`.
   current, it squash-merges the pull request if everything in `low-risk.md` holds. For a code fix that lacks only
   its review, it wakes a review session instead (below). After merging a code fix it watches the commit on the
   default branch; if a named test check fails there, it reverts it from a fresh copy with git alone (no model),
-  pushes `issue-it/<n>-revert`, opens and later merges that revert, and pauses code merges. A branch someone else
+  pushes `issue-it/<n>-revert-<pr>`, opens and later merges that revert, and pauses code merges. A branch someone else
   pushed to, or an issue marked `stuck`, is left alone. No model decides any of this, and nothing is forced from
   this Mac except that one conflict redo.
 - **Your git hooks do not run in the copy.** A hook runner that reads a file the session can edit would run its
@@ -115,7 +115,8 @@ The session runs with `--permission-mode bypassPermissions`: no allow list, no d
     issue.py set <owner/repo> permission full --i-understand
 
 which prints: "Every trusted person, and anyone whose words they paste, can run anything on this computer with
-your GitHub sign-in." To go back: `issue.py set <owner/repo> permission restricted`.
+your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull requests on this repo
+without asking you." To go back: `issue.py set <owner/repo> permission restricted`.
 
 ## What the limits are worth
 

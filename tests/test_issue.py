@@ -976,6 +976,40 @@ class Commands(Base):
         self.assertIn("a session can run any code it writes", r.stdout)
         self.assertIn("only as safe as the text it reads", r.stdout)
 
+    def test_permissions_md_quotes_the_full_warning_as_the_script_prints_it(self):
+        spec = importlib.util.spec_from_file_location("issue_text", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        doc = " ".join((ROOT / "support" / "references" / "permissions.md").read_text().split())
+        self.assertIn(f'which prints: "{mod.FULL_WARNING}"', doc)
+
+    def before_the_watch(self):
+        """A trusted issue, a trusted comment on it and a failed scheduled run, all from before now."""
+        self.set_route("GET repos/rob/app/issues", [issue(3, "rob")])
+        self.set_route("GET repos/rob/app/issues/3", issue(3, "rob"))
+        self.set_route("GET repos/rob/app/issues/comments", [comment(8, 3, "rob")])
+        self.set_route("GET repos/rob/app/actions/runs", {"workflow_runs": [run("schedule", "anyone")]})
+
+    def test_watching_again_after_unwatch_starts_from_now(self):
+        self.config({"rob/app": {}})
+        self.cursor_back()                     # its last poll was long ago, then it was unwatched
+        self.assertEqual(self.run_it("unwatch", "rob/app").returncode, 0)
+        self.write_routes()
+        self.before_the_watch()                # all of it happened while it was not watched
+        self.assertEqual(self.run_it("watch", "rob/app", str(self.checkout)).returncode, 0)
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.log("wake"), self.batches()), ([], []))
+
+    def test_watching_again_while_watched_keeps_its_place(self):
+        self.config({"rob/app": {}})
+        self.cursor_back()                     # events since the last poll are still owed
+        self.write_routes()
+        self.before_the_watch()
+        self.assertEqual(self.run_it("watch", "rob/app", str(self.checkout)).returncode, 0)   # to accept a change
+        self.run_it("poll")
+        self.assertEqual(self.batch_numbers(), [0, 3, 3])     # the run, the issue and its comment: nothing lost
+
     def test_a_session_cannot_change_settings(self):
         self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
         before = (self.home / "config.json").read_bytes()

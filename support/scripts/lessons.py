@@ -25,7 +25,9 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("ISSUE_IT_HOME", "~/.claude/issue-it")).expanduser()
 FILE = HOME / "lessons.jsonl"
-WORK = HOME / "work"
+# Where issue.py puts the session copies (its WORK, the same rule): a run from inside one is a session.
+WORK = Path(os.environ.get("ISSUE_IT_WORK") or (HOME / "work" if os.environ.get("ISSUE_IT_HOME")
+                                                else "~/.local/share/issue-it/work")).expanduser()
 REQUIRED = ("repo", "issue", "reported", "was", "fault", "fix", "verified", "plain", "next_time")
 FAULTS = ("code", "human", "outside")
 FIELD_CAP = 600
@@ -39,7 +41,11 @@ def status(e):
 
 def in_session():
     """A woken session: the variable wake() sets, or a working folder inside a session copy."""
-    return bool(os.environ.get("ISSUE_IT_SESSION")) or Path.cwd().resolve().is_relative_to(WORK.resolve())
+    try:
+        here = Path.cwd().resolve()
+    except OSError:
+        return True       # a working folder that can't be read: fail closed, as issue.py does
+    return bool(os.environ.get("ISSUE_IT_SESSION")) or here.is_relative_to(WORK.resolve())
 
 
 def session_repo():
@@ -48,6 +54,9 @@ def session_repo():
         return os.environ.get("ISSUE_IT_REPO", "")
     try:
         rel = Path.cwd().resolve().relative_to(WORK.resolve())
+    except OSError:       # a session, as in_session() says, whose repo can't be told
+        raise SystemExit("refused: this session's repo can't be told (its working folder can't be read), "
+                         "so no lesson is stored")
     except ValueError:
         return None
     return rel.parts[0].replace("__", "/", 1) if rel.parts else ""
