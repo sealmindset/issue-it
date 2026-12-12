@@ -25,7 +25,9 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("ISSUE_IT_HOME", "~/.claude/issue-it")).expanduser()
 FILE = HOME / "lessons.jsonl"
-WORK = HOME / "work"
+# Where issue.py puts the session copies (its WORK, the same rule): a run from inside one is a session.
+WORK = Path(os.environ.get("ISSUE_IT_WORK") or (HOME / "work" if os.environ.get("ISSUE_IT_HOME")
+                                                else "~/.local/share/issue-it/work")).expanduser()
 REQUIRED = ("repo", "issue", "reported", "was", "fault", "fix", "verified", "plain", "next_time")
 FAULTS = ("code", "human", "outside")
 FIELD_CAP = 600
