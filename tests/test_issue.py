@@ -2184,6 +2184,40 @@ class CodeFix(Base):
         self.assertEqual(self.batches(), [])                     # the revert is the answer, not a fix-forward
 
 
+class Method(unittest.TestCase):
+    """The fix method every session follows is in the playbook itself: a restricted session loads no skills."""
+
+    def setUp(self):
+        text = (ROOT / "commands" / "issue-it.md").read_text()
+        self.work = text.split("## Working an issue", 1)[1].split("\n## Never", 1)[0]
+        self.flat = " ".join(self.work.split())
+
+    def test_the_whole_resolve_it_runs_in_full_permission_and_ends_at_the_pull_request(self):
+        self.assertNotIn("--propose", self.work)
+        self.assertRegex(self.flat, r"run `/resolve-it` on the issue")
+        for limit in ("ends at the open pull request", "never sends its drafts", "never deploys"):
+            self.assertIn(limit, self.flat, limit)
+
+    def test_every_session_is_given_the_method_in_plain_steps(self):
+        for step in ("**The outcome.**", "**Evidence, read-only.**", "**The cause, proven.**", "**Walk forward.**",
+                     "**The variations.**", "**One failing test for each**", "**Review rounds.**"):
+            self.assertIn(step, self.work, step)
+        self.assertIn("something missing", self.flat)            # both families of cause, not only the first idea
+        self.assertIn("something doing too much", self.flat)
+        self.assertIn("the shared place every caller goes through", self.flat)
+        self.assertIn("Nothing failed is a real answer", self.flat)
+
+    def test_the_stop_rule_is_named_with_its_numbers(self):
+        self.assertIn("After 2 failed attempts", self.flat)
+        self.assertIn("After 3, stop", self.flat)
+        self.assertIn("at most 3 rounds", self.flat)
+        self.assertRegex(self.flat, r"After 3, stop[^.]*`stuck`")
+
+    def test_the_method_adds_no_new_command_or_permission(self):
+        cmds = set(re.findall(r"`(?:issue|lessons)\.py ([a-z-]+)", self.work))
+        self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search"})
+
+
 GHE = "ghe.example.com"
 
 

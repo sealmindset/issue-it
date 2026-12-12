@@ -105,7 +105,9 @@ tightened as follows. `support/references/permissions.md` is the full account of
   later session sees only the confirmed ones' plain words.
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
-  `/resolve-it` is called in its propose-only form, in full permission only.
+  The fix method of `/resolve-it` and `/debug-it` (the outcome, evidence, a proven cause, the variations, a
+  failing test for each, review rounds, a stop after three failed attempts) is written into the playbook, so a
+  restricted session follows it too. In full permission the whole `/resolve-it` runs, inside these same limits.
 - **Low-risk.** Plain text by extension only. Tests are not low-risk. Agent instruction files, any rename and any
   entry with no patch stop. Merging also needs `permission: full`.
 - **Also:** the marker skips only the signed-in login's own comments; alert issues show number, labels and author

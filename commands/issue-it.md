@@ -186,19 +186,42 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
    `printf %s "<question>" | issue.py ask <owner/repo> <n>`. Then stop; the answer wakes you.
 4. **File it** (optional; full permission only). If `python3 ~/.claude/make-it/backlog/bin/regen-board.py --where`
    prints a board, file a `/backlog-it` card that names the issue.
-5. **Find the cause before changing anything.** In full permission, if `/resolve-it` is installed, run
-   `/resolve-it --propose` on the issue: it investigates read-only and stops with the cause and a fix plan; its
-   drafts for the person are not sent. In restricted permission installed skills don't load, so follow your own
-   steps: read the code and reproduce the problem with the test commands until you can name the exact cause.
+5. **Find the cause before changing anything.** This is the method, whatever your permission:
+   - **The outcome.** Write one sentence, from the person's side, that will be true when this is fixed ("the
+     export opens"). Everything below serves that sentence, not the first error you meet.
+   - **Evidence, read-only.** Read the whole error. Reproduce the problem with the test commands. Look at what
+     changed lately (`git log`). Match each thing the person says they did to something you can see; a claimed
+     action with no trace is a lead. Keep what you saw apart from what you guess.
+   - **The cause, proven.** Name the exact point (the file and line, the value) and what you saw that proves it.
+     Think of both kinds of cause before you settle: something missing, and something doing too much. Never fix
+     on a guess, and never put a fix on top of a fix. Nothing failed is a real answer: if the evidence shows it
+     works, say what you checked and end at `nothing-wrong`.
+   - **Walk forward.** From the broken step to the outcome, read each step that follows and ask if it will work
+     once this cause is fixed. Each "no" is another cause: fix it in the same pull request.
+   - **When it won't come.** After 2 failed attempts, change the angle: the thing you took for granted is the
+     suspect. After 3, stop and report `stuck` with what you tried and the one thing you need.
+
+   In full permission, if `/resolve-it` is installed, run `/resolve-it` on the issue. It carries this method out
+   with its own helpers, and it works inside this playbook: it ends at the open pull request, it never sends its
+   drafts to anyone (your result in step 9 is the only word to the person), it never deploys, releases or
+   merges, and every rule under Never holds. In restricted permission installed skills don't load, so follow the
+   steps above yourself.
    **If no test command is allowed here** (the first one you try is refused), running tests is an optional
-   step: find the cause by reading the code, still write the failing test, and say plainly in the pull request
+   step: find the cause by reading the code, still write the failing tests, and say plainly in the pull request
    and in the result that the tests were not run on this computer and the repo's own checks will run them.
    Then `issue.py status <owner/repo> <n> cause-found "<one plain line>"`.
-6. **Fix it, test first.** Make a branch: `git switch -c issue-it/<n>-<words>`. Write a test that fails because of
-   the cause, make it pass, run the tests. Stage with `git add`, then commit with
-   `printf %s "<message>" | issue.py commit <owner/repo>`. Keep a straight line of commits (no merges) and no
-   binary files: `push` refuses both. Have a separate subagent review the change; it did not write the fix and
-   judges it on its own.
+6. **Fix it, test first.** Make a branch: `git switch -c issue-it/<n>-<words>`.
+   - **The variations.** Before any code, list the forms this same failure takes, seen or likely (an empty
+     value, a second caller, the other platform), and what happens to each.
+   - **One failing test for each** variation you handle in code: see it fail because of the cause, make it
+     pass, run the tests. Fix the shared place every caller goes through, not only the path the issue named.
+   - Stage with `git add`, then commit with `printf %s "<message>" | issue.py commit <owner/repo>`. Keep a
+     straight line of commits (no merges) and no binary files: `push` refuses both.
+   - **Review rounds.** Have a separate subagent try to break the change. Give it the diff and the issue, not
+     your reasoning: it did not write the fix and judges it on its own. Fix each real finding with a test first,
+     then ask again, at most 3 rounds. Still not passing after the third: report `stuck`. A small finding you
+     leave is named in the pull request.
+   - The pull request body carries the variations and how each is handled.
 7. **Publish and open the pull request.** `issue.py push <owner/repo> <n> <words>` (`<words>` like `fix-export`)
    prints the branch name. If it refuses because something looks like a secret, do this once: start a fresh branch
    from the default branch (`git switch -c issue-it/<n>-<other words> origin/<default branch>`), redo the change
