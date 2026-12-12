@@ -2,7 +2,7 @@
 id: E01
 title: Watch configuration
 type: epic
-status: in-progress
+status: done
 category: watch
 priority: P3
 created: 2026-12-12

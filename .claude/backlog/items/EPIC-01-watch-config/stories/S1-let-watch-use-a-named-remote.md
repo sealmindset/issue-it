@@ -2,7 +2,7 @@
 id: E01-S1
 title: Let watch use a named remote of the checkout instead of only origin
 type: story
-status: in-progress
+status: done
 category: watch
 priority: P3
 size: M
@@ -10,6 +10,7 @@ parent: E01
 files: [support/scripts/issue.py, tests/test_issue.py, commands/issue-it.md, support/references/permissions.md, README.md]
 created: 2026-12-12
 updated: 2026-12-12
+pr: 14
 ---
 
 ## Goal -- the outcome we want
@@ -39,6 +40,7 @@ The owner codes against the work repo through a named remote, and keeps `origin`
 - `fresh_copy` clones from that URL, borrowing objects from the checkout only while cloning (`--reference-if-able ... --dissociate`). Everything after (`git fetch origin`, `push`, the allow list) runs in the copy, where the clone names the remote `origin`. So triage's question "is it only the URL check?" is answered: yes.
 - `github_url_ok` accepts only `https://github.com/`, `git@github.com:` and `ssh://git@github.com/` URLs.
 - Assumed unless told otherwise: watching again without `--remote` keeps the stored name (as trust pins are kept); the flag is written `--remote <name>`.
+- 2026-12-12: shipped in 0.6.0, "feat: watch a repo through a named remote, on github.com or GHE (0.6.0)" (#14), merged as 47e59cd and installed. After five Fable review rounds the owner chose to refuse host moves (watch never moves a repo between hosts) and to add a session guard (a session refuses commands once its repo is on another host). Not yet tried against a real GitHub Enterprise host: gh here is signed in to github.com only.
 
 ## Captured
 > Let `/issue-it watch` use a named remote of an existing checkout instead of only `origin`: checking the remote at every wake the way origin is now. The use case is that I code on the work repo (remote); and `origin` is a mirror I keep current myself, so issue-it doesn't need to sync anything.
