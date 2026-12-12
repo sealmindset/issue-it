@@ -2192,11 +2192,39 @@ class Method(unittest.TestCase):
         self.work = text.split("## Working an issue", 1)[1].split("\n## Never", 1)[0]
         self.flat = " ".join(self.work.split())
 
-    def test_the_whole_resolve_it_runs_in_full_permission_and_ends_at_the_pull_request(self):
+    def test_the_whole_resolve_it_runs_in_full_permission_with_every_limit_beside_it(self):
         self.assertNotIn("--propose", self.work)
-        self.assertRegex(self.flat, r"run `/resolve-it` on the issue")
-        for limit in ("ends at the open pull request", "never sends its drafts", "never deploys"):
-            self.assertIn(limit, self.flat, limit)
+        start = self.work.index("run `/resolve-it` on the issue")
+        para = " ".join(self.work[start:self.work.index("In restricted permission installed skills", start)].split())
+        for limit in ("this playbook wins", "whatever autonomy level", "only through `issue.py`",
+                      "Never deploy, release or merge", "Don't wait for the merge", "Never use AskUserQuestion",
+                      "no answer is never a yes", "drafts for the person are never sent",
+                      "no incident report, card, memory or `CLAUDE.md` change in the commit",
+                      "no pull request or post anywhere but this issue's", "Every rule under Never holds"):
+            self.assertIn(limit, para, limit)
+        never = (ROOT / "commands" / "issue-it.md").read_text().split("\n## Never", 1)[1]
+        self.assertIn("any skill you run", " ".join(never.split())[:300])
+
+    def test_the_steps_name_only_git_commands_and_stages_a_session_is_allowed(self):
+        spec = importlib.util.spec_from_file_location("issue_method", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        allowed = {a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW}
+        used = set(re.findall(r"`git ([a-z-]+)", self.work))
+        self.assertTrue(used)
+        self.assertLessEqual(used, allowed)
+        stages = set(re.findall(r"status <owner/repo> <n> ([a-z-]+)", self.work)) \
+            | set(re.findall(r"report `([a-z-]+)`", self.work))
+        self.assertLessEqual(stages, set(mod.STAGES))
+
+    def test_an_attempt_is_defined_and_a_failed_fix_comes_out_first(self):
+        self.assertIn("An attempt is one cause you named that the evidence disproved, or one fix that did not make "
+                      "its failing test pass", self.flat)
+        self.assertIn("take the failed one out first", self.flat)
+        self.assertIn("the tests you added, one per variation", self.flat)
+        review = " ".join((ROOT / "commands" / "issue-it.md").read_text()
+                          .split("## When you are woken to review", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("Other forms of the same cause that the pull request body lists", review)
 
     def test_every_session_is_given_the_method_in_plain_steps(self):
         for step in ("**The outcome.**", "**Evidence, read-only.**", "**The cause, proven.**", "**Walk forward.**",

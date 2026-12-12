@@ -16,8 +16,8 @@ For each new problem reported on a repo you watch, it:
 6. Opens a pull request that links the issue.
 7. Tells you, and stops. After three failed attempts it stops and says it is stuck.
 
-Where `/resolve-it` and `/debug-it` are installed and the repo has full permission, it runs them. Everywhere
-else it follows the same method from its own playbook.
+Where `/resolve-it` is installed and the repo has full permission, it runs it (and `/debug-it` through it).
+Everywhere else it follows the same method from its own playbook.
 
 It learns from what you accept and reject, and keeps those lessons on your computer.
 

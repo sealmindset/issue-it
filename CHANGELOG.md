@@ -11,8 +11,9 @@ Every session now follows the full fix method, not a short version of it.
 - A stop rule: after 2 failed attempts the session changes its angle; after 3 it stops and reports `stuck`.
 - "Nothing failed" is a real answer: when the evidence shows it works, it says what it checked.
 - In full permission with `/resolve-it` installed, the whole `/resolve-it` runs (it was `--propose` only). It
-  works inside the playbook: it ends at the open pull request, sends none of its drafts, and never deploys,
-  releases or merges. A restricted session loads no skills, so it follows the steps itself.
+  works inside the playbook, which wins wherever the two differ: it ends at the open pull request, sends none of
+  its drafts, asks nobody who isn't there, writes none of its records to GitHub, does not wait for the merge, and
+  never deploys, releases or merges. A restricted session loads no skills, so it follows the steps itself.
 - No new command and no new permission for any session.
 
 ## 0.7.0 -- 2026-12-12
