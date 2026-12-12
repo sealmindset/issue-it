@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.2.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.3.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -16,6 +16,9 @@ For each new problem reported on a repo you watch, it:
 6. Tells you, and stops.
 
 It learns from what you accept and reject, and keeps those lessons on your computer.
+
+Every comment and pull request it writes ends with a small "Written by /issue-it X.Y.Z" line, so whoever reads it
+can tell which version, and so which rules, wrote it.
 
 ## Install
 

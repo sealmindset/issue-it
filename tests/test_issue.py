@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "support" / "scripts" / "issue.py"
 STANDIN = ROOT / "tests" / "stand-in"
 MARK = "<!-- issue-it -->"
+VER = (ROOT / "VERSION").read_text().strip()
+BY = f"<sub>Written by /issue-it {VER}</sub>\n{MARK}"
 OLD = "2026-01-01T00:00:00Z"
 NEW = "2026-12-10T00:00:00Z"
 IDS = {"rob": 1, "alice": 2, "runner": 3, "friend": 4, "boss": 5, "acme": 6}
@@ -650,7 +652,7 @@ class TrustBoundary(Base):
         [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
         self.assertEqual((post["body"]["head"], post["body"]["base"]), ("issue-it/3-fix-export", "main"))
         self.assertIn("Fixes #3", post["body"]["body"])
-        self.assertIn(MARK, post["body"]["body"])
+        self.assertTrue(post["body"]["body"].endswith(f"Fixes #3\n\n{BY}"), post["body"]["body"])
         self.assertIn("`@alice`", post["body"]["body"])
         self.assertIn("fixes `#12`", post["body"]["body"])
         self.assertIn("closes `rob/app#4`", post["body"]["body"])
@@ -779,6 +781,24 @@ class WhoIsTrusted(Base):
         self.assertNotIn("/.claude/", out.stdout)
         self.assertTrue(out.stdout.strip().endswith("issue-it/work"), out.stdout)
 
+    def test_what_it_posts_names_the_installed_version_and_never_guesses(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ISSUE_IT_")}
+        sup = self.t / "installed" / "issue-it-support"
+        (sup / "scripts").mkdir(parents=True)
+        shutil.copy(SCRIPT, sup / "scripts" / "issue.py")
+        def line():
+            out = subprocess.run(["python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import issue; "
+                                  "print(issue.footer())", str(sup / "scripts")], env=env, capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return out.stdout.strip()
+        (sup / "VERSION").write_text("9.8.7\n")
+        self.assertEqual(line(), f"<sub>Written by /issue-it 9.8.7</sub>\n{MARK}")
+        for junk in ("", "latest", "1.2", "1.2.3 and more"):
+            (sup / "VERSION").write_text(junk)
+            self.assertEqual(line(), f"<sub>Written by /issue-it version unknown</sub>\n{MARK}", junk)
+        (sup / "VERSION").unlink()
+        self.assertEqual(line(), f"<sub>Written by /issue-it version unknown</sub>\n{MARK}")
+
     def test_an_issue_opened_after_watch_is_seen_by_the_first_poll(self):
         self.assertEqual(self.watch("--no-trust-owner").returncode, 0)
         later = issue(7, "runner")
@@ -854,7 +874,8 @@ class Commands(Base):
         mine = [c for c in routes["GET repos/rob/app/issues/5/comments"] if c["user"]["login"] == "rob"]
         self.assertEqual(len(mine), 1)
         self.assertIn("ready", mine[0]["body"])
-        self.assertIn(MARK, mine[0]["body"])
+        self.assertTrue(mine[0]["body"].endswith(BY), mine[0]["body"])
+        self.assertEqual(mine[0]["body"].count("Written by"), 1)
         self.assertEqual(sorted(x["name"] for x in routes["GET repos/rob/app/issues/5/labels"]),
                          ["bug", "issue-it:fix-ready"])
         posts = [c for c in self.calls() if c["method"] == "POST" and c["path"].endswith("/comments")]
@@ -1186,6 +1207,7 @@ class Round3(Base):
         self.assertIn("`@bob`", post["body"]["body"])
         self.assertIn("fixes `#2`", post["body"]["body"])
         self.assertIn("a@b.com", post["body"]["body"])
+        self.assertTrue(post["body"]["body"].endswith(f"Mail a@b.com.\n\n{BY}"), post["body"]["body"])
 
     def test_odd_arguments_never_print_a_traceback(self):
         self.config({"rob/app": {}})

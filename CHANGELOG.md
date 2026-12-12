@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 -- 2026-12-12
+
+What /issue-it writes now records the version that wrote it, so whoever reads it can tell which rules it was held to.
+
+- Every comment it posts on an issue (status, question, result) and every pull request it opens ends with a small
+  `Written by /issue-it 0.3.0` line, just above the hidden marker. `issue.py` adds it, from the installed `VERSION`;
+  when that cannot be read, or is not a version number, the line says `version unknown`, never a guess.
+- The hidden marker is unchanged, so comments posted by earlier versions are still recognised as its own.
+- A status comment edited in place shows the version that last edited it.
+- Commit messages and lessons are not stamped: commits belong to a pull request that carries the line, and lessons
+  never leave your computer.
+
 ## 0.2.0 -- 2026-12-12
 
 /issue-it now tells whoever runs it which version is running.
