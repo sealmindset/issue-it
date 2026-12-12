@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `lessons.py` looked for session copies in the old folder, from before 0.2.0. Run from inside a copy,
+  it now refuses `confirm`, `ignore` and `undo` and stores the copy's repo with `add`, as `issue.py` always has.
+  A woken session was already caught by `ISSUE_IT_SESSION`; this is the second check, for a copy without it.
+- `permissions.md` quotes the whole warning `set ... permission full` prints, the low-risk merge sentence
+  included, and names the revert branch `issue-it/<n>-revert-<pr>`, as the script makes it. A test now fails when
+  the quoted warning and the script's differ.
+- `/issue-it watch` says exactly what it picks up: new issues, and new comments on any issue, older issues
+  included. It said only issues opened from now on.
+
 ## 0.6.0 -- 2026-12-12
 
 Watch a repo through any remote of your checkout, on github.com or a GitHub Enterprise host.

@@ -976,6 +976,13 @@ class Commands(Base):
         self.assertIn("a session can run any code it writes", r.stdout)
         self.assertIn("only as safe as the text it reads", r.stdout)
 
+    def test_permissions_md_quotes_the_full_warning_as_the_script_prints_it(self):
+        spec = importlib.util.spec_from_file_location("issue_text", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        doc = " ".join((ROOT / "support" / "references" / "permissions.md").read_text().split())
+        self.assertIn(f'which prints: "{mod.FULL_WARNING}"', doc)
+
     def test_a_session_cannot_change_settings(self):
         self.config({"rob/app": {"trusted": [{"login": "friend", "id": 4}]}})
         before = (self.home / "config.json").read_bytes()
