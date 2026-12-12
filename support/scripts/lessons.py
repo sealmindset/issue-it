@@ -41,7 +41,11 @@ def status(e):
 
 def in_session():
     """A woken session: the variable wake() sets, or a working folder inside a session copy."""
-    return bool(os.environ.get("ISSUE_IT_SESSION")) or Path.cwd().resolve().is_relative_to(WORK.resolve())
+    try:
+        here = Path.cwd().resolve()
+    except OSError:
+        return True       # a working folder that can't be read: fail closed, as issue.py does
+    return bool(os.environ.get("ISSUE_IT_SESSION")) or here.is_relative_to(WORK.resolve())
 
 
 def session_repo():
@@ -50,6 +54,8 @@ def session_repo():
         return os.environ.get("ISSUE_IT_REPO", "")
     try:
         rel = Path.cwd().resolve().relative_to(WORK.resolve())
+    except OSError:
+        return ""         # a session, as in_session() says, with no repo: add refuses
     except ValueError:
         return None
     return rel.parts[0].replace("__", "/", 1) if rel.parts else ""
