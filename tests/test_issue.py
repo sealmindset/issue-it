@@ -1124,6 +1124,8 @@ class Round3(Base):
         out = self.run_it("problem", "list", env=env).stdout
         self.assertIn("rob/app#3", out)
         self.assertNotIn("rob/two", out)
+        (self.home / "state" / "problems.json").write_text(json.dumps({"rob/two#5": {"stage": "looking", "at": NEW}}))
+        self.assertEqual(self.run_it("problem", "list", env=env).stdout.strip(), "Nothing is being worked right now.")
 
     def test_an_event_on_its_pull_request_reaches_the_issue(self):
         self.config({"rob/app": {}})
