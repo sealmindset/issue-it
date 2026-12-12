@@ -2200,8 +2200,12 @@ class Method(unittest.TestCase):
                       "Never deploy, release or merge", "Don't wait for the merge", "Never use AskUserQuestion",
                       "no answer is never a yes", "drafts for the person are never sent",
                       "no incident report, card, memory or `CLAUDE.md` change in the commit",
-                      "no pull request or post anywhere but this issue's", "Every rule under Never holds"):
+                      "no pull request or post anywhere but this issue's", "Every rule under Never holds",
+                      "never stop to wait for a pick", "take the option it recommends",
+                      "File no card on a board inside this copy", "step 10 is still yours"):
             self.assertIn(limit, para, limit)
+        self.assertIn("prints a board outside this copy", self.flat)
+        self.assertIn("Skip a board inside this copy", self.flat)
         never = (ROOT / "commands" / "issue-it.md").read_text().split("\n## Never", 1)[1]
         self.assertIn("any skill you run", " ".join(never.split())[:300])
 
@@ -2221,7 +2225,9 @@ class Method(unittest.TestCase):
         self.assertIn("An attempt is one cause you named that the evidence disproved, or one fix that did not make "
                       "its failing test pass", self.flat)
         self.assertIn("take the failed one out first", self.flat)
-        self.assertIn("the tests you added, one per variation", self.flat)
+        self.assertIn("the tests you added, one per variation handled in code", self.flat)
+        self.assertIn("The review passed when the last round left nothing but those", self.flat)
+        self.assertIn("take the failed one out first with the Edit tool", self.flat)
         review = " ".join((ROOT / "commands" / "issue-it.md").read_text()
                           .split("## When you are woken to review", 1)[1].split("\n## ", 1)[0].split())
         self.assertIn("Other forms of the same cause that the pull request body lists", review)

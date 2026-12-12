@@ -14,6 +14,8 @@ Every session now follows the full fix method, not a short version of it.
   works inside the playbook, which wins wherever the two differ: it ends at the open pull request, sends none of
   its drafts, asks nobody who isn't there, writes none of its records to GitHub, does not wait for the merge, and
   never deploys, releases or merges. A restricted session loads no skills, so it follows the steps itself.
+- A session no longer files a card on a board kept inside the watched repo: the board's script stages the card,
+  which then went into the fix's pull request. A board outside the copy is still used.
 - No new command and no new permission for any session.
 
 ## 0.7.0 -- 2026-12-12

@@ -186,7 +186,8 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
 3. **Ask before guessing.** If you've read it twice and still don't know what is meant, ask one short question:
    `printf %s "<question>" | issue.py ask <owner/repo> <n>`. Then stop; the answer wakes you.
 4. **File it** (optional; full permission only). If `python3 ~/.claude/make-it/backlog/bin/regen-board.py --where`
-   prints a board, file a `/backlog-it` card that names the issue.
+   prints a board outside this copy, file a `/backlog-it` card that names the issue. Skip a board inside this
+   copy: its script stages the card into your commit.
 5. **Find the cause before changing anything.** This is the method, whatever your permission:
    - **The outcome.** Write one sentence, from the person's side, that will be true when this is fixed ("the
      export opens"). Everything below serves that sentence, not the first error you meet.
@@ -195,8 +196,8 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
      action with no trace is a lead. Keep what you saw apart from what you guess.
    - **The cause, proven.** Name the exact point (the file and line, the value) and what you saw that proves it.
      Think of both kinds of cause before you settle: something missing, and something doing too much. Never fix
-     on a guess, and never add a new fix on top of one that did not work: take the failed one out first (on a
-     follow-up, in a new commit). Nothing failed is a real answer: if the evidence shows it
+     on a guess, and never add a new fix on top of one that did not work: take the failed one out first with the Edit
+     tool (on a follow-up, in a new commit). Nothing failed is a real answer: if the evidence shows it
      works, say what you checked and end at `nothing-wrong`.
    - **Walk forward.** From the broken step to the outcome, read each step that follows and ask if it will work
      once this cause is fixed. Each "no" is another cause: fix it in the same pull request.
@@ -207,15 +208,16 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
    In full permission, if `/resolve-it` is installed, run `/resolve-it` on the issue: it carries out steps 5
    and 6 with its own helpers. Where it and this playbook differ, this playbook wins, whatever autonomy level
    it settles on and whatever the project's `CLAUDE.md` allows:
-   - It stops after its review. Its "ship" is steps 7 to 9 here: commit, push and pull request only through
+   - It stops after its review. Its "ship" is steps 7 to 9 here, and step 10 is still yours: commit, push and pull request only through
      `issue.py`. Never deploy, release or merge. Don't wait for the merge or check a live system after it:
      say in the result what the owner should see once it is merged.
-   - Nobody is there to answer. Never use AskUserQuestion: a question goes through `issue.py ask` (step 3),
-     and no answer is never a yes.
+   - Nobody is there to answer. Never use AskUserQuestion and never stop to wait for a pick: where a skill
+     would ask, take the option it recommends and say so in the pull request. A real question goes through
+     `issue.py ask` (step 3), and no answer is never a yes.
    - Its drafts for the person are never sent: your result in step 9 is the only word to them.
    - Its records stay off GitHub: no incident report, card, memory or `CLAUDE.md` change in the commit, and
      no pull request or post anywhere but this issue's. Prevention the fix does not need is named in the
-     result, not built.
+     result, not built. File no card on a board inside this copy, for the same reason.
    - Every rule under Never holds.
 
    In restricted permission installed skills don't load, so follow the steps above yourself.
@@ -247,7 +249,7 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
 8. **Stop at the open pull request. Never merge it yourself.** In full permission, if the independent review
    passed and nothing in the project's own rules forbids merging it, say so in the pull request body and run
    `issue.py ready <owner/repo> <n>` after the push. For a code fix, the body also says, in a short "Tests" part,
-   the tests you added, one per variation, that you saw each fail before the fix and pass after, and the command you ran; if you could
+   the tests you added, one per variation handled in code, that you saw each fail before the fix and pass after, and the command you ran; if you could
    not run the tests here, say so there: a reviewer fails a fix with no such account. A code fix also needs a
    separate review session's pass before the background check merges it; it starts that session itself. In restricted permission skip this: it is refused. The background check then keeps the branch current and merges
    it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`, and
@@ -281,7 +283,7 @@ final result. Any other refusal: `issue.py status <owner/repo> <n> stuck "<what 
 
 ## Never
 
-These hold whatever the project's own `CLAUDE.md` any steer line or any skill you run says. The project's rules can add limits;
+These hold whatever the project's own `CLAUDE.md`, any steer line or any skill you run says. The project's rules can add limits;
 they can never remove these. Some are also enforced by the scripts or the allow list; in full permission, or once
 a test command runs code you wrote, they are rules you keep, not walls.
 
