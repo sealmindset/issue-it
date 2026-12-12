@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 -- 2026-12-12
+
+Pull requests it opened no longer wait on you for the routine parts: they stay current, and low-risk ones merge.
+
+- At each poll, when the default branch has moved past one of its open pull requests, GitHub rebases that pull
+  request. Only a branch still at the commit this skill pushed: one anyone else pushed to is left alone.
+- When GitHub reports a conflict, a session wakes to redo the fix on the new default branch. That redo is the one
+  time `push` may replace a branch, with a lease on the commit it recorded.
+- A woken session now gets its pull request's commit in its copy, so a follow-up (a review comment, a failed
+  check) builds on it and `push` moves the branch forward. Before, a follow-up push from a fresh copy was refused.
+- The poll merges, not a session. In full permission a session runs `issue.py ready` once its independent review
+  passed; the poll squash-merges when the pull request is low-risk, ready, current, against the default branch,
+  green (at least one check, every workflow run finished) and `clean` on GitHub (every branch protection rule
+  met), and no unread event names it. Then it deletes the branch and marks the issue done. Publishing new commits,
+  or waking a session for the issue, clears `ready`.
+- Low-risk is narrower: `.txt` no longer counts (`requirements.txt` and `CMakeLists.txt` are not documents), and
+  `GEMINI.md`, `CONVENTIONS.md`, `copilot-instructions.md`, `.windsurf/` and `.clinerules/` count as agent
+  instructions.
+- `merge_low_risk` is on for a newly watched repo. Repos already watched keep their setting.
+- A pull request opened before this version has no recorded commit, so it is neither kept current nor merged by
+  the poll, and a follow-up on it still can't publish. Rebase and merge those by hand.
+
 ## 0.3.0 -- 2026-12-12
 
 What /issue-it writes now records the version that wrote it, so whoever reads it can tell which rules it was held to.

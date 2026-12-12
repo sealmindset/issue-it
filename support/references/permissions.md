@@ -10,8 +10,9 @@ you set a test command or turn on `full`.
   `git@github.com:<owner>/<repo>` or `ssh://git@github.com/<owner>/<repo>` (with or without `.git`); it is checked
   at `watch` and again at every wake. The clone borrows objects from your checkout only while it is made, then
   keeps its own. Afterwards it must hold only the default branch and borrow nothing; otherwise it is deleted and the
-  wake fails. Your local branches, stashes and unpushed commits are not in it, and nothing done in it can move or
-  delete your branches. The session starts in that copy, detached.
+  wake fails. Then, for an issue with a pull request this skill opened, it fetches that branch's commit from
+  GitHub, with no branch made for it, so a follow-up can build on it. Your local branches, stashes and unpushed
+  commits are not in it, and nothing done in it can move or delete your branches. The session starts in that copy, detached.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
   `ISSUE_IT_NUMBERS`. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
@@ -32,8 +33,10 @@ you set a test command or turn on `full`.
   - `commit` runs only inside a copy, takes the message on stdin, refuses a message that looks like a secret, and
     turns git hooks off (`core.hooksPath=/dev/null`, `--no-verify`).
   - `push` runs only inside a copy and publishes `HEAD` as `issue-it/<n>-<words>`, never forced, hooks off. The
-    branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this Mac), and
-    then only a fast-forward. It refuses a range from the default branch that has a merge commit or a binary file,
+    branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this Mac, with
+    the commit it pushed), and then only a fast-forward. One exception: after the poll finds that pull request in
+    conflict with the default branch, the next `push` may replace the branch, once, with `--force-with-lease` set
+    to the commit this skill recorded. If anyone else has pushed to it since, GitHub refuses. It refuses a range from the default branch that has a merge commit or a binary file,
     and refuses when its secret check fires, naming the file (never the secret). It also refuses any change to a
     CI, hook or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
     `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`,
@@ -41,6 +44,13 @@ you set a test command or turn on `full`.
   - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
     "Fixes #n" itself.
+- **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
+  branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
+  (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. When
+  GitHub reports a conflict, it wakes a session to redo the fix on the new default branch. When the branch is
+  current, it squash-merges the pull request if everything in `low-risk.md` holds. A branch someone else
+  pushed to, or an issue marked `stuck`, is left alone. No model decides any of this, and nothing is forced from
+  this Mac except that one conflict redo.
 - **Your git hooks do not run in the copy.** A hook runner that reads a file the session can edit would run its
   code. The secret check is the guard there; the repo's own CI still runs on the pull request.
 - **The secret check is a net, not a proof.** It looks for known token shapes (GitHub, AWS, Google, Slack, Stripe,

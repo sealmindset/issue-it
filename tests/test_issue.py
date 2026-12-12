@@ -919,13 +919,16 @@ class Commands(Base):
         return self.run_it("lowrisk", "rob/app", "7")
 
     def test_lowrisk_plain_text_docs(self):
-        r = self.lowrisk("docs/guide.md", "README.md", "notes.txt", "docs/index.rst")
+        r = self.lowrisk("docs/guide.md", "README.md", "docs/index.rst")
         self.assertEqual((r.returncode, r.stdout.split(":")[0]), (0, "low-risk"))
 
     def test_lowrisk_stops(self):
         cases = {".github/workflows/ci.yml": "workflows", "src/app.py": "not a .md", "docs/install.md": "installers",
                  "CLAUDE.md": "agent", "AGENTS.md": "agent", "commands/x.md": "agent", "docs/page.mdx": "MDX",
-                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md"}
+                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md",
+                 "requirements.txt": "not a .md", "CMakeLists.txt": "not a .md", "llms.txt": "not a .md",
+                 "notes.txt": "not a .md", "GEMINI.md": "agent", "docs/copilot-instructions.md": "agent",
+                 "CONVENTIONS.md": "agent", ".windsurf/rules/a.md": "agent", ".clinerules/a.md": "agent"}
         for path, why in cases.items():
             with self.subTest(path=path):
                 r = self.lowrisk("README.md", path)
@@ -1226,6 +1229,330 @@ class Round3(Base):
         r = subprocess.run(["python3", str(SCRIPT.parent / "lessons.py"), "add"], input="[1, 2]", env=self.env,
                            capture_output=True, text=True)
         self.assertNotIn("Traceback", r.stderr)
+
+
+class KeepCurrent(Base):
+    """Its own pull requests follow the default branch: GitHub rebases a clean one, a conflict wakes a redo."""
+
+    def setUp(self):
+        super().setUp()
+        self.config({"rob/app": {}})
+        self.sd = self.home / "state" / "rob__app"
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}})
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr()], "GET repos/rob/app/pulls/comments": [],
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": []},
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 2, "base_commit": {"sha": "m2"}},
+            "GET repos/rob/app/pulls/7": {"mergeable": True, "head": {"sha": "def"}},     # after GitHub's rebase
+            # what GitHub answers (seen live): the old head; the rebase lands moments later
+            "POST graphql": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "abc"}}}}})
+
+    def pr(self, login="rob", sha="abc", ref="issue-it/3-fix", repo="rob/app"):
+        return {"number": 7, "node_id": "PR_7", "user": user(login), "body": f"Fixes #3\n\n{MARK}", "state": "open",
+                "head": {"sha": sha, "ref": ref, "repo": {"full_name": repo}}, "base": {"ref": "main"},
+                "html_url": "https://github.com/rob/app/pull/7"}
+
+    def recs(self, data=None):
+        f = self.sd / "prs.json"
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return json.loads(f.read_text())
+
+    def rebases(self):
+        return [c for c in self.calls() if c["path"] == "graphql" and "updatePullRequestBranch" in c["fields"]["query"]]
+
+    def test_a_clean_pull_request_behind_main_is_rebased_by_github_and_the_new_head_recorded(self):
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("brought pull request #7 up to date", r.stdout)
+        [call] = self.rebases()
+        self.assertIn("REBASE", call["fields"]["query"])
+        self.assertEqual((call["fields"]["id"], call["fields"]["sha"]), ("PR_7", "abc"))   # the lease: our commit
+        self.assertEqual(self.recs()["3"]["sha"], "def")
+        self.assertEqual(self.batches(), [])                     # nothing for a model to do
+        self.assertEqual(len(self.log("rebased")), 1)
+
+    def test_a_rebase_github_never_finishes_is_reported_not_recorded(self):
+        self.routes["GET repos/rob/app/pulls/7"] = {"mergeable": True, "head": {"sha": "abc"}}
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("had not moved", r.stdout)
+        self.assertEqual(self.recs()["3"]["sha"], "abc")
+
+    def test_the_redo_permission_ends_when_the_conflict_does(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "redo": True}})
+        self.run_it("poll")                                             # rebased cleanly after all
+        self.assertEqual(self.recs()["3"], {"pr": 7, "branch": "issue-it/3-fix", "sha": "def"})
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "redo": True}})
+        self.set_route("GET repos/rob/app/compare/main...abc", {"behind_by": 0, "base_commit": {"sha": "m1"}})
+        self.run_it("poll")                                             # current again
+        self.assertNotIn("redo", self.recs()["3"])
+
+    def test_left_alone_when_current_moved_by_someone_else_not_its_own_or_from_a_fork(self):
+        cases = {"current": dict(route={"behind_by": 0, "base_commit": {"sha": "m1"}}),
+                 "someone pushed": dict(pr=self.pr(sha="zzz")), "a stranger's": dict(pr=self.pr(login="alice")),
+                 "a fork": dict(pr=self.pr(repo="alice/app")), "another branch": dict(pr=self.pr(ref="issue-it/3-x")),
+                 "still computing": dict(mergeable={"mergeable": None})}
+        for why, c in cases.items():
+            self.routes["GET repos/rob/app/pulls"] = [c.get("pr", self.pr())]
+            self.routes["GET repos/rob/app/commits/zzz/check-runs"] = {"check_runs": []}
+            self.routes["GET repos/rob/app/compare/main...abc"] = c.get("route", {"behind_by": 2, "base_commit": {"sha": "m2"}})
+            self.routes["GET repos/rob/app/pulls/7"] = c.get("mergeable", {"mergeable": True})
+            self.write_routes()
+            r = self.run_it("poll")
+            self.assertEqual(r.returncode, 0, (why, r.stdout))
+            self.assertEqual(self.rebases(), [], why)
+            self.assertEqual(self.batches(), [], why)
+            self.assertEqual(self.recs()["3"], {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}, why)
+
+    def test_a_record_without_the_pushed_commit_is_left_alone(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix"}})      # pushed before 0.3.0: nothing to lease on
+        self.run_it("poll")
+        self.assertEqual(self.rebases(), [])
+        self.assertFalse(any("compare" in c["path"] for c in self.calls()))
+
+    def test_dry_run_says_so_and_changes_nothing(self):
+        r = self.run_it("poll", "--dry-run")
+        self.assertIn("would bring pull request #7 up to date", r.stdout)
+        self.assertEqual(self.rebases(), [])
+        self.assertEqual(self.recs()["3"]["sha"], "abc")
+
+    def conflict_wakes_once(self):
+        r = self.run_it("poll")
+        self.assertNotIn("FAILED", r.stdout)
+        [b] = self.batches()
+        self.assertEqual([(e["kind"], e["number"]) for e in json.loads(b.read_text())["events"]], [("conflict", 7)])
+        [call] = self.wait_claude()
+        self.assertEqual(call["numbers"], "3,7")                     # the issue behind the pull request, too
+        self.assertIs(self.recs()["3"]["redo"], True)
+        self.run_it("poll")                                         # the same main commit never wakes it twice
+        self.assertEqual(len(self.batches()), 1)
+
+    def test_a_conflict_github_reports_up_front_wakes_one_session_and_allows_one_redo(self):
+        self.routes["GET repos/rob/app/pulls/7"] = {"mergeable": False}
+        self.conflict_wakes_once()
+        self.assertEqual(self.rebases(), [])
+
+    def test_a_conflict_found_only_when_rebasing_wakes_one_session_too(self):
+        self.routes["POST graphql"] = {"__fail__": "Pull request has merge conflicts (HTTP 422)"}
+        self.conflict_wakes_once()
+
+    def test_a_stuck_issue_is_not_woken_for_a_conflict(self):
+        self.routes["GET repos/rob/app/pulls/7"] = {"mergeable": False}
+        (self.home / "state" / "problems.json").write_text(json.dumps({"rob/app#3": {"stage": "stuck", "at": NEW}}))
+        self.run_it("poll")
+        self.assertEqual(self.batches(), [])
+
+    def test_a_failed_rebase_is_reported_and_other_events_still_wake(self):
+        self.routes["POST graphql"] = {"__fail__": "Something went wrong (HTTP 502)"}
+        self.routes["GET repos/rob/app/issues"] = [issue(4, "rob")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED to bring pull request #7 up to date", r.stdout)
+        self.assertEqual(self.batch_numbers(), [4])
+        self.assertNotIn("redo", self.recs()["3"])
+
+    def test_push_records_its_commit_replaces_the_branch_only_after_a_conflict_and_only_from_its_commit(self):
+        self.recs({})
+        cwd, env = self.woken_copy(3), self.sess(3)
+        head = lambda: subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"],  # noqa: E731
+                                      capture_output=True, text=True).stdout.strip()
+        remote = lambda: subprocess.run(["git", "-C", str(self.t / "origin.git"), "rev-parse",  # noqa: E731
+                                         "refs/heads/issue-it/3-fix"], capture_output=True, text=True).stdout.strip()
+
+        def commit(name, msg):
+            (cwd / name).write_text(msg + "\n")
+            sh("git", "add", name, cwd=cwd)
+            self.assertEqual(self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env).returncode, 0)
+
+        commit("a.txt", "first fix")
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
+        first = head()
+        self.assertEqual(self.recs()["3"]["sha"], first)
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)        # the fix done again from main
+        commit("b.txt", "fix redone")
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1)                                    # no conflict recorded: never forced
+        self.assertEqual(remote(), first)
+        recs = self.recs()
+        recs["3"]["redo"] = True
+        self.recs(recs)
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(remote(), head())
+        self.assertEqual(self.recs()["3"], {"branch": "issue-it/3-fix", "sha": head()})   # once only
+        # someone else pushes to the branch after a conflict: the lease refuses
+        sh("git", "-C", str(self.t / "origin.git"), "update-ref", "refs/heads/issue-it/3-fix", first)
+        recs = self.recs()
+        recs["3"]["redo"] = True
+        self.recs(recs)
+        commit("c.txt", "again")
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(remote(), first)
+
+    def test_a_woken_session_gets_its_pull_requests_commit_to_build_on(self):
+        (self.checkout / "fix.txt").write_text("fix\n")
+        sh("git", "add", "fix.txt", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:refs/heads/issue-it/3-fix", cwd=self.checkout)
+        sha = subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
+                             text=True).stdout.strip()
+        sh("git", "-C", str(self.checkout), "reset", "-q", "--hard", "HEAD~1")
+        sh("git", "-C", str(self.checkout), "reflog", "expire", "--expire=now", "--all")
+        sh("git", "-C", str(self.checkout), "gc", "-q", "--prune=now")      # so the copy cannot borrow it locally
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": sha}})
+        self.routes["GET repos/rob/app/pulls"] = []
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(50, 3, "rob")]
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob")
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        prompt = call["argv"][call["argv"].index("-p") + 1]
+        self.assertIn(f"issue-it/3-fix is at commit {sha}", prompt)
+        self.assertEqual(subprocess.run(["git", "-C", call["cwd"], "cat-file", "-e", sha]).returncode, 0)
+        refs = subprocess.run(["git", "-C", call["cwd"], "for-each-ref", "--format=%(refname)"],
+                              capture_output=True, text=True).stdout.split()
+        self.assertFalse([x for x in refs if "issue-it" in x], refs)         # a commit to build on, no branch
+
+    def ready_to_merge(self, **extra):
+        self.config({"rob/app": {"permission": "full", "merge_low_risk": True, **extra}})
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.routes.update({
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/7/files": [{"filename": "docs/guide.md", "status": "modified", "patch": "@@"}],
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": [
+                {"name": "ci", "status": "completed", "conclusion": "success"},
+                {"name": "lint", "status": "completed", "conclusion": "skipped"}]},
+            "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
+            "GET repos/rob/app/pulls/7": self.CLEAN, "GET repos/rob/app/issues/3/labels": []})
+
+    CLEAN = {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}}
+
+    def merges(self):
+        return [c for c in self.calls() if c["method"] == "PUT" and c["path"].endswith("/merge")]
+
+    def test_the_poll_squash_merges_a_ready_low_risk_current_green_pull_request(self):
+        self.ready_to_merge()
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("merged pull request #7", r.stdout)
+        [m] = self.merges()
+        self.assertEqual((m["path"], m["body"]), ("repos/rob/app/pulls/7/merge", {"merge_method": "squash", "sha": "abc"}))
+        self.assertIn({"method": "DELETE", "path": "repos/rob/app/git/refs/heads/issue-it/3-fix", "body": None,
+                       "fields": {}}, self.calls())
+        self.assertEqual(json.loads((self.home / "state" / "problems.json").read_text())["rob/app#3"]["stage"], "done")
+        self.assertEqual(self.batches(), [])
+
+    def test_the_poll_does_not_merge_unless_every_condition_holds(self):
+        runs = lambda *c: {"check_runs": [{"name": "ci", "status": s, "conclusion": x} for s, x in c]}  # noqa: E731
+        cases = {
+            "restricted": dict(extra={"permission": "restricted"}),
+            "merges kept for a person": dict(extra={"merge_low_risk": False}),
+            "not marked ready": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}),
+            "a code file": dict(routes={"GET repos/rob/app/pulls/7/files": [
+                {"filename": "docs/guide.md", "status": "modified", "patch": "@@"},
+                {"filename": "src/app.py", "status": "modified", "patch": "@@"}]}),
+            "a check still running": dict(routes={"GET repos/rob/app/commits/abc/check-runs": runs(
+                ("completed", "success"), ("in_progress", None))}),
+            "a check failed": dict(routes={"GET repos/rob/app/commits/abc/check-runs": runs(("completed", "failure"))}),
+            "a check cancelled": dict(routes={"GET repos/rob/app/commits/abc/check-runs": runs(("completed", "cancelled"))}),
+            "nothing checked it": dict(routes={"GET repos/rob/app/commits/abc/check-runs": {"check_runs": []}}),
+            "a status failed": dict(routes={"GET repos/rob/app/commits/abc/status": {"state": "failure", "total_count": 1}}),
+            "GitHub can't merge it": dict(routes={"GET repos/rob/app/pulls/7": {"mergeable": False}}),
+            "GitHub hasn't decided": dict(routes={"GET repos/rob/app/pulls/7": dict(self.CLEAN, mergeable=None)}),
+            "a protection rule unmet": dict(routes={"GET repos/rob/app/pulls/7": dict(self.CLEAN, mergeable_state="blocked")}),
+            "a draft": dict(routes={"GET repos/rob/app/pulls": [dict(self.pr(), draft=True)]}),
+            "retargeted": dict(routes={"GET repos/rob/app/pulls": [dict(self.pr(), base={"ref": "release"})]}),
+            "a status pending": dict(routes={"GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 1}}),
+            "a workflow still running": dict(routes={"GET repos/rob/app/actions/runs": {"workflow_runs": [
+                {"id": 5, "status": "in_progress", "head_branch": "issue-it/3-fix", "created_at": NEW, "updated_at": NEW}]}}),
+            "too many files to read": dict(routes={"GET repos/rob/app/pulls/7/files": [
+                {"filename": f"docs/{i}.md", "status": "modified", "patch": "@@"} for i in range(3000)]}),
+            "stuck": dict(problems={"rob/app#3": {"stage": "stuck", "at": NEW}}),
+            "a comment not read yet": dict(routes={"GET repos/rob/app/issues/comments": [comment(60, 7, "rob")],
+                                                    "GET repos/rob/app/issues/7": issue(7, "rob", pr=True)}),
+        }
+        baseline = json.loads(json.dumps(self.routes))
+        problems = self.home / "state" / "problems.json"
+        for why, c in cases.items():
+            self.routes = json.loads(json.dumps(baseline))
+            self.ready_to_merge(**c.get("extra", {}))
+            if "rec" in c:
+                self.recs({"3": c["rec"]})
+            problems.write_text(json.dumps(c.get("problems", {})))
+            self.routes.update(c.get("routes", {}))
+            self.write_routes()
+            r = self.run_it("poll")
+            self.assertNotIn("FAILED", r.stdout, why)
+            self.assertEqual(self.merges(), [], why)
+            if self.claude_calls.exists():
+                self.wait_claude()                   # a woken stand-in must exit, or the next poll finds it busy
+
+    def test_a_ready_pull_request_behind_main_is_rebased_not_merged(self):
+        self.ready_to_merge()
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 1, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": dict(self.CLEAN, head={"sha": "def"})})
+        self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(len(self.rebases()), 1)
+        self.assertIs(self.recs()["3"]["ready"], True)          # the reviewed change, only on a newer main
+
+    def test_waking_a_session_for_an_issue_clears_ready(self):
+        self.ready_to_merge()
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(61, 3, "rob")]
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob")
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(self.merges(), [])
+        self.assertNotIn("ready", self.recs()["3"])
+
+    def test_dry_run_says_it_would_merge_and_does_not(self):
+        self.ready_to_merge()
+        r = self.run_it("poll", "--dry-run")
+        self.assertIn("would merge pull request #7", r.stdout)
+        self.assertEqual(self.merges(), [])
+
+    def test_a_refused_merge_is_reported(self):
+        self.ready_to_merge()
+        self.routes["PUT repos/rob/app/pulls/7/merge"] = {"__fail__": "Head branch was modified (HTTP 409)"}
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED to merge pull request #7", r.stdout)
+        self.assertNotIn("rob/app#3", (self.home / "state" / "problems.json").read_text()
+                         if (self.home / "state" / "problems.json").exists() else "")
+
+    def test_ready_needs_its_own_pull_request_and_publishing_again_clears_it(self):
+        self.recs({})
+        cwd, env = self.woken_copy(3), self.sess(3)
+        self.recs({"4": {"branch": "issue-it/4-x", "sha": "abc"}, "3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}})
+        r = self.run_it("ready", "rob/app", "3", env=self.sess(3))
+        self.assertEqual(r.returncode, 1)                                            # restricted: never ready
+        self.assertIn("full permission", r.stderr)
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["repos"]["rob/app"]["permission"] = "full"
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        self.assertEqual(self.run_it("ready", "rob/app", "4", env=self.sess(4)).returncode, 1)   # no pull request
+        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(4)).returncode, 1)   # not its issue
+        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(3)).returncode, 0)
+        self.assertIs(self.recs()["3"]["ready"], True)
+        self.recs({})
+        (cwd / "a.txt").write_text("fix\n")
+        sh("git", "add", "a.txt", cwd=cwd)
+        self.run_it("commit", "rob/app", stdin="fix", cwd=cwd, env=env)
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
+        recs = self.recs()
+        recs["3"].update(pr=7, ready=True)
+        self.recs(recs)
+        (cwd / "a.txt").write_text("follow-up\n")
+        sh("git", "add", "a.txt", cwd=cwd)
+        self.run_it("commit", "rob/app", stdin="follow-up", cwd=cwd, env=env)
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
+        self.assertNotIn("ready", self.recs()["3"])
+
+    def test_a_newly_watched_repo_allows_low_risk_merges(self):
+        (self.home / "config.json").unlink()
+        self.assertEqual(self.run_it("watch", "rob/app", str(self.checkout)).returncode, 0)
+        self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_low_risk"], True)
 
 
 if __name__ == "__main__":
