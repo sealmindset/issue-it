@@ -9,7 +9,7 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 |---|---|
 | Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
 | Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
-| How far it goes | Stops at the open pull request. A repo can opt in (`merge_low_risk: true`) to merging low-risk fixes; everything else still stops. |
+| How far it goes | Stops at the open pull request, kept current with the default branch: the poll rebases it, and a conflict wakes a session to redo the fix. The poll squash-merges low-risk fixes the session marked reviewed (`merge_low_risk`, on for a newly watched repo); everything else still stops. |
 | What wakes it | A new issue; a comment on an issue or pull request; review comments and failed checks on pull requests it opened; alert issues opened by automation; failed workflow runs on the default branch. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
 | The record | The issue. In full permission, where the project has a `/backlog-it` board, a card that names the issue is filed too. |
@@ -103,7 +103,7 @@ tightened as follows. `support/references/permissions.md` is the full account of
   lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
   questions and results. Lessons keep only their fields (600 characters each), always wait for the owner, and a
   later session sees only the confirmed ones' plain words.
-- **How far.** A woken session never merges (outside the low-risk rule), deploys, releases, publishes or runs a
+- **How far.** A woken session never merges (the poll merges, by the low-risk rule), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
   `/resolve-it` is called in its propose-only form, in full permission only.
 - **Low-risk.** Plain text by extension only. Tests are not low-risk. Agent instruction files, any rename and any

@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.3.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.4.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -55,14 +55,17 @@ work out who is trusted, it does nothing and says so.
 
 ## How far it goes
 
-It stops at the open pull request: one per issue. Its instructions say never to deploy, release or run a data
+It stops at the open pull request: one per issue. While the pull request waits, it keeps it current: when the
+default branch moves, GitHub rebases it, and if the two conflict, a session redoes the fix on the new default
+branch. Its instructions say never to deploy, release or run a data
 operation, whatever a project's own rules allow. In restricted mode (below) it also has no command that could;
 with full access, those instructions are all that stops it.
 
-A repo can opt in to merging low-risk changes by itself; none does unless you set it. Low-risk means plain
-text files only (`.md`, `.markdown`, `.rst`, `.txt`), and never a file that instructs an agent, such as
-`CLAUDE.md`. It also needs the repo switched to full access (below), so nothing merges without you until you
-have said yes twice.
+The background check merges low-risk pull requests by itself: a newly watched repo allows it
+(`merge_low_risk`; set it to `false` to keep every merge for yourself). Low-risk means plain text files only
+(`.md`, `.markdown`, `.rst`, `.txt`), and never a file that instructs an agent, such as `CLAUDE.md`. It also
+needs the repo switched to full access (below), a passed independent review, the branch current with main, and
+every check green; see [low-risk.md](support/references/low-risk.md). A code change always waits for you.
 
 ## What it can do on your computer
 

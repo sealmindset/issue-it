@@ -40,17 +40,26 @@ is **stop**, and so is a pull request with no files or one too big to list in fu
 
 ## Low-risk is not enough to merge
 
-A merge also needs all of these, checked by the session at the time of merging:
+Sessions never merge. The background check does, at a poll, and only when every one of these holds. The script
+reads each one from GitHub or this Mac; no model judges any of them at merge time.
 
-1. The repo opted in: `merge_low_risk: true` for it in `~/.claude/issue-it/config.json`.
-2. Every check on the pull request's current head is green.
-3. The branch is current with the default branch.
-4. An independent review (a separate subagent that did not write the fix) passed, and is recorded on the pull
-   request.
-5. The project's own `CLAUDE.md` does not forbid it. The project's rules can add limits; they can't remove these.
+1. The repo allows it: `merge_low_risk: true` for it in `~/.claude/issue-it/config.json`. A newly watched
+   repo starts with it on; set it to `false` there to keep every merge for a person. A repo already watched keeps
+   the value it had.
+2. The repo's permission is `full`.
+3. It is a pull request this skill opened, from its own branch in the same repo, not a draft, and the branch is
+   still at the commit this skill published (or GitHub's rebase of it).
+4. The session marked it ready (`issue.py ready`): its independent review (a separate subagent that did not write
+   the fix) passed, and the project's own `CLAUDE.md` does not forbid the merge. Publishing new commits clears it.
+5. `lowrisk` above says low-risk.
+6. The branch is current with the default branch. The background check keeps it so: when the default branch moves,
+   it has GitHub rebase the pull request (see `permissions.md`), and the checks run again on the new head.
+7. Every check run and commit status on the current head finished green (success, neutral or skipped), and there
+   is at least one. With nothing checking it, it waits for a person.
+8. GitHub says it can merge.
 
-A session in `restricted` permission cannot merge at all (nothing on its list merges), so low-risk merging only
-ever happens in `full` permission, where these steps are the playbook's rules, not the script's. Inside a session,
+It is squash-merged at the head it checked (GitHub refuses if the head moved since), its branch is deleted, and
+the issue is marked done; the issue closes from the pull request's "Fixes #n". Inside a session,
 `lowrisk` judges only a pull request this skill opened for one of that session's issues; any other number is refused
 before GitHub is asked. See `permissions.md`.
 

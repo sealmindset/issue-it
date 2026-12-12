@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.3.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.4.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -115,7 +115,14 @@ path of the scripts. Always run them with that full path written out, never `$S`
    - **A bug**: work it (below).
    - **An idea or request**: say it was noted. Don't build it unless a steer line asks.
    - **An answer to your question**, a **follow-up**, or **failed checks on your pull request**: carry on with that
-     issue from the stage `issue.py problem list` shows. Don't start over.
+     issue from the stage `issue.py problem list` shows. Don't start over. Your prompt names the commit your
+     pull request's branch is at: build on it (`git switch -c <that branch> <that commit>`), so `push` moves it forward.
+   - **A conflict on your pull request** (kind `conflict`): the default branch changed under your fix and GitHub
+     can't rebase it cleanly. Redo the fix on this copy, which is the new default branch: read your old fix with
+     `git diff origin/<default branch>...<that commit>`, make a branch with the same name from here, write the fix
+     again with its test, run the tests, review it with a separate subagent, and `push` with the same words. This
+     once, `push` replaces the branch. Then `ready` again, as in step 8, if the review passed. Don't open a second pull request. Edit the status to say it was redone. If the
+     new default branch changed what the fix is for, ask instead, or report `stuck` with why.
    - **A steer line** (a trusted comment whose first line starts with `issue-it:`): an addition, a correction, or
      "ignore". Do what it says, inside the never-rules.
    - **A failed run on the default branch**, or an alert issue from automation: treat it as a bug report. Reproduce
@@ -151,10 +158,11 @@ path of the scripts. Always run them with that full path written out, never `$S`
    "Fixes #n" itself, puts any `@name` and other "fixes #..." in backticks, and prints the link. One pull request
    per issue: for a follow-up (a review comment or a failed check on it), commit on the same branch and run `push`
    with the same words again. Then `issue.py status <owner/repo> <n> fix-ready "<link>"`.
-8. **Stop at the open pull request.** Merge only in full permission and only when every one of these is true:
-   `issue.py lowrisk <owner/repo> <pr>` prints `low-risk`; `issue.py repos` shows `merge_low_risk: true`; every
-   check on the current head is green; the branch is current with the default branch; and the independent review
-   passed and is recorded on the pull request. See `references/low-risk.md`.
+8. **Stop at the open pull request. Never merge it yourself.** If the independent review passed and nothing in
+   the project's own rules forbids merging it, say so in the pull request body and run
+   `issue.py ready <owner/repo> <n>` after the push. The background check then keeps the branch current and merges
+   it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`:
+   after a follow-up or a redo, review again and run it again.
 9. **Report back on the issue** in plain words: what was wrong, what changed, what they should see once it is
    merged, and the pull request link: write it to `result.issue-it.tmp` and run
    `issue.py result <owner/repo> <n> < result.issue-it.tmp`. Mention any optional step you skipped. Then the final
@@ -203,7 +211,7 @@ a test command runs code you wrote, they are rules you keep, not walls.
   `.claude/settings*.json`, `.claude/hooks/`, `.mcp.json` and the like). `push` refuses a branch that
   touches one. If the fix needs such a change, do the rest, and say in the result exactly what the owner
   has to change by hand and why.
-- **Never merge** outside step 8. **Never deploy, release, publish, or run a data operation**, even where the
+- **Never merge.** The background check merges, by the rules in `references/low-risk.md`. **Never deploy, release, publish, or run a data operation**, even where the
   project's rules allow it for other sessions.
 - **Post only through `issue.py status`, `ask`, `result` and `pr`, on the watched repo.** Nothing goes to anyone
   outside it.
