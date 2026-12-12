@@ -8,9 +8,9 @@
 - `permissions.md` quotes the whole warning `set ... permission full` prints, the low-risk merge sentence
   included, and names the revert branch `issue-it/<n>-revert-<pr>`, as the script makes it. A test now fails when
   the quoted warning and the script's differ.
-- `/issue-it watch` now names everything that wakes a session from then on: comments on older issues, failed
-  runs on the default branch, alert issues and follow-ups on its own pull requests included. It said only issues
-  opened from now on. `docs/DESIGN.md` lists the exact rules.
+- `/issue-it watch` now names the main things that wake a session, a trusted comment on an older issue and a
+  failed scheduled run included, and points to the full list in `docs/DESIGN.md`. It said only issues opened from
+  now on.
 - Fixed: watching a repo again after `unwatch` replayed everything since its last check before the unwatch. It
   now starts from the new watch. Watching a repo that is still watched keeps its place, as before.
 - Fixed: `lessons.py` printed a traceback when run from a folder that had been deleted. Like `issue.py`, it now
