@@ -7,10 +7,7 @@ _done 1_
 - E01-S1 · Let watch use a named remote of the checkout instead of only origin  _[watch] P3_ [M]
 
 ## E02 · Work like Rob's Assistant, for a repo  _[in-progress]_
-_in-progress 1 · backlog 5_
-
-### in-progress (1)
-- E02-S1 · The full fix method in every session  _[workflow] P1_ [M]
+_backlog 5 · done 1_
 
 ### backlog (5)
 - E02-S2 · Look into more than bugs  _[workflow] P2_ [M]
@@ -18,3 +15,6 @@ _in-progress 1 · backlog 5_
 - ⚠️E02-S4 · Any org member can open a request  _[trust] P2_ [L]
 - ⚠️E02-S5 · Work the pipeline's pull requests  _[trust] P2_ [L]
 - ⚠️E02-S6 · Fix failing checks on people's pull requests  _[trust] P3_ [M]
+
+### done (1)
+- E02-S1 · The full fix method in every session  _[workflow] P1_ [M]

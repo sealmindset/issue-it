@@ -2,7 +2,7 @@
 id: E02-S1
 title: The full fix method in every session
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P1
 size: M
@@ -10,6 +10,7 @@ parent: E02
 files: [commands/issue-it.md, support/scripts/issue.py, tests/test_issue.py, README.md, docs/DESIGN.md]
 created: 2026-12-12
 updated: 2026-12-12
+pr: 18
 ---
 
 ## Goal -- the outcome we want
