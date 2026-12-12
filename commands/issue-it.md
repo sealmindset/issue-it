@@ -112,8 +112,9 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   (`references/low-risk.md`), reviewed by a separate read-only session, merged with nobody reading it, and
   reverted with code merges paused if its test checks then fail on the default branch. Ask with one select:
   **Keep code fixes for me** or **Merge code fixes**. Only on **Merge code fixes** run it again with
-  `--i-understand`. Never add that flag yourself. Running it also ends a pause after a revert; say so when there
-  was one. `off` needs no question and no flag.
+  `--i-understand`. Never add that flag yourself. Pass on the line it prints: it says whether code fixes merge from
+  the next check or nothing happens until the repo has full permission. Running it also ends a pause after a
+  revert; say so when there was one. `off` needs no question and no flag.
 - **set merge_low_risk on|off**: run it and pass on the line it prints. `off` keeps every merge for the owner.
   `on` says whether low-risk documents merge from the next check or nothing happens until the repo has full
   permission, which has its own warning.

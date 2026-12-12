@@ -519,7 +519,12 @@ def cmd_set(repo, key, values, understood):
                     print(f"{repo}: no longer waiting on main's result for pull request #{m['pr']}")
             write_json(merged_file(repo), merged)
             lk.close()
-        print(f"{repo}: code fixes {'merge without you when every rule in low-risk.md holds' if values == ['on'] else 'wait for you'}")
+        if values == ["off"]:
+            print(f"{repo}: code fixes wait for you")
+        elif rc.get("permission") == "full":
+            print(f"{repo}: code fixes merge without you from the next check, when every rule in low-risk.md holds")
+        else:
+            print(f"{repo}: merge_code_fixes is on, but it does nothing until this repo has full permission")
         if values == ["on"]:
             print(CODE_MERGE_WARNING)
     elif key == "merge_low_risk" and values in (["on"], ["off"]):

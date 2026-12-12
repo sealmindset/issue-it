@@ -6,7 +6,8 @@ The merge settings do what the text says, and both have a command.
 
 - `issue.py set <owner/repo> merge_code_fixes on` now changes nothing by itself: it prints what that allows and
   the command to accept it, `... merge_code_fixes on --i-understand`, as `permission full` does. With the flag it
-  works as before, ending a pause and letting a stalled fix go. `off` needs no flag.
+  works as before, ending a pause and letting a stalled fix go, and says which case the repo is in: merges from
+  the next check in full permission, does nothing until the repo has it otherwise. `off` needs no flag.
 - The code-merge warning now reads true before and after: "With this on, a small, tested code fix can reach the
   default branch with no person reading it." It said "can now reach", even when nothing had changed.
 - New: `issue.py set <owner/repo> merge_low_risk on|off`, with one line saying what it means for that repo: `on`
