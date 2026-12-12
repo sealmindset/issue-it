@@ -2586,9 +2586,9 @@ class Escalate(Base):
     def test_an_issue_no_longer_stuck_or_a_cleared_address_drops_the_message(self):
         self.config({"rob/app": {"teams_webhook": self.teams.url}})
         self.escalate()
-        self.stage("looking")
-        r = self.run_it("poll")
-        self.assertIn("#3", r.stdout)
+        self.stage("looking")                         # leaving stuck takes its message with it, at once
+        self.assertEqual(self.queue(), [])
+        self.run_it("poll")
         self.assertEqual((self.teams.bodies, self.queue()), ([], []))
         self.escalate()
         self.run_it("set", "rob/app", "teams_webhook", "none")
@@ -2696,7 +2696,7 @@ class Escalate(Base):
                 if form == "workflows":
                     self.config({"rob/app": {"teams_webhook": self.teams.url}})
                 self.write_routes()
-                (self.home / "state" / "problems.json").unlink(missing_ok=True)
+                self.stage("looking")                 # a new time stuck for each form, so each gets its message
                 self.escalate()
                 self.run_it("poll", env=env)
                 msg = self.teams.bodies[-1]
@@ -2749,9 +2749,35 @@ class Escalate(Base):
     def test_an_issue_that_is_gone_uses_up_a_try(self):
         self.config({"rob/app": {"teams_webhook": self.teams.url}})
         self.escalate()
-        self.set_route("GET repos/rob/app/issues/3", {"__fail__": "HTTP 404: Not Found"})
+        self.set_route("GET repos/rob/app/issues/3", {"__fail__": "Not Found (HTTP 404)"})
+        outs = [self.run_it("poll").stdout for _ in range(13)]
+        self.assertEqual(self.queue(), [(3, 12, False)])
+        self.assertIn("waits for the next check", outs[0])
+        self.assertIn("will not be tried again", outs[11])          # the last try says it is the last
+        self.assertNotIn("waits for the next check", outs[11])
+        self.assertNotIn("#3", outs[12])
+
+    def test_a_message_sent_for_an_earlier_stuck_period_never_blocks_a_later_one(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
         self.run_it("poll")
-        self.assertEqual(self.queue(), [(3, 1, False)])
+        self.assertEqual(len(self.teams.bodies), 1)
+        self.stage("looking")
+        self.run_it("set", "rob/app", "teams_webhook", "none")
+        self.escalate()                               # stuck with no address: nothing queued
+        self.assertEqual(self.queue(), [])
+        self.run_it("set", "rob/app", "teams_webhook", self.teams.url)
+        self.assertIn("a Teams message is queued", self.escalate().stdout)
+        self.run_it("poll")
+        self.assertEqual(len(self.teams.bodies), 2)
+
+    def test_the_poll_names_the_queue_file_only_when_that_file_is_the_trouble(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        (self.home / "state" / "problems.json").write_text("{broken")
+        r = self.run_it("poll")
+        self.assertNotIn("escalations.json", r.stdout + r.stderr)
+        self.assertEqual(self.queue(), [(3, 0, False)])
 
     def test_a_stuck_issue_whose_message_never_went_still_gets_one(self):
         self.config({"rob/app": {}})

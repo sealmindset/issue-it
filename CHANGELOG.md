@@ -13,7 +13,8 @@ A stuck issue now reaches a person, on GitHub and in Teams.
 - One Teams message each time an issue gets stuck: marking it stuck again once its message was sent, or while
   it still waits, queues nothing new. A stuck issue whose message never went (it was stuck before an address
   was set, or its 12 tries ran out) gets one when it is marked stuck again. The message is queued only once
-  the stage is recorded as stuck.
+  the stage is recorded as stuck, and when the issue leaves stuck its message leaves the queue with it, so the
+  next time it is stuck it gets a new one.
 - Only the people GitHub really assigned are named; a login it could not assign is named as such, and if
   assigning fails the issue is still marked stuck and the message still queued.
 - New settings, yours only: `issue.py set <owner/repo> escalate_to <login> ...` (no logins: nobody) and
