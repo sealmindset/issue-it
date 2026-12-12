@@ -55,6 +55,7 @@ SCRIPTS = Path(__file__).resolve().parent
 PLAYBOOK = SCRIPTS.parents[1] / "commands" / "issue-it.md"
 MARK = "<!-- issue-it -->"
 STATUS_MARK = "<!-- issue-it:status -->"
+VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 NEEDS_OWNER = "issue-it:needs-owner"
 ACTIONS_BOT = "github-actions[bot]"
 STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothing-wrong", "stuck")
@@ -910,13 +911,30 @@ def looks_secret(text):
     return bool(SECRET_RE.search(ODD_DASH.sub("-", ZERO_WIDTH.sub("", text))))
 
 
+def version():
+    """The /issue-it version running: VERSION beside the support folder once installed
+    (~/.claude/issue-it-support/VERSION), the repo's VERSION when run from a clone. "version unknown" when it
+    cannot be read or is not X.Y.Z; never a guess."""
+    f = SCRIPTS.parents[1] / "VERSION" if SCRIPTS.parent.name == "support" else SCRIPTS.parent / "VERSION"
+    try:
+        v = f.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        v = ""
+    return f"/issue-it {v}" if VERSION_RE.fullmatch(v) else "/issue-it version unknown"
+
+
+def footer():
+    """Ends everything posted: the version that wrote it, for whoever reads it, then the hidden marker."""
+    return f"<sub>Written by {version()}</sub>\n{MARK}"
+
+
 def post_text(text):
     text = ZERO_WIDTH.sub("", text).strip()
     if not text:
         raise Refused("nothing to post (the text on stdin is empty)")
     if looks_secret(text):
         raise Refused("refused: the text looks like it contains a secret or token")
-    return f"{defang(text)}\n\n{MARK}"
+    return f"{defang(text)}\n\n{footer()}"
 
 
 def count_comment(repo):
@@ -1096,7 +1114,7 @@ def cmd_push(repo, n, words):
 
 def cmd_pr(repo, n, head):
     """Open the pull request on the watched repo from an issue-it/ branch. Title and body come as JSON on stdin
-    and are checked for secrets; "Fixes #n" and the marker are added here."""
+    and are checked for secrets; "Fixes #n", the version line and the marker are added here."""
     check_scope(repo, n)
     watched(config(), repo)
     if not HEAD_RE.match(head) or not head.startswith(f"issue-it/{n}-"):
@@ -1114,7 +1132,7 @@ def cmd_pr(repo, n, head):
         raise Refused("refused: the title is empty, or the title or body looks like it holds a secret")
     info = gh(f"repos/{repo}")
     pr = gh(f"repos/{repo}/pulls", "POST", {"title": defang(title), "head": head, "base": info["default_branch"],
-                                            "body": f"{defang(body)}\n\nFixes #{n}\n\n{MARK}"}) or {}
+                                            "body": f"{defang(body)}\n\nFixes #{n}\n\n{footer()}"}) or {}
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         recs = read_json(prs_file(repo), {})

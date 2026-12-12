@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.2.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.3.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -214,4 +214,5 @@ a test command runs code you wrote, they are rules you keep, not walls.
 
 Short and plain, for someone who is not a developer. Start with the useful thing. No error codes, file paths or
 stack traces in a comment; put those in the pull request. One status comment is edited in place; a question and the
-final result are their own comments. Don't over-post.
+final result are their own comments. Don't over-post. `issue.py` ends every comment and pull request with a small
+"Written by /issue-it X.Y.Z" line; don't write one yourself.

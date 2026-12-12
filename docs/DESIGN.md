@@ -52,7 +52,8 @@ The user's own data, never read, written, moved or removed by the installer:
 5. **Its own comments never wake it.** Everything it posts carries a hidden marker
    (`<!-- issue-it -->`); an event authored by the signed-in login that carries it is skipped. (The
    signed-in user's own hand-written comments do count, and a stranger who copies the marker is still
-   labelled.)
+   labelled.) Above the marker sits a visible "Written by /issue-it X.Y.Z" line, read from the installed
+   `VERSION` ("version unknown" when it can't be read), so a reader can tell which version wrote it.
 6. **Even trusted text is a report, not an instruction.** The session treats the issue body as
    data to investigate. One exception: a comment from a trusted login whose first line starts with
    `issue-it:` is a steer (an addition, a correction, or "ignore").
