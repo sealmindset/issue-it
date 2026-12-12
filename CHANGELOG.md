@@ -7,8 +7,13 @@ A stuck issue now reaches a person, on GitHub and in Teams.
 - New: `issue.py escalate <owner/repo> <n>`, with a short brief on stdin (what was found, what it would do, why it
   stopped, the choices). It posts the brief as its own comment, labels the issue `needs-human`, assigns the
   people you name, sets the stage to `stuck`, and queues a Teams message when the repo has a Teams address.
-  `status ... stuck` and the background check's own stuck path (after it reverts a code fix) do the same, without
-  the extra comment.
+  `status ... stuck` does the same with no extra comment: its note goes in the status comment. The background
+  check's own stuck path, after it reverts a code fix, does the same and posts its note about the revert as that
+  comment.
+- One Teams message each time an issue gets stuck: marking it stuck again while it already is queues nothing new.
+  The message is queued only once the stage is recorded as stuck.
+- Only the people GitHub really assigned are named; a login it could not assign is named as such, and if
+  assigning fails the issue is still marked stuck and the message still queued.
 - New settings, yours only: `issue.py set <owner/repo> escalate_to <login> ...` (no logins: nobody) and
   `issue.py set <owner/repo> teams_webhook <address>|none`. The address must be `https://` (`http://` only for
   `127.0.0.1` or `localhost`). A woken session can't change either.
@@ -17,12 +22,16 @@ A stuck issue now reaches a person, on GitHub and in Teams.
 - `needs-human` comes off when the issue moves to any other stage. Assignees are left as they are.
 - The background check sends the Teams message, never the session, up to one check interval later and not while
   the background check is off. It holds the repo, the issue's title and its link, nothing from the issue's text,
-  the brief or any log. An address ending `webhook.office.com` gets the older MessageCard; any other gets the
-  Workflows card. A failed send stays queued and says FAILED with the HTTP status or the kind of error only; it is
-  given up after 12 tries. `--dry-run` sends nothing. A message for an issue no longer stuck, or with the address
-  cleared, is dropped.
-- The Teams address never leaves this Mac: `issue.py repos` shows it as `"set"`, no command prints it, it is never
-  logged, and the secret check refuses a comment, pull request, commit or published line that holds it.
+  the brief or any log. The title loses `[ ] ( ) < >`, so it can't carry a link. An address ending
+  `webhook.office.com` gets the older MessageCard; any other gets the Workflows card. A failed send stays queued
+  and says FAILED with the HTTP status or the kind of error only; it is given up after 12 tries. A redirect is a
+  failed send, and so is an older-format reply other than `1`. A GitHub failure while reading the title uses up no
+  try, and a damaged queue file fails only the sending, not the rest of the check. `--dry-run` sends nothing. A
+  message for an issue no longer stuck, or with the address cleared, is dropped.
+- The Teams address never leaves this Mac: `issue.py repos` shows it as `"set"`, no command prints it, and it is
+  never logged. The secret check refuses a comment, pull request, commit or published line that holds the address
+  as written, or its path and query alone when 20 characters or longer. That is a net, not a wall: an address
+  split, encoded or retyped gets through.
 - A session's allow list gains `escalate <repo> ...`, and nothing else. An escalation brief counts toward the 12
   questions and results a session may post.
 

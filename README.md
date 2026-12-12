@@ -96,7 +96,7 @@ assigns nobody, and the issue says it waits for you. The `needs-human` label com
 
 It can also tell a Teams channel: `issue.py set <owner/repo> teams_webhook <address>` (an older connector address
 ending `webhook.office.com`, or a Workflows address). The address is a secret and stays in your settings on this
-computer: nothing prints, logs or posts it. The message holds the repo, the issue's title and its link, never the
+computer: nothing prints or logs it, and it refuses to post text that holds it as written (a net, not a wall). The message holds the repo, the issue's title and its link, never the
 issue's text. The background check sends it, not the session, up to one check interval after the issue gets
 stuck, and not at all while the background check is off (`/issue-it poll` sends it by hand). A failed send is
 tried again at each check, up to 12 times.

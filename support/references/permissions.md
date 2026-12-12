@@ -74,9 +74,11 @@ you set a test command or turn on `full`.
   the logins you set with `set <owner/repo> escalate_to`, and queues a Teams message on this Mac when you set an
   address with `set <owner/repo> teams_webhook`. A session never contacts Teams: only the background check sends,
   and the message holds the repo, the issue's title and its link, nothing else. The address stays in
-  `config.json`: no command prints it, it is never logged, and the secret check refuses any comment, pull request,
-  commit or added line that holds it. A session that can run code (full permission, or a test command) could
-  still read `config.json`, like everything else in your home folder.
+  `config.json`: no command prints it and it is never logged. The secret check refuses any comment, pull request,
+  commit or added line that holds the address as written (any case), or its path and query on their own when
+  those are 20 characters or longer. That is a net, not a wall: an address split, encoded or retyped gets
+  through. A session that can run code (full permission, or a test command) could still read `config.json`, like
+  everything else in your home folder.
 - **Time.** The next poll stops a session that has run longer than `session_minutes` (default 60). It checks the
   process id and that process's start time, so it never stops another program that reuses the id. The copy is
   kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.

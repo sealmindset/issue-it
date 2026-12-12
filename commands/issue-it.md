@@ -293,7 +293,8 @@ run.
 post at most 12 questions and results in one session (status changes don't count).
 
 **Refused?** Don't look for a way around it. A refused step marked optional above is skipped and named in the
-final result. Any other refusal: escalate with a brief (above) that says what you needed and why, and stop.
+final result. Any other refusal: escalate with a brief (above) that says what you needed and why, and stop. If
+`escalate` itself is refused, run `issue.py status <owner/repo> <n> stuck "<one line>"` and stop.
 
 ## Never
 
