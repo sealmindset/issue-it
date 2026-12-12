@@ -414,12 +414,16 @@ def cmd_watch(repo, path, flag, remote=None):
     for k, default in (("remote", "origin"), ("host", DEFAULT_HOST)):     # the defaults are stored as nothing
         if rc[k] == default:
             del rc[k]
+    held = repo in cfg["repos"]
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
     cursor = repo_state(repo) / "cursor.json"
-    if not cursor.exists():     # the watch starts here: an issue opened before the first check is not lost
-        write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []}
-                   | ({"host": host} if host != DEFAULT_HOST else {}))
+    # The watch starts here: an issue opened before the first check is not lost, and nothing from before it is
+    # replayed, after an unwatch too. Watching a repo that is still watched keeps its place: nothing in between is
+    # lost. What it remembers (handled events, the host) is kept either way.
+    if cur is None or not held:
+        fresh = {"handled": [], "labelled": []} | ({"host": host} if host != DEFAULT_HOST else {})
+        write_json(cursor, (cur or fresh) | {"since": iso(now())})
     log("watch", repo)
     where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
     print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "
