@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.4.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.5.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -55,7 +55,8 @@ work out who is trusted, it does nothing and says so.
 
 ## How far it goes
 
-It opens one pull request per issue. A code change stops there, for you. While the pull request waits, it keeps
+It opens one pull request per issue. Unless you let small code fixes merge (below), a code change stops there,
+for you. While the pull request waits, it keeps
 it current: when the
 default branch moves, GitHub rebases it, and if the two conflict, a session redoes the fix on the new default
 branch. Its instructions say never to deploy, release or run a data
@@ -66,8 +67,18 @@ The background check merges low-risk pull requests by itself: a newly watched re
 (`merge_low_risk`; set it to `false` to keep every merge for yourself). Low-risk means documents only (`.md`,
 `.markdown`, `.rst`), and never a file that instructs an agent, such as `CLAUDE.md`. It also needs the repo
 switched to full access (below), a passed independent review, the branch current with main, every check green,
-and every branch protection rule met; see [low-risk.md](support/references/low-risk.md). A code change always
-waits for you.
+and every branch protection rule met; see [low-risk.md](support/references/low-risk.md).
+
+A small code fix can merge on its own too, on a repo where you turn it on:
+`issue.py set <owner/repo> merge_code_fixes on`. It's off for every repo until you do. A code fix here means:
+at most 5 source files and 100 changed lines, in Python, JavaScript, TypeScript or Go, with a test added
+or changed, no new source file, no dependency file, no payment, admin, auth or SQL path, and no added line that
+starts a process, reaches the network, runs text as code, deserializes or deletes files. It also needs the CI
+checks that run your tests named (`set ... test_checks "<check>"`) and green on it, and a pass from a separate,
+read-only review session. If those test checks then fail on main, the background check reverts the merge on its
+own, reopens the issue and pauses code merges on that repo until you turn them on again. Everything else waits
+for you. With full access a session could change these settings itself, so make your test checks required in
+the main branch's protection rules: that is the one limit a session can't touch.
 
 ## What it can do on your computer
 

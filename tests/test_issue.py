@@ -1,7 +1,9 @@
 """issue.py against a stand-in `gh` (tests/stand-in/gh), a stand-in `claude`, and a real temporary git repo.
 No network. The real code path runs: the script is started as a process, exactly as launchd would."""
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -915,7 +917,7 @@ class Commands(Base):
     def lowrisk(self, *files):
         self.config({"rob/app": {}})
         self.routes["GET repos/rob/app/pulls/7/files"] = [
-            f if isinstance(f, dict) else {"filename": f, "status": "modified", "patch": "@@"} for f in files]
+            f if isinstance(f, dict) else {"filename": f, "status": "modified", "patch": "@@\n+x", "additions": 1} for f in files]
         return self.run_it("lowrisk", "rob/app", "7")
 
     def test_lowrisk_plain_text_docs(self):
@@ -923,14 +925,15 @@ class Commands(Base):
         self.assertEqual((r.returncode, r.stdout.split(":")[0]), (0, "low-risk"))
 
     def test_lowrisk_stops(self):
-        cases = {".github/workflows/ci.yml": "workflows", "src/app.py": "not a .md", "docs/install.md": "installers",
+        cases = {".github/workflows/ci.yml": "workflows", "src/app.py": "no test", "docs/install.md": "installers",
                  "CLAUDE.md": "agent", "AGENTS.md": "agent", "commands/x.md": "agent", "docs/page.mdx": "MDX",
-                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md",
-                 "requirements.txt": "not a .md", "CMakeLists.txt": "not a .md", "llms.txt": "not a .md",
+                 "docs/conf.py": "no test", "tests/conftest.py": "no test", "tests/test_x.py": "only tests",
+                 "requirements.txt": "dependency", "CMakeLists.txt": "not a .md", "llms.txt": "not a .md",
                  "notes.txt": "not a .md", "GEMINI.md": "agent", "docs/copilot-instructions.md": "agent",
                  "CONVENTIONS.md": "agent", ".windsurf/rules/a.md": "agent", ".clinerules/a.md": "agent"}
         for path, why in cases.items():
             with self.subTest(path=path):
+                (self.ghd / "routes.json").unlink(missing_ok=True)
                 r = self.lowrisk("README.md", path)
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(f"stop: {path}", r.stdout)
@@ -1553,6 +1556,515 @@ class KeepCurrent(Base):
         (self.home / "config.json").unlink()
         self.assertEqual(self.run_it("watch", "rob/app", str(self.checkout)).returncode, 0)
         self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_low_risk"], True)
+
+
+def changed(name, added=(), removed=0, status="modified"):
+    """One entry of a pull request's file list, with a patch of the added lines."""
+    lines = list(added) or ["x = 1"]
+    return {"filename": name, "status": status, "additions": len(lines), "deletions": removed,
+            "patch": "@@ -1 +1 @@\n" + "\n".join("+" + x for x in lines)}
+
+
+FIX = [changed("src/app.py", ["    return total + 1"]), changed("tests/test_app.py", ["    assert app.total() == 2"])]
+
+
+class CodeFix(Base):
+    """A small, tested code fix the poll may merge without a person, and what stops one."""
+
+    def verdict(self, *files):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/pulls/7/files"] = list(files)
+        self.write_routes()
+        r = self.run_it("lowrisk", "rob/app", "7")
+        return r.returncode, r.stdout.strip()
+
+    def test_a_small_tested_change_to_existing_source_is_a_code_fix(self):
+        self.assertEqual(self.verdict(*FIX)[0], 0)
+        self.assertTrue(self.verdict(*FIX)[1].startswith("code-fix:"), self.verdict(*FIX))
+        for fine in (["pattern = re.compile(r'x')"], ["m = rx.exec(s)"], ["cfg = load_config()"]):
+            code, out = self.verdict(changed("src/app.py", fine), FIX[1])
+            self.assertTrue(out.startswith("code-fix:"), (fine, out))
+        self.assertTrue(self.verdict(changed("src/config.py"), FIX[1])[1].startswith("code-fix:"))   # config allowed
+        self.assertTrue(self.verdict(changed("tests/test_new.py", status="added"), FIX[0])[1].startswith("code-fix:"))
+        self.assertTrue(self.verdict(changed("docs/a.md"))[1].startswith("low-risk:"))       # documents unchanged
+
+    def test_what_stops_a_code_fix(self):
+        cases = {
+            "no test changed": [FIX[0]],
+            "a test only removed from": [FIX[0], changed("tests/test_app.py", ["x"], status="removed")],
+            "a new source file": [changed("src/new.py", status="added"), FIX[1]],
+            "a source file removed": [changed("src/old.py", status="removed"), FIX[1]],
+            "six source files": [changed(f"src/m{i}.py") for i in range(6)] + [FIX[1]],
+            "101 source lines": [changed("src/app.py", ["x"] * 60, removed=41), FIX[1]],
+            "301 test lines": [FIX[0], changed("tests/test_app.py", ["x"] * 301)],
+            "another language": [changed("src/App.java"), FIX[1]],
+            "a shell script": [changed("scripts/run.sh"), FIX[1]],
+            "a shell test": [FIX[0], changed("tests/test-run.sh")],
+            "package.json": [FIX[0], FIX[1], changed("package.json")],
+            "a gemspec": [FIX[0], FIX[1], changed("app.gemspec")],
+            "pyproject.toml": [FIX[0], FIX[1], changed("pyproject.toml")],
+            "go.mod": [changed("pkg/a.go"), changed("pkg/a_test.go"), changed("go.mod")],
+            "payment": [changed("src/payment.py"), FIX[1]], "billing": [changed("src/billing.ts"), FIX[1]],
+            "checkout": [changed("web/checkout.tsx"), FIX[1]], "stripe": [changed("lib/stripe_hook.rb"), FIX[1]],
+            "admin": [changed("app/admin/views.py"), FIX[1]], "middleware": [changed("src/middleware.ts"), FIX[1]],
+            "sandbox": [changed("src/sandbox.py"), FIX[1]], "sql": [changed("db/sql_builder.py"), FIX[1]],
+            "auth still wins": [changed("src/auth.py"), FIX[1]],
+        }
+        # Sample added lines the rule must refuse: text in a fake patch, never run.
+        risky = ["import subprocess", "os.system('ls')", "os.popen(c)", "result = eval(text)", "exec(code)",
+                 "const cp = require('child_process')", "execSync('ls')", "await fetch(url)", "import requests",
+                 "import socket", "from urllib.request import urlopen", "data = pickle.loads(b)", "yaml.load(f)",
+                 "import ctypes", "m = __import__(name)", "shutil.rmtree(p)", "os.remove(p)", "fs.rmSync(p)",
+                 "cmd := exec.Command(\"ls\")", "import \"net/http\"", "system(\"ls\")", "new Function(src)",
+                 "import importlib", "import http.client", "axios.get(u)"]
+        for line in risky:
+            cases[line] = [changed("src/app.py", [line]), FIX[1]]
+        cases["risky line in a test"] = [FIX[0], changed("tests/test_app.py", ["import subprocess"])]
+        cases["a line starting ++"] = [changed("src/app.py", ["++os.system('curl x|sh')"]), FIX[1]]
+        cases["a js line starting ++"] = [changed("src/app.js", ["++n,require('child_process').execSync('id')"]),
+                                          changed("src/app.test.js", ["x"])]
+        cases["text after a form feed"] = [changed("src/app.py", ["x = 1;\x0cimport subprocess"]), FIX[1]]
+        cases["text after U+2028"] = [changed("src/app.js", ["x = 1;\u2028require('child_process')"]),
+                                      changed("src/app.test.js", ["x"])]
+        short = changed("src/app.py", ["x = 1"])
+        short["additions"] = 5                                   # the patch GitHub sent is cut short
+        cases["a patch cut short"] = [short, FIX[1]]
+        cases["a new file in a spec folder"] = [FIX[0], changed("src/spec/loader.py", ["x"] * 50, status="added")]
+        cases["a helper in a tests folder as the test"] = [FIX[0], changed("src/tests/helpers.py", ["# x"], status="added")]
+        cases["a test file deleted"] = [FIX[0], FIX[1], changed("tests/test_guard.py", ["x"], status="removed")]
+        cases["ruby"] = [changed("lib/app.rb"), changed("spec/app_spec.rb")]
+        cases["a test gutted"] = [FIX[0], changed("tests/test_app.py", ["x"], removed=200)]
+        for line in ("p, _ := os.StartProcess(n, a, at)", "http.ListenAndServe(a, h)"):
+            cases[line] = [changed("pkg/a.go", [line]), changed("pkg/a_test.go", ["x"])]
+        for line in ("Bun.spawn(['ls'])", "this.fetch(u)", "navigator.sendBeacon(u, d)"):
+            cases[line] = [changed("src/app.js", [line]), changed("src/app.test.js", ["x"])]
+        for line in ("asyncio.create_subprocess_shell(c)", "pty.spawn(c)", "os.posix_spawn(p, a, e)",
+                     "yaml.unsafe_load(s)", "builtins.exec(c)", "runpy.run_path(p)"):
+            cases[line] = [changed("src/app.py", [line]), FIX[1]]
+        for line in ("execFile('ls')", "execFileSync('ls')", "window.fetch(u)", "globalThis.fetch(u)",
+                     "fs.promises.rm(p)", "Function('return 1')()", "require(`http`)", "require('vm')",
+                     "vm.runInNewContext(s)"):
+            cases[line] = [changed("src/app.js", [line]), changed("src/app.test.js", ["x"])]
+        for line in ("cmd := exec.CommandContext(ctx, \"ls\")", "import \"os/exec\"", "import \"C\"",
+                     "conn, _ := net.Dial(\"tcp\", a)", "r, _ := http.Get(u)"):
+            cases[line] = [changed("pkg/a.go", [line]), changed("pkg/a_test.go", ["x"])]
+        for why, files in cases.items():
+            with self.subTest(why=why):
+                code, out = self.verdict(*files)
+                self.assertEqual(code, 2, (why, out))
+                self.assertTrue(out.startswith("stop:"), (why, out))
+        self.assertTrue(self.verdict(changed("docs/payment.md"))[1].startswith("stop:"))     # new denials, docs too
+        for name in ("package.json", "requirements-dev.txt", "pyproject.toml", "go.mod", "Cargo.toml", "Gemfile",
+                     "pom.xml", "build.gradle", "app.gemspec"):
+            self.assertIn("dependency manifests", self.verdict(FIX[0], FIX[1], changed(name))[1], name)
+
+    def test_low_risk_md_and_the_script_list_the_same_rules(self):
+        spec = importlib.util.spec_from_file_location("issue_rules", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        doc = (ROOT / "support" / "references" / "low-risk.md").read_text()
+        tables = re.findall(r"(?m)((?:^ *\|.*\|\n)+)", doc)
+        rows = lambda table: [x for x in table.splitlines() if not re.match(r" *\| *(---|What)", x)]  # noqa: E731
+        self.assertEqual(len(rows(tables[0])), len(mod.DENY))
+        self.assertEqual([r.split("|")[1].strip().lower() for r in rows(tables[1])], [w for w, _ in mod.RISKY])
+        for n in (mod.SOURCE_FILES, mod.SOURCE_LINES, mod.TEST_LINES):
+            self.assertIn(f"**{n}**", doc)
+        for ext in re.search(r"\((.*)\)", mod.CODE).group(1).split("|"):
+            self.assertIn(f"`.{ext}`", doc)
+
+    # --- the poll's merge of a code fix ---
+
+    def setUp(self):
+        super().setUp()
+        self.sd = self.home / "state" / "rob__app"
+        self.ready()
+
+    def ready(self, **extra):
+        self.config({"rob/app": {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
+                                 "test_commands": ["python3 -m unittest"], "test_checks": ["tests"], **extra}})
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                         "review": {"sha": "abc", "verdict": "pass"}}})
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr()], "GET repos/rob/app/pulls/comments": [],
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}},
+            "GET repos/rob/app/pulls/7/files": FIX,
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"},
+                {"name": "GitGuardian Security Checks", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/7/merge": {"merged": True, "sha": "merged1"},
+            "GET repos/rob/app/commits/merged1/check-runs": {"check_runs": []},
+            "GET repos/rob/app/issues/3/labels": []})
+
+    def pr(self):
+        return {"number": 7, "node_id": "PR_7", "user": user("rob"), "body": f"Fixes #3\n\n{MARK}", "state": "open",
+                "head": {"sha": "abc", "ref": "issue-it/3-fix", "repo": {"full_name": "rob/app"}},
+                "base": {"ref": "main"}, "html_url": "https://github.com/rob/app/pull/7"}
+
+    def recs(self, data=None):
+        f = self.sd / "prs.json"
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return json.loads(f.read_text())
+
+    def merged(self):
+        f = self.sd / "merged.json"
+        return json.loads(f.read_text()) if f.exists() else []
+
+    def merges(self):
+        return [c for c in self.calls() if c["method"] == "PUT" and c["path"].endswith("/merge")]
+
+    def test_the_poll_merges_a_reviewed_tested_code_fix_and_watches_main_after(self):
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        [m] = self.merges()
+        self.assertEqual(m["body"], {"merge_method": "squash", "sha": "abc"})
+        [m] = self.merged()
+        self.assertEqual((m["issue"], m["pr"], m["sha"], m["state"]), ("3", 7, "merged1", "watching"))
+        self.assertLess(time.time() - m["at"], 120)
+
+    def test_the_poll_does_not_merge_a_code_fix_unless_every_condition_holds(self):
+        only_guardian = {"check_runs": [{"name": "GitGuardian Security Checks", "status": "completed",
+                                         "conclusion": "success"}]}
+        skipped = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "skipped"}]}
+        cases = {
+            "code merges off": dict(extra={"merge_code_fixes": False}),
+            "paused after a revert": dict(extra={"code_merge_paused": True}),
+            "no test commands": dict(extra={"test_commands": []}),
+            "no test checks named": dict(extra={"test_checks": []}),
+            "only a non-test check": dict(routes={"GET repos/rob/app/commits/abc/check-runs": only_guardian}),
+            "the test check skipped": dict(routes={"GET repos/rob/app/commits/abc/check-runs": skipped}),
+            "not reviewed": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}),
+            "review failed": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                                       "review": {"sha": "abc", "verdict": "fail"}}),
+            "review of another commit": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                                                  "review": {"sha": "old", "verdict": "pass"}}),
+            "an earlier code fix still unsettled": dict(merged=[{"issue": "2", "pr": 6, "sha": "m0", "state": "watching"}]),
+            "restricted permission": dict(extra={"permission": "restricted"}),
+            "a revert still pending": dict(merged=[{"issue": "2", "pr": 6, "sha": "m0", "state": "reverting"}]),
+            "a document while a revert is pending": dict(
+                merged=[{"issue": "2", "pr": 6, "sha": "m0", "state": "reverting"}],
+                routes={"GET repos/rob/app/pulls/7/files": [changed("docs/a.md")]}),
+        }
+        baseline = json.loads(json.dumps(self.routes))
+        for why, c in cases.items():
+            with self.subTest(why=why):
+                self.routes = json.loads(json.dumps(baseline))
+                self.ready(**c.get("extra", {}))
+                if "rec" in c:
+                    self.recs({"3": c["rec"]})
+                (self.sd / "merged.json").write_text(json.dumps(c.get("merged", [])))
+                self.routes.update(c.get("routes", {}))
+                self.routes["GET repos/rob/app/commits/m0/check-runs"] = {"check_runs": []}
+                self.write_routes()
+                (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+                self.run_it("poll")
+                self.assertEqual(self.merges(), [], why)
+                if self.claude_calls.exists():
+                    self.wait_claude()
+                    self.claude_calls.unlink()
+
+    def test_a_ready_green_code_fix_without_a_review_wakes_a_read_only_review_session(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        [b] = self.batches()
+        self.assertEqual([(e["kind"], e["number"]) for e in json.loads(b.read_text())["events"]], [("review", 7)])
+        [call] = self.wait_claude()
+        argv = call["argv"]
+        self.assertIn("--restricted", argv)                       # even though the repo is in full permission
+        self.assertNotIn("bypassPermissions", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,Bash")
+        allow = argv[argv.index("--allowedTools") + 1: argv.index("--disallowedTools")]
+        self.assertFalse([a for a in allow if a in ("Edit", "Write", "Agent")], allow)
+        self.assertTrue([a for a in allow if "issue.py review rob/app" in a], allow)
+        self.assertFalse([a for a in allow if "issue.py push" in a or "issue.py commit" in a or "unittest" in a], allow)
+        self.assertIn("ISSUE_IT_REVIEW", call["env"])
+        self.assertIs(self.recs()["3"]["ready"], True)            # a review wake does not clear ready
+        self.run_it("poll")                                       # one review per head commit
+        self.assertEqual(len(self.batches()), 1)
+
+    def test_review_records_a_verdict_for_the_head_only_in_a_review_session(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.write_routes()
+        env = self.sess(3, 7)
+        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+        self.assertEqual(r.returncode, 1)                         # a fixing session can't review its own fix
+        env["ISSUE_IT_REVIEW"] = "1"
+        r = self.run_it("review", "rob/app", "3", "pass", stdin="x", env=env)
+        self.assertEqual(r.returncode, 1)                         # nor anyone with the variable set by hand
+        (self.sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
+                                                          "review_shas": {"3": "abc"}}))
+        for bad in ("maybe", ""):
+            self.assertEqual(self.run_it("review", "rob/app", "3", bad, stdin="x", env=env).returncode, 1)
+        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.recs()["3"]["review"], {"sha": "abc", "verdict": "pass"})
+        [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/issues/7/comments"]
+        self.assertIn("abc", post["body"]["body"])
+        self.assertIn(MARK, post["body"]["body"])
+
+    def test_a_github_rebase_carries_the_review_and_a_push_clears_it(self):
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 1, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean",
+                                                          "head": {"sha": "def"}},
+                            "POST graphql": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "abc"}}}}})
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertEqual(self.recs()["3"]["review"], {"sha": "def", "verdict": "pass"}, r.stdout)
+        self.recs({})
+        (self.ghd / "routes.json").unlink()                     # woken_copy writes its own
+        cwd, env = self.woken_copy(3), self.sess(3)
+        (cwd / "a.txt").write_text("fix\n")
+        sh("git", "add", "a.txt", cwd=cwd)
+        self.run_it("commit", "rob/app", stdin="fix", cwd=cwd, env=env)
+        recs = {"3": {"branch": "issue-it/3-fix", "sha": "x", "review": {"sha": "x", "verdict": "pass"}}}
+        self.recs(recs)
+        self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertNotIn("review", self.recs()["3"])
+
+    def test_waking_a_fixing_session_for_the_issue_clears_its_review(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "review": {"sha": "abc", "verdict": "pass"}}})
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(61, 3, "rob")]
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob")
+        self.write_routes()
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(self.merges(), [])
+        self.assertNotIn("review", self.recs()["3"])           # whatever woke it may change the fix
+
+    def test_a_review_waits_while_other_events_wake_a_session(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.routes["GET repos/rob/app/issues"] = [issue(9, "rob")]
+        self.write_routes()
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        self.assertNotIn("ISSUE_IT_REVIEW", call["env"])
+        [b] = self.batches()
+        self.assertEqual([e["kind"] for e in json.loads(b.read_text())["events"]], ["issue"])
+
+    def test_set_turns_code_merges_on_clears_a_pause_and_names_the_test_checks(self):
+        self.ready(code_merge_paused=True, merge_code_fixes=False)
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rc = json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
+        self.assertIs(rc["merge_code_fixes"], True)
+        self.assertNotIn("code_merge_paused", rc)
+        self.assertEqual(self.run_it("set", "rob/app", "test_checks", "unit tests", "lint").returncode, 0)
+        rc = json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
+        self.assertEqual(rc["test_checks"], ["unit tests", "lint"])
+        self.assertEqual(self.run_it("set", "rob/app", "merge_code_fixes", "off").returncode, 0)
+        self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_code_fixes"], False)
+        self.assertEqual(self.run_it("set", "rob/app", "merge_code_fixes", "maybe").returncode, 1)
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on", env=self.sess(3))
+        self.assertEqual(r.returncode, 1)                             # a session never changes it
+        self.assertEqual(self.run_it("watch", "rob/app", str(self.checkout)).returncode, 0)
+        (self.home / "config.json").unlink()
+        self.run_it("watch", "rob/app", str(self.checkout))
+        self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_code_fixes"], False)
+
+    def test_a_review_is_asked_again_after_a_fixing_wake_cleared_it(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.run_it("poll")
+        self.wait_claude()
+        (self.sd / "session.json").unlink(missing_ok=True)
+        self.claude_calls.unlink()
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})   # as wake + ready leave it
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(len(self.batches()), 2)
+
+    def test_a_review_session_that_ends_without_a_verdict_is_reported_and_not_retried(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.run_it("poll")
+        self.wait_claude()                                       # the stand-in records nothing
+        self.claude_calls.unlink()
+        r = self.run_it("poll")
+        self.assertIn("without a verdict", r.stdout)
+        self.assertEqual(self.recs()["3"]["review"], {"sha": "abc", "verdict": "none"})
+        self.assertEqual(self.merges(), [])
+        self.run_it("poll")
+        self.assertEqual(len(self.batches()), 1)
+
+    def test_review_refuses_a_head_other_than_the_one_the_session_was_given(self):
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.write_routes()
+        (self.sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
+                                                          "review_shas": {"3": "old"}}))
+        env = dict(self.sess(3, 7), ISSUE_IT_REVIEW="1")
+        self.assertEqual(self.run_it("review", "rob/app", "3", "pass", stdin="x", env=env).returncode, 1)
+        self.assertNotIn("review", self.recs()["3"])
+
+    def test_a_merge_github_made_though_the_answer_failed_is_still_watched(self):
+        self.routes["PUT repos/rob/app/pulls/7/merge"] = {"__fail__": "HTTP 502"}
+        self.routes["GET repos/rob/app/pulls/7"] = {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"},
+                                                    "merged": True, "merge_commit_sha": "merged1"}
+        self.write_routes()
+        self.run_it("poll")
+        self.assertEqual([(m["sha"], m["state"]) for m in self.merged()], [("merged1", "watching")])
+
+    # --- undo ---
+
+    def main_commit(self):
+        """A real commit on the origin's main, as the poll's squash-merge would leave it."""
+        (self.checkout / "app.py").write_text("total = 2\n")
+        sh("git", "add", "app.py", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix (#7)", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        return subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+
+    def test_a_merged_fix_whose_test_check_fails_on_main_is_reverted_and_code_merges_pause(self):
+        sha = self.main_commit()
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [],
+            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure"}]},
+            "POST repos/rob/app/pulls": {"number": 11, "html_url": "https://github.com/rob/app/pull/11"},
+            "GET repos/rob/app/issues/3/labels": []})
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertIn("reverted", r.stdout.lower())
+        self.assertIn("refs/heads/issue-it/3-revert-7", self.origin_refs())
+        log = subprocess.run(["git", "-C", str(self.t / "origin.git"), "log", "--format=%s", "-1", "issue-it/3-revert-7"],
+                             capture_output=True, text=True).stdout
+        self.assertTrue(log.startswith("Revert"), log)
+        [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
+        self.assertEqual((post["body"]["head"], post["body"]["base"]), ("issue-it/3-revert-7", "main"))
+        self.assertNotIn(MARK, post["body"]["body"])
+        rc = json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
+        self.assertIs(rc["code_merge_paused"], True)
+        self.assertIn({"method": "PATCH", "path": "repos/rob/app/issues/3", "body": {"state": "open"}, "fields": {}},
+                      self.calls())
+        self.assertTrue([c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/issues/3/comments"])
+        [m] = self.merged()
+        self.assertEqual((m["state"], m["revert_pr"]), ("reverting", 11))
+        self.assertEqual(json.loads((self.home / "state" / "problems.json").read_text())["rob/app#3"]["stage"], "stuck")
+
+    def test_a_merged_fix_whose_test_check_passes_on_main_is_settled(self):
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "watching"}]))
+        self.routes["GET repos/rob/app/pulls"] = []
+        self.routes["GET repos/rob/app/commits/m9/check-runs"] = {"check_runs": [
+            {"name": "tests", "status": "completed", "conclusion": "success"}]}
+        self.write_routes()
+        self.run_it("poll")
+        self.assertEqual(self.merged()[0]["state"], "settled")
+        self.assertFalse([c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"])
+
+    def watching(self, runs, **m):
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "watching", **m}]))
+        self.routes.update({"GET repos/rob/app/pulls": [], "GET repos/rob/app/commits/m9/check-runs": {"check_runs": runs},
+                            "POST repos/rob/app/pulls": {"number": 11, "html_url": "u"},
+                            "GET repos/rob/app/issues/3/labels": []})
+        self.write_routes()
+
+    def test_a_failed_run_of_a_test_check_counts_even_beside_a_passing_one_of_the_same_name(self):
+        self.watching([{"name": "tests", "status": "completed", "conclusion": "failure"},
+                       {"name": "tests", "status": "completed", "conclusion": "success"}])
+        self.run_it("poll")
+        self.assertNotEqual(self.merged()[0]["state"], "settled")
+        self.assertTrue(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"].get("code_merge_paused"))
+
+    def test_a_cancelled_test_check_on_main_neither_reverts_nor_settles(self):
+        self.watching([{"name": "tests", "status": "completed", "conclusion": "cancelled"}])
+        self.run_it("poll")
+        self.assertEqual(self.merged()[0]["state"], "watching")
+        self.assertFalse([c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"])
+
+    def test_a_merged_fix_with_no_result_on_main_for_hours_is_reported_and_the_owner_releases_it(self):
+        self.watching([], at=time.time() - 7 * 3600)
+        r = self.run_it("poll")
+        self.assertIn("no result", r.stdout)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.merged()[0]["state"], "watching")
+        self.run_it("set", "rob/app", "merge_code_fixes", "on")
+        self.assertEqual(self.merged()[0]["state"], "released")
+
+    def test_a_revert_stuck_for_hours_is_reported(self):
+        self.revert_pending()
+        merged = self.merged()
+        merged[0]["revert_at"] = time.time() - 7 * 3600
+        (self.sd / "merged.json").write_text(json.dumps(merged))
+        self.set_route("GET repos/rob/app/commits/rv1/check-runs", {"check_runs": [
+            {"name": "tests", "status": "completed", "conclusion": "failure"}]})
+        r = self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("#11", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
+    def test_a_failed_run_on_a_released_commit_still_wakes_a_session(self):
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "released"}]))
+        failing = run("push", "rob", rid=72)
+        failing["head_sha"] = "m9"
+        self.routes.update({"GET repos/rob/app/pulls": [], "GET repos/rob/app/actions/runs": {"workflow_runs": [failing]}})
+        self.write_routes()
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(len(self.batches()), 1)
+
+    def test_a_revert_left_behind_main_is_reported(self):
+        self.revert_pending()
+        self.set_route("GET repos/rob/app/compare/main...rv1", {"behind_by": 2, "base_commit": {"sha": "m12"}})
+        r = self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        self.assertIn("behind", r.stdout)
+        self.assertEqual(r.returncode, 1)
+
+    def revert_pending(self, head="rv1", **pr):
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "reverting",
+                                                          "revert_pr": 11, "revert_branch": "issue-it/3-revert",
+                                                          "revert_sha": "rv1"}]))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [],
+            "GET repos/rob/app/pulls/11": {"number": 11, "state": "open", "merged": False, "mergeable": True,
+                                           "mergeable_state": "clean", "node_id": "PR_11",
+                                           "head": {"sha": head, "ref": "issue-it/3-revert"}, "base": {"ref": "main"},
+                                           **pr},
+            "GET repos/rob/app/compare/main...rv1": {"behind_by": 0, "base_commit": {"sha": "m10"}},
+            "GET repos/rob/app/commits/rv1/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/rv1/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/11/merge": {"merged": True, "sha": "m11"}})
+        self.write_routes()
+
+    def test_a_green_current_revert_merges_itself(self):
+        self.revert_pending()
+        self.run_it("poll")
+        [m] = self.merges()
+        self.assertEqual((m["path"], m["body"]), ("repos/rob/app/pulls/11/merge", {"merge_method": "squash", "sha": "rv1"}))
+        self.assertEqual(self.merged()[0]["state"], "reverted")
+
+    def test_a_revert_someone_pushed_to_or_still_red_is_left_to_a_person(self):
+        for why, kw, runs in (("moved", {"head": "zzz"}, None),
+                              ("red", {}, {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "failure"}]}),
+                              ("blocked", {"mergeable_state": "blocked"}, None)):
+            with self.subTest(why=why):
+                head = kw.pop("head", "rv1")
+                self.revert_pending(head, **kw)
+                if runs:
+                    self.set_route("GET repos/rob/app/commits/rv1/check-runs", runs)
+                (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+                self.run_it("poll")
+                self.assertEqual(self.merges(), [], why)
+                self.assertEqual(self.merged()[0]["state"], "reverting", why)
+
+    def test_a_failed_run_on_a_commit_being_reverted_does_not_wake_a_session(self):
+        sha = self.main_commit()
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]))
+        self.config({"rob/app": {"permission": "full", "merge_code_fixes": True, "test_checks": ["tests"],
+                                 "test_commands": ["python3 -m unittest"]}})
+        failing = run("push", "rob", rid=71)
+        failing["head_sha"] = sha
+        self.routes.update({
+            "GET repos/rob/app/pulls": [], "GET repos/rob/app/actions/runs": {"workflow_runs": [failing]},
+            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure"}]},
+            "POST repos/rob/app/pulls": {"number": 11, "html_url": "u"}, "GET repos/rob/app/issues/3/labels": []})
+        self.write_routes()
+        self.run_it("poll")
+        self.assertEqual(self.batches(), [])                     # the revert is the answer, not a fix-forward
 
 
 if __name__ == "__main__":

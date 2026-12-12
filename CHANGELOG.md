@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0 -- 2026-12-12
+
+Small, tested code fixes can merge without you, on a repo where you turn that on. Off by default.
+
+- `issue.py set <owner/repo> merge_code_fixes on|off`. Off for every repo, new watches included. `issue.py set`
+  refuses it inside a session; a full-permission session could still edit the config file, so in full
+  permission it is a rule, not a wall (see `permissions.md`). Make your test checks required in branch
+  protection for a wall.
+- `lowrisk` answers `code-fix` for a change in `.py`, `.js`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.jsx` or `.go` that
+  changes existing source only (5 files, 100 lines at most), adds or changes a test file, known by its name
+  (300 lines at most), removes none, and has no added line that starts a process, runs text as code, reaches the
+  network, deserializes, calls native code or deletes files. A change with only tests, a shell script, Ruby, or
+  a diff GitHub cut short stops.
+- New denials, for documents and code alike: payments (`payment`, `billing`, `checkout`, `invoice`, `stripe`,
+  `paypal`), `admin`, `middleware`, `sandbox`, `sql`, and dependency manifests (`package.json`,
+  `requirements*.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `Gemfile`, `pom.xml`, `build.gradle` and others).
+- A code fix merges only when the repo has test commands and names its test checks (`issue.py set <owner/repo>
+  test_checks "<check>" ...`), each of those succeeded on the exact head (skipped doesn't count, and no other
+  check stands in), and one code fix at a time.
+- Before merging one, the poll wakes a separate review session: restricted and read-only whatever the repo's
+  permission. It records `issue.py review <repo> <n> pass|fail` for the head it was given and posts why on the
+  pull request. A push or a fixing wake clears it and a later round asks again; GitHub's rebase carries it over.
+  A review session that ends without a verdict leaves the pull request for you.
+- After a code fix merges, the poll watches its commit on the default branch (your test checks must run on
+  pushes there). If a named test check fails there, it reverts it with git alone, opens the revert and merges it
+  once green, reopens the issue, marks it stuck and pauses code merges until you run `merge_code_fixes on` again.
+  Nothing else merges while the revert is pending, and a failed run on that commit wakes no session. No result
+  for 6 hours is reported at every poll.
+- A woken session's pull request for a code fix says how its test failed first and then passed.
+
 ## 0.4.0 -- 2026-12-12
 
 Pull requests it opened no longer wait on you for the routine parts: they stay current, and low-risk ones merge.
