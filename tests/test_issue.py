@@ -323,7 +323,7 @@ class TrustBoundary(Base):
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "issue.py" in a),
                          sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
                                  "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
-                                 "ready rob/app *", "check-text", "problem list"]))
+                                 "check-text", "problem list"]))
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
         for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                   "Bash(git commit *)", "Bash(git branch -D *)", "Bash(git * --upload-pack*)"):
@@ -919,13 +919,16 @@ class Commands(Base):
         return self.run_it("lowrisk", "rob/app", "7")
 
     def test_lowrisk_plain_text_docs(self):
-        r = self.lowrisk("docs/guide.md", "README.md", "notes.txt", "docs/index.rst")
+        r = self.lowrisk("docs/guide.md", "README.md", "docs/index.rst")
         self.assertEqual((r.returncode, r.stdout.split(":")[0]), (0, "low-risk"))
 
     def test_lowrisk_stops(self):
         cases = {".github/workflows/ci.yml": "workflows", "src/app.py": "not a .md", "docs/install.md": "installers",
                  "CLAUDE.md": "agent", "AGENTS.md": "agent", "commands/x.md": "agent", "docs/page.mdx": "MDX",
-                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md"}
+                 "docs/conf.py": "not a .md", "tests/conftest.py": "not a .md", "tests/test_x.py": "not a .md",
+                 "requirements.txt": "not a .md", "CMakeLists.txt": "not a .md", "llms.txt": "not a .md",
+                 "notes.txt": "not a .md", "GEMINI.md": "agent", "docs/copilot-instructions.md": "agent",
+                 "CONVENTIONS.md": "agent", ".windsurf/rules/a.md": "agent", ".clinerules/a.md": "agent"}
         for path, why in cases.items():
             with self.subTest(path=path):
                 r = self.lowrisk("README.md", path)
@@ -1246,7 +1249,7 @@ class KeepCurrent(Base):
 
     def pr(self, login="rob", sha="abc", ref="issue-it/3-fix", repo="rob/app"):
         return {"number": 7, "node_id": "PR_7", "user": user(login), "body": f"Fixes #3\n\n{MARK}", "state": "open",
-                "head": {"sha": sha, "ref": ref, "repo": {"full_name": repo}},
+                "head": {"sha": sha, "ref": ref, "repo": {"full_name": repo}}, "base": {"ref": "main"},
                 "html_url": "https://github.com/rob/app/pull/7"}
 
     def recs(self, data=None):
@@ -1421,7 +1424,9 @@ class KeepCurrent(Base):
                 {"name": "ci", "status": "completed", "conclusion": "success"},
                 {"name": "lint", "status": "completed", "conclusion": "skipped"}]},
             "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
-            "GET repos/rob/app/issues/3/labels": []})
+            "GET repos/rob/app/pulls/7": self.CLEAN, "GET repos/rob/app/issues/3/labels": []})
+
+    CLEAN = {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}}
 
     def merges(self):
         return [c for c in self.calls() if c["method"] == "PUT" and c["path"].endswith("/merge")]
@@ -1454,19 +1459,52 @@ class KeepCurrent(Base):
             "nothing checked it": dict(routes={"GET repos/rob/app/commits/abc/check-runs": {"check_runs": []}}),
             "a status failed": dict(routes={"GET repos/rob/app/commits/abc/status": {"state": "failure", "total_count": 1}}),
             "GitHub can't merge it": dict(routes={"GET repos/rob/app/pulls/7": {"mergeable": False}}),
+            "GitHub hasn't decided": dict(routes={"GET repos/rob/app/pulls/7": dict(self.CLEAN, mergeable=None)}),
+            "a protection rule unmet": dict(routes={"GET repos/rob/app/pulls/7": dict(self.CLEAN, mergeable_state="blocked")}),
             "a draft": dict(routes={"GET repos/rob/app/pulls": [dict(self.pr(), draft=True)]}),
+            "retargeted": dict(routes={"GET repos/rob/app/pulls": [dict(self.pr(), base={"ref": "release"})]}),
+            "a status pending": dict(routes={"GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 1}}),
+            "a workflow still running": dict(routes={"GET repos/rob/app/actions/runs": {"workflow_runs": [
+                {"id": 5, "status": "in_progress", "head_branch": "issue-it/3-fix", "created_at": NEW, "updated_at": NEW}]}}),
+            "too many files to read": dict(routes={"GET repos/rob/app/pulls/7/files": [
+                {"filename": f"docs/{i}.md", "status": "modified", "patch": "@@"} for i in range(3000)]}),
+            "stuck": dict(problems={"rob/app#3": {"stage": "stuck", "at": NEW}}),
+            "a comment not read yet": dict(routes={"GET repos/rob/app/issues/comments": [comment(60, 7, "rob")],
+                                                    "GET repos/rob/app/issues/7": issue(7, "rob", pr=True)}),
         }
+        baseline = json.loads(json.dumps(self.routes))
+        problems = self.home / "state" / "problems.json"
         for why, c in cases.items():
+            self.routes = json.loads(json.dumps(baseline))
             self.ready_to_merge(**c.get("extra", {}))
             if "rec" in c:
                 self.recs({"3": c["rec"]})
+            problems.write_text(json.dumps(c.get("problems", {})))
             self.routes.update(c.get("routes", {}))
             self.write_routes()
             r = self.run_it("poll")
             self.assertNotIn("FAILED", r.stdout, why)
             self.assertEqual(self.merges(), [], why)
-            self.routes = self.read_routes()
-            self.routes.update({"GET repos/rob/app/pulls": [self.pr()], "GET repos/rob/app/pulls/7": {"mergeable": True}})
+            if self.claude_calls.exists():
+                self.wait_claude()                   # a woken stand-in must exit, or the next poll finds it busy
+
+    def test_a_ready_pull_request_behind_main_is_rebased_not_merged(self):
+        self.ready_to_merge()
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 1, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": dict(self.CLEAN, head={"sha": "def"})})
+        self.run_it("poll")
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(len(self.rebases()), 1)
+        self.assertIs(self.recs()["3"]["ready"], True)          # the reviewed change, only on a newer main
+
+    def test_waking_a_session_for_an_issue_clears_ready(self):
+        self.ready_to_merge()
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(61, 3, "rob")]
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob")
+        self.run_it("poll")
+        self.wait_claude()
+        self.assertEqual(self.merges(), [])
+        self.assertNotIn("ready", self.recs()["3"])
 
     def test_dry_run_says_it_would_merge_and_does_not(self):
         self.ready_to_merge()
@@ -1487,6 +1525,12 @@ class KeepCurrent(Base):
         self.recs({})
         cwd, env = self.woken_copy(3), self.sess(3)
         self.recs({"4": {"branch": "issue-it/4-x", "sha": "abc"}, "3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}})
+        r = self.run_it("ready", "rob/app", "3", env=self.sess(3))
+        self.assertEqual(r.returncode, 1)                                            # restricted: never ready
+        self.assertIn("full permission", r.stderr)
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["repos"]["rob/app"]["permission"] = "full"
+        (self.home / "config.json").write_text(json.dumps(cfg))
         self.assertEqual(self.run_it("ready", "rob/app", "4", env=self.sess(4)).returncode, 1)   # no pull request
         self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(4)).returncode, 1)   # not its issue
         self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(3)).returncode, 0)

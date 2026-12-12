@@ -76,7 +76,8 @@ RUN_EVENTS = ("push", "schedule", "workflow_dispatch")
 STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main branch) steer the agent. " \
              "Watch only a repo whose main branch you trust."
 FULL_WARNING = "Every trusted person, and anyone whose words they paste, can run anything on this computer " \
-               "with your GitHub sign-in."
+               "with your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull " \
+               "requests on this repo without asking you."
 ZERO_WIDTH = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 ODD_DASH = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 # A comment, commit or pull request must never carry a credential. A cheap net, not a scanner. Prefixes need a
@@ -562,7 +563,7 @@ GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git co
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
             "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "commit {r}", "push {r} *", "pr {r} *",
-               "lowrisk {r} *", "ready {r} *", "check-text", "problem list")
+               "lowrisk {r} *", "check-text", "problem list")
 LESSONS_ALLOW = ("search *", "add")
 SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
@@ -681,6 +682,9 @@ def wake(repo, rc, cfg, events, trusted, dest):
     for issue_n, rec in read_json(prs_file(repo), {}).items():     # an event on its pull request reaches its issue
         if rec.get("pr") in numbers:
             numbers.add(int(issue_n))
+    for issue_n, rec in read_json(prs_file(repo), {}).items():     # what woke it may change the verdict: review again
+        if int(issue_n) in numbers and rec.get("ready"):
+            set_rec(repo, issue_n, ready=None)
     heads = []     # its own published branches, fetched as commits (no ref): a follow-up builds on them
     for issue_n, rec in read_json(prs_file(repo), {}).items():
         if int(issue_n) in numbers and rec.get("sha"):
@@ -730,7 +734,12 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry):
     if rc.get("permission") != "full" or rc.get("merge_low_risk") is not True or not rec.get("ready"):
         return None
     n, sha = p["number"], p["head"]["sha"]
-    if p.get("draft") or gh(f"repos/{repo}/pulls/{n}").get("mergeable") is not True:
+    if p.get("draft"):
+        return None
+    full = gh(f"repos/{repo}/pulls/{n}")
+    # clean, not just mergeable: mergeable only means no conflict, while clean also means every branch protection
+    # rule (required reviews, required checks) is met, so the owner's sign-in never merges past one
+    if full.get("mergeable") is not True or full.get("mergeable_state") != "clean":
         return None
     files = gh(f"repos/{repo}/pulls/{n}/files?per_page=100", paginate=True)
     if len(files) >= 3000 or decide(files)[0] != "low-risk":
@@ -741,6 +750,10 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry):
         return None                        # ponytail: nothing checked it, so nothing is green; a person merges it
     if any(r.get("status") != "completed" or r.get("conclusion") not in GREEN for r in runs) \
             or (status.get("total_count") and status.get("state") != "success"):
+        return None
+    # a job that waits on another (needs:) has no check run yet: every workflow run on this head must be finished
+    if any(r.get("status") != "completed"
+           for r in pages(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")):
         return None
     if dry:
         print(f"{repo}: would merge pull request #{n}")
@@ -763,11 +776,12 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry):
     return None
 
 
-def keep_current(repo, rc, info, login, dry):
+def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
     """Its own open pull requests. One the default branch has moved past is rebased by GitHub, so nothing is forced
     from here; one in conflict becomes a 'conflict' event that wakes a session to redo the fix; one that is current
     is merged when it is low-risk and everything else holds (merge_if_ready). Only a branch still at the commit
-    this skill pushed: if anyone else added to it, it is left to a person. Returns (events, failed lines)."""
+    this skill pushed: if anyone else added to it, it is left to a person. Nothing merges while an event this poll
+    has not handled names the pull request or its issue (`waiting`). Returns (events, failed lines)."""
     recs = read_json(prs_file(repo), {})
     by_pr = {rec["pr"]: (k, rec) for k, rec in recs.items() if rec.get("pr") and rec.get("sha")}
     if not by_pr:
@@ -779,16 +793,18 @@ def keep_current(repo, rc, info, login, dry):
         head = p["head"]
         if (rec is None or (p.get("user") or {}).get("login", "").lower() != login.lower()
                 or head["ref"] != rec.get("branch") or (head.get("repo") or {}).get("full_name", "").lower() != repo.lower()
-                or head["sha"] != rec["sha"] or stuck.get(f"{repo}#{k}", {}).get("stage") == "stuck"):
+                or head["sha"] != rec["sha"] or stuck.get(f"{repo}#{k}", {}).get("stage") == "stuck"
+                or (p.get("base") or {}).get("ref") != info["default_branch"]):     # retargeted: a person's call
             continue
         n, old = p["number"], head["sha"]
         cmp = gh(f"repos/{repo}/compare/{quote(info['default_branch'], safe='')}...{old}")
         if not cmp.get("behind_by"):
             if rec.get("redo") and not dry:
                 set_rec(repo, k, redo=None)     # no longer in conflict: push is back to fast-forwards only
-            line = merge_if_ready(repo, rc, p, k, rec, dry)
-            if line:
-                failed.append(line)
+            if n not in waiting and int(k) not in waiting:      # a new comment or review is read before any merge
+                line = merge_if_ready(repo, rc, p, k, rec, dry)
+                if line:
+                    failed.append(line)
             continue
         mergeable = gh(f"repos/{repo}/pulls/{n}").get("mergeable")
         if mergeable is None:
@@ -892,8 +908,9 @@ def poll_repo(repo, cfg, login, dry):
             print(f"{repo}: FAILED to read events, nothing was done: {e}")
             log("read-failed", repo)
             return 1
+        waiting = {e["number"] for e in events if e.get("number") and e["key"] not in set(cur["handled"])}
         try:
-            more, failed = keep_current(repo, rc, info, login, dry)
+            more, failed = keep_current(repo, rc, info, login, dry, waiting)
         except GhError as e:
             more, failed = [], [f"FAILED to check its pull requests against {info['default_branch']}: {e}"]
         events += more
@@ -1302,7 +1319,8 @@ def cmd_ready(repo, n):
     forbid merging it. The poll merges only on this, and only when everything in low-risk.md holds. Any later push
     clears it."""
     check_scope(repo, n)
-    watched(config(), repo)
+    if watched(config(), repo).get("permission") != "full":
+        raise Refused("refused: only a session in full permission marks a pull request ready to merge")
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         recs = read_json(prs_file(repo), {})
@@ -1337,7 +1355,8 @@ def cmd_problems():
 # --- lowrisk ---------------------------------------------------------------------------------------
 # Deny wins. Keep in step with support/references/low-risk.md.
 DENY = [
-    ("agent instructions", r"(^|/)(claude|agents|skill)\.md$|(^|/)(commands|skills|prompts|agents|\.claude|\.cursor)/"),
+    ("agent instructions", r"(^|/)(claude|agents|skill|gemini|copilot-instructions|conventions)\.md$"
+                           r"|(^|/)(commands|skills|prompts|agents|\.claude|\.cursor|\.windsurf|\.clinerules)/"),
     ("workflows or hooks", r"(^|/)\.github/|(^|/)\.husky/|(^|/)\.githooks/|(^|/)hooks?/"),
     ("infrastructure", r"(^|/)(infra|terraform|k8s|kubernetes|helm|ansible|docker)(/|$)|\.tf$|\.tfvars$|dockerfile|docker-compose|compose\.ya?ml$"),
     ("auth", r"auth|login|session|permission|rbac|oauth|oidc|jwt|security|crypt"),
@@ -1349,7 +1368,7 @@ DENY = [
     ("lock files", r"\.lock$|-lock\.(json|ya?ml)$|(^|/)go\.sum$|shrinkwrap"),
     ("MDX (it runs code)", r"\.mdx$"),
 ]
-ALLOW = r"\.(md|markdown|rst|txt)$"
+ALLOW = r"\.(md|markdown|rst)$"     # not .txt: requirements.txt, CMakeLists.txt and llms.txt are not documents
 
 
 def decide(files):
@@ -1368,7 +1387,7 @@ def decide(files):
                 return "stop", f"{f['filename']} ({why})"
     for f in files:
         if not re.search(ALLOW, f["filename"].lower()):
-            return "stop", f"{f['filename']} (not a .md, .markdown, .rst or .txt file)"
+            return "stop", f"{f['filename']} (not a .md, .markdown or .rst file)"
     return "low-risk", f"{len(files)} file(s), all plain text documents"
 
 

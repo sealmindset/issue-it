@@ -82,7 +82,7 @@ Allowed:
   `git branch --show-current`, `git switch -c issue-it/...`, `git checkout -b issue-it/...`, and exactly
   `git fetch origin`;
 - `issue.py`, by its full path and with this repo written in: `thread <repo> ...`, `status <repo> ...`,
-  `ask <repo> ...`, `result <repo> ...`, `commit <repo>`, `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`, `ready <repo> ...`,
+  `ask <repo> ...`, `result <repo> ...`, `commit <repo>`, `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`,
   and `check-text` and `problem list`;
 - `lessons.py search ...` and `lessons.py add`;
 - the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments.

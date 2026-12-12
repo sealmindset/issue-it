@@ -158,9 +158,9 @@ path of the scripts. Always run them with that full path written out, never `$S`
    "Fixes #n" itself, puts any `@name` and other "fixes #..." in backticks, and prints the link. One pull request
    per issue: for a follow-up (a review comment or a failed check on it), commit on the same branch and run `push`
    with the same words again. Then `issue.py status <owner/repo> <n> fix-ready "<link>"`.
-8. **Stop at the open pull request. Never merge it yourself.** If the independent review passed and nothing in
-   the project's own rules forbids merging it, say so in the pull request body and run
-   `issue.py ready <owner/repo> <n>` after the push. The background check then keeps the branch current and merges
+8. **Stop at the open pull request. Never merge it yourself.** In full permission, if the independent review
+   passed and nothing in the project's own rules forbids merging it, say so in the pull request body and run
+   `issue.py ready <owner/repo> <n>` after the push. In restricted permission skip this: it is refused. The background check then keeps the branch current and merges
    it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`:
    after a follow-up or a redo, review again and run it again.
 9. **Report back on the issue** in plain words: what was wrong, what changed, what they should see once it is
