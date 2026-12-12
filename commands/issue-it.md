@@ -1,7 +1,7 @@
 ---
 name: issue-it
 description: "Work GitHub issues on the repos you watch, from your own Mac. A background job checks GitHub every few minutes; when a trusted person opens an issue or comments on one, it wakes a Claude Code session in a fresh copy of that repo. The session asks a short question if it needs one, finds the cause, fixes it test-first, opens a pull request that says 'Fixes #n', and reports back on the issue in plain words. It stops at the open pull request. People you don't trust never reach the model. Use when the user runs /issue-it, or asks to watch a repo's issues, to trust someone on a repo, to turn the issue watcher on or off, or to work one GitHub issue now."
-argument-hint: "[watch <owner/repo> [path] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|permission ... | on | off | poll [--dry-run] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
+argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|permission ... | on | off | poll [--dry-run] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
 allowed-tools:
   - Read
   - Write
@@ -30,13 +30,14 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.5.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.6.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
 |---|---|
 | `/issue-it` | What is open, per repo |
 | `/issue-it watch <owner/repo> [path]` | Start watching a repo. `path` is your local checkout (default: this folder) |
+| `/issue-it watch <owner/repo> [path] --remote <name>` | Watch it through another remote of that checkout, when `origin` is something else (a mirror). The remote may be on github.com or a GitHub Enterprise host |
 | `/issue-it unwatch <owner/repo>` | Stop watching it |
 | `/issue-it trust <owner/repo> add\|remove <login>` | Trust someone on that repo, or stop trusting them |
 | `/issue-it trust <owner/repo> list` | Everyone trusted on that repo, and why |
@@ -73,7 +74,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 
 - **Nothing typed**: `issue.py problem list`, `issue.py repos` and `issue.py schedule status`. Show, per repo, each
   issue being worked and its stage in plain words, and whether the background check is on.
-- **watch**: run `issue.py watch <owner/repo> [path]`. Always pass on the line it prints about the repo's own files
+- **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
   - Exit 0: say it is watching, that sessions run in a restricted mode by default, and that it picks up
     issues opened from now on (older ones are not replayed). Offer `set ... test_commands` so a session can run the tests.
@@ -81,7 +82,11 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
     agent to work on this computer by opening an issue". Ask with one select: **Listen to me only** (recommended) or **Listen to
     the owners too** (you are always trusted, and you can add people later). Run `watch` again with `--no-trust-owner` or
     `--trust-owner` to match. Never pick for them.
-  - Exit 1 with "is not a copy of": the folder's origin is another repo. Ask which folder holds this repo.
+  - Exit 1 with "is not a copy of": that remote of the folder (origin unless `--remote` named another) is another
+    repo, or the remote doesn't exist. Ask which folder holds this repo, or which of its remotes names it
+    (`git remote -v` there). Watching again keeps the remote it was given; `--remote origin` goes back to origin.
+  - On a GitHub Enterprise host, `gh` must be signed in to that host first. If the watch fails reading the repo
+    there, say to run `gh auth login --hostname <host>` and watch again.
   - Exit 1 with "watch again to accept": something about the repo, its owner or a trusted login changed on
     GitHub. Show what changed. Only if the owner says it is expected, run `watch` again.
 - **poll notices**: a line with "notice" names a new organisation owner who is not trusted yet. Pass it on; running

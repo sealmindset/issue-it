@@ -2,7 +2,9 @@
 """issue-it: GitHub issues and pull requests as an inbox for a Claude Code session on this Mac.
 Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists, JSON out).
 
-  issue.py watch <owner/repo> [path] [--trust-owner|--no-trust-owner]   start watching (path = local checkout, default here)
+  issue.py watch <owner/repo> [path] [--trust-owner|--no-trust-owner] [--remote <name>]
+                                                   start watching (path = local checkout, default here; the remote
+                                                   that names the repo, default origin, on github.com or GHE)
   issue.py unwatch <owner/repo>
   issue.py repos                                   watched repos and their settings
   issue.py trust <owner/repo> add|remove <login>   add or remove a trusted login
@@ -71,6 +73,12 @@ STAGE_WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an 
 DEFAULTS = {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60}
 REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
+REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_HOST = rf"{_LABEL}(?:\.{_LABEL})*"
+URL_HOST_RE = re.compile(rf"^(?:https://({_HOST})/|git@({_HOST}):|ssh://git@({_HOST})/)")
+DEFAULT_HOST = "github.com"
+HOST = DEFAULT_HOST     # the GitHub host gh() talks to: set from the repo being worked on, before any call
 OVERLAP = 120          # seconds re-read at each poll; the handled list drops the repeats
 KEEP_DAYS = 14         # batch files and session output
 COPY_DAYS = 7
@@ -228,9 +236,18 @@ def log(action, repo="", number="", login=""):
 
 # --- gh --------------------------------------------------------------------------------------------
 
+def use_host(rc):
+    """Point gh() at this repo's host (github.com unless watch pinned a GitHub Enterprise host)."""
+    global HOST
+    HOST = rc.get("host", DEFAULT_HOST)
+    return HOST
+
+
 def gh(path, method="GET", body=None, paginate=False, fields=()):
-    """One `gh api` call. A failure raises GhError: it is never read as "nothing new"."""
+    """One `gh api` call, to HOST. A failure raises GhError: it is never read as "nothing new"."""
     args = ["gh", "api", path]
+    if HOST != DEFAULT_HOST:       # github.com repos call gh exactly as before
+        args += ["--hostname", HOST]
     if method != "GET":
         args += ["-X", method]
     if paginate:
@@ -319,9 +336,14 @@ def resolve(repo, rc, login, notices=None):
 
 # --- watch, repos, trust, set ----------------------------------------------------------------------
 
-def cmd_watch(repo, path, flag):
+def cmd_watch(repo, path, flag, remote=None):
     print(STEER_LINE)
     cfg = config()
+    p = Path(path).expanduser().resolve()
+    name = remote or cfg["repos"].get(repo, {}).get("remote", "origin")     # watching again keeps the remote
+    url = remote_url(p, name) if p.is_dir() else None
+    host = url_host(url) or DEFAULT_HOST
+    use_host({"host": host})
     info = gh(f"repos/{repo}")
     login = me()
     owner = info["owner"]
@@ -338,13 +360,12 @@ def cmd_watch(repo, path, flag):
         return 1
     else:
         owner_trusted = flag
-    p = Path(path).expanduser().resolve()
     if not p.is_dir():
         print(f"no folder at {p}")
         return 1
-    url = origin_url(p)
-    if not github_url_ok(url, repo):
-        print(f"the checkout at {p} is not a copy of {repo} (its origin is {url or 'not set'}); nothing changed")
+    if not github_url_ok(url, repo, host):
+        print(f"the checkout at {p} is not a copy of {repo} (its {remote_words(name)} is {url or 'not set'}); "
+              "nothing changed")
         return 1
     people = owner_people(info) if owner_trusted else {}
     rc = cfg["repos"].get(repo, {"trusted": [], "alert_labels": [], "merge_low_risk": True,
@@ -358,14 +379,18 @@ def cmd_watch(repo, path, flag):
         else:
             pinned.append({"login": t["login"], "id": uid})
     rc.update(path=str(p), owner_trusted=owner_trusted, repo_id=info["id"], owner_id=owner["id"], trusted=pinned,
-              owner_people=people)
+              owner_people=people, remote=name, host=host)
+    for k, default in (("remote", "origin"), ("host", DEFAULT_HOST)):     # the defaults are stored as nothing
+        if rc[k] == default:
+            del rc[k]
     cfg["repos"][repo] = rc
     write_json(CONFIG, cfg)
     cursor = repo_state(repo) / "cursor.json"
     if not cursor.exists():     # the watch starts here: an issue opened before the first check is not lost
         write_json(cursor, {"since": iso(now()), "handled": [], "labelled": []})
     log("watch", repo)
-    print(f"watching {repo} at {p}; owner trusted: {'yes' if owner_trusted else 'no'}; "
+    where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
+    print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "
           f"permission: {rc.get('permission', 'restricted')}")
     return 0
 
@@ -637,15 +662,25 @@ def git(*args):
     return r.stdout
 
 
-def origin_url(path):
-    """The origin URL as the owner wrote it in that checkout's config (insteadOf not applied), or None."""
-    r = subprocess.run(["git", "-C", str(path), "config", "--get", "remote.origin.url"], capture_output=True, text=True)
+def remote_url(path, name="origin"):
+    """That remote's URL as the owner wrote it in that checkout's config (insteadOf not applied), or None."""
+    r = subprocess.run(["git", "-C", str(path), "config", "--get", f"remote.{name}.url"], capture_output=True, text=True)
     return r.stdout.strip() or None
 
 
-def github_url_ok(url, repo):
-    owner, name = (re.escape(x) for x in repo.split("/"))
-    pat = rf"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/){owner}/{name}(\.git)?$"
+def remote_words(name):
+    return "origin" if name == "origin" else f"remote {name}"
+
+
+def url_host(url):
+    """The host of a GitHub-shaped URL (https://H/, git@H:, ssh://git@H/), or None for anything else."""
+    m = URL_HOST_RE.match(url or "")
+    return next(h for h in m.groups() if h).lower() if m else None
+
+
+def github_url_ok(url, repo, host=DEFAULT_HOST):
+    owner, name, h = (re.escape(x) for x in (*repo.split("/"), host))
+    pat = rf"^(https://{h}/|git@{h}:|ssh://git@{h}/){owner}/{name}(\.git)?$"
     return bool(url) and re.match(pat, url, re.I) is not None
 
 
@@ -653,9 +688,10 @@ def fresh_copy(repo, rc, info):
     """A new clone of the default branch from GitHub, detached. The owner's checkout lends objects only while
     cloning (--reference-if-able ... --dissociate), so their local branches, stashes and unpushed commits are not in
     it. Checked afterwards; anything else fails closed."""
-    url = origin_url(rc["path"])
-    if not github_url_ok(url, repo):          # checked at every wake, not only at watch
-        raise OSError(f"the checkout's origin is not {repo} on GitHub ({url or 'none'})")
+    name, host = rc.get("remote", "origin"), rc.get("host", DEFAULT_HOST)
+    url = remote_url(rc["path"], name)
+    if not github_url_ok(url, repo, host):          # checked at every wake, not only at watch
+        raise OSError(f"the checkout's {remote_words(name)} is not {repo} on {host} ({url or 'none'})")
     dest = WORK / slug(repo) / now().strftime("%Y%m%dT%H%M%S.%f")
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     d, branch = str(dest), info["default_branch"]
@@ -694,6 +730,8 @@ def session_env(repo="", numbers=(), sid="1"):
     env["ISSUE_IT_SESSION"] = sid
     env["ISSUE_IT_REPO"] = repo
     env["ISSUE_IT_NUMBERS"] = ",".join(str(n) for n in sorted(numbers))
+    if HOST != DEFAULT_HOST:       # a gh the session runs itself goes to its repo's host too
+        env["GH_HOST"] = HOST
     env["PATH"] = f"{Path.home()}/.local/bin:/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "/usr/bin:/bin")
     return env
 
@@ -1141,15 +1179,18 @@ def cmd_poll(dry):
     if not cfg["repos"]:
         print("no repos watched")
         return 0
-    try:
-        login = me()
-    except GhError as e:
-        print(f"FAILED to read the signed-in GitHub user, nothing was done: {e}")
-        return 1
-    rcode = 0
+    rcode, logins = 0, {}
     for repo in sorted(cfg["repos"]):
+        host = use_host(cfg["repos"][repo])     # every repo sets its own host: one never leaks into the next
         try:
-            rcode = max(rcode, poll_repo(repo, cfg, login, dry))
+            if host not in logins:
+                logins[host] = me()
+        except GhError as e:
+            print(f"{repo}: FAILED to read the signed-in user on {host}, nothing was done: {e}")
+            rcode = 1
+            continue
+        try:
+            rcode = max(rcode, poll_repo(repo, cfg, logins[host], dry))
         except Exception as e:          # one repo's surprise must not stop the others
             print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
             rcode = 1
@@ -1847,6 +1888,12 @@ def usage():
 def main(argv):
     a = argv[1:]
     cmd = a[0] if a and not a[0].startswith("-") else ""
+    remote = None
+    if cmd == "watch" and "--remote" in a:       # the one flag that takes a value
+        i = a.index("--remote")
+        if i + 1 >= len(a) or not REMOTE_RE.match(a[i + 1]) or a.count("--remote") > 1:
+            return usage()
+        remote, a = a[i + 1], a[:i] + a[i + 2:]
     # set's test commands are quoted whole ("pytest -q"), so only a bare word starting with a dash is a flag.
     # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name.
     flags = [] if cmd in ("push", "pr") else [x for x in a if x.startswith("-")]
@@ -1860,6 +1907,7 @@ def main(argv):
     def repo_arg(i=0):
         if len(rest) <= i or not REPO_RE.match(rest[i]):
             raise Refused("a repo is written owner/repo")
+        use_host(config()["repos"].get(rest[i], {}))      # its GitHub host, before any call about it
         return rest[i]
 
     def num(i):
@@ -1877,7 +1925,7 @@ def main(argv):
         setup()
         if cmd == "watch" and len(rest) in (1, 2):
             flag = {"--trust-owner": True, "--no-trust-owner": False}.get(flags[0]) if flags else None
-            return cmd_watch(repo_arg(), rest[1] if len(rest) == 2 else os.getcwd(), flag)
+            return cmd_watch(repo_arg(), rest[1] if len(rest) == 2 else os.getcwd(), flag, remote)
         if cmd == "unwatch" and len(rest) == 1:
             return cmd_unwatch(repo_arg())
         if cmd == "repos" and not rest:

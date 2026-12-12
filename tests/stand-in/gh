@@ -18,10 +18,13 @@ a = sys.argv[1:]
 if a[:1] != ["api"]:
     sys.exit("stand-in gh: only `gh api` is faked")
 a = a[1:]
-method, paginate, body, path, fields, i = "GET", False, None, None, {}, 0
+method, paginate, body, path, fields, host, i = "GET", False, None, None, {}, None, 0
 while i < len(a):
     if a[i] in ("-X", "--method"):
         method, i = a[i + 1], i + 2
+        continue
+    if a[i] == "--hostname":
+        host, i = a[i + 1], i + 2
         continue
     if a[i] in ("-f", "-F"):
         k, _, v = a[i + 1].partition("=")
@@ -39,18 +42,19 @@ while i < len(a):
         path = a[i]
     i += 1
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}) + "\n")
+    f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}
+                       | ({"host": host} if host else {})) + "\n")
 base = urlsplit(path).path
 q = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
 key = f"{method} {base}"
-hit = routes.get(key)
+hit = routes.get(f"{host} {key}", routes.get(key)) if host else routes.get(key)
 if isinstance(hit, dict) and hit.get("__kill_parent__"):
     os.kill(os.getppid(), signal.SIGKILL)
     sys.exit(1)
 if isinstance(hit, dict) and "__fail__" in hit:
     sys.exit(f"gh: {hit['__fail__']}")
 parts = base.split("/")
-me = (routes.get("GET user") or {}).get("login", "me")
+me = (routes.get(f"{host} GET user") or routes.get("GET user") or {}).get("login", "me")
 
 
 def filt(items):

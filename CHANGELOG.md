@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 -- 2026-12-12
 
+Watch a repo through any remote of your checkout, on github.com or a GitHub Enterprise host.
+
+- `issue.py watch <owner/repo> [path] --remote <name>` reads that remote instead of `origin`. For a checkout whose
+  `origin` is a mirror you keep yourself: nothing syncs or changes `origin`. Watching again keeps the remote;
+  `--remote origin` goes back. An unknown remote, or one that names another repo, is refused and changes nothing.
+- The remote's host is pinned at watch. Every wake checks the remote's URL against that repo on that host and fails
+  closed if it changed, as it always has for `origin`.
+- A GitHub Enterprise host: every `gh` call for that repo goes to it (`--hostname`), the session's own calls
+  included (`GH_HOST`); repos on github.com call `gh` exactly as before, and one repo's host never carries into
+  the next. Who you are is read per host. Sign `gh` in to the host first.
+- Repos watched before keep working unchanged: no remote or host stored means `origin` on github.com.
 - `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead
   of printing nothing.
 

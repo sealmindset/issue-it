@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.5.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.6.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -42,7 +42,9 @@ In Claude Code:
 /issue-it on
 ```
 
-The first says which repo to watch. The second starts the background check. Until you run it, nothing runs on
+The first says which repo to watch. If your checkout's `origin` is a mirror and the repo itself is on another
+remote, add `--remote <name>`; that remote can be on github.com or a GitHub Enterprise host (sign `gh` in to it
+first: `gh auth login --hostname <host>`). Nothing syncs or changes your `origin`. The second starts the background check. Until you run it, nothing runs on
 its own. The background job works on macOS only for now.
 
 ## Who it listens to

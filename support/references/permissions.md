@@ -6,9 +6,11 @@ you set a test command or turn on `full`.
 ## Either way
 
 - **A fresh copy.** Each wake clones the repo's default branch from GitHub into `~/.local/share/issue-it/work/`, using
-  your checkout's origin URL. That URL must be exactly `https://github.com/<owner>/<repo>`,
-  `git@github.com:<owner>/<repo>` or `ssh://git@github.com/<owner>/<repo>` (with or without `.git`); it is checked
-  at `watch` and again at every wake. The clone borrows objects from your checkout only while it is made, then
+  your checkout's origin URL, or the URL of the remote you named with `watch --remote <name>`. That URL must be
+  exactly `https://<host>/<owner>/<repo>`, `git@<host>:<owner>/<repo>` or `ssh://git@<host>/<owner>/<repo>` (with or
+  without `.git`), where the host is `github.com`, or the GitHub Enterprise host that remote named when you
+  watched the repo; it is checked at `watch` and again at every wake. Every GitHub call for that repo, the
+  session's included, goes to that host and no other. Your `origin` is never changed or synced. The clone borrows objects from your checkout only while it is made, then
   keeps its own. Afterwards it must hold only the default branch and borrow nothing; otherwise it is deleted and the
   wake fails. Then, for an issue with a pull request this skill opened, it fetches that branch's commit from
   GitHub, with no branch made for it, so a follow-up can build on it. Your local branches, stashes and unpushed
