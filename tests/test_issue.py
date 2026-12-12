@@ -1904,6 +1904,8 @@ class CodeFix(Base):
         r = self.run_it("set", "rob/app", "merge_code_fixes", "on")
         self.assertEqual(r.returncode, 1)
         self.assertIn("with no person reading it", r.stdout)
+        self.assertNotIn("can now", r.stdout)                          # nothing changed: the warning says "with this on"
+        self.assertIn("With this on,", r.stdout)
         self.assertIn("To accept that, run: issue.py set rob/app merge_code_fixes on --i-understand", r.stdout)
         self.assertEqual(((self.home / "config.json").read_bytes(), self.merged()), before)   # pause and watch kept
         r = self.run_it("set", "rob/app", "merge_code_fixes", "on", "--i-understand")
@@ -1918,7 +1920,9 @@ class CodeFix(Base):
             before = (self.home / "config.json").read_bytes()
             r = self.run_it("set", "rob/app", *args)
             self.assertEqual(r.returncode, 1, args)                   # the flag where it means nothing
-            self.assertIn("issue.py", r.stderr, args)
+            self.assertEqual(r.stderr.strip().splitlines(), ["refused: --i-understand goes only with issue.py set "
+                                                             "<owner/repo> permission full or merge_code_fixes on; "
+                                                             "nothing changed"], args)
             self.assertEqual((self.home / "config.json").read_bytes(), before, args)
 
     def test_set_merge_low_risk_on_and_off_says_what_it_means(self):
@@ -1927,11 +1931,16 @@ class CodeFix(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIs(rc()["merge_low_risk"], False)
         self.assertIn("wait for you", r.stdout)
-        r = self.run_it("set", "rob/app", "merge_low_risk", "on")
+        r = self.run_it("set", "rob/app", "merge_low_risk", "on")              # this repo is in full permission
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIs(rc()["merge_low_risk"], True)
-        self.assertIn("full permission", r.stdout)
-        self.assertEqual(len(r.stdout.strip().splitlines()), 1)
+        self.assertEqual(r.stdout.strip().splitlines(), ["rob/app: low-risk pull requests merge without you from the "
+                                                         "next check, when every rule in low-risk.md holds"])
+        self.assertEqual(self.run_it("set", "rob/app", "permission", "restricted").returncode, 0)
+        r = self.run_it("set", "rob/app", "merge_low_risk", "on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines(), ["rob/app: merge_low_risk is on, but it does nothing until this "
+                                                         "repo has full permission"])
         for bad in (["maybe"], [], ["on", "off"]):
             self.assertEqual(self.run_it("set", "rob/app", "merge_low_risk", *bad).returncode, 1, bad)
         r = self.run_it("set", "rob/app", "merge_low_risk", "off", env=self.sess(3))
