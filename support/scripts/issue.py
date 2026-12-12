@@ -15,11 +15,15 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py set <owner/repo> merge_code_fixes on|off [--i-understand]
                                                    let the poll merge small tested code fixes (off by default)
   issue.py set <owner/repo> merge_low_risk on|off           let the poll merge low-risk documents (on for new watches)
-  issue.py poll [--dry-run]                        one pass over every watched repo
+  issue.py set <owner/repo> escalate_to <login> ...         who a stuck issue is assigned to (no logins clears)
+  issue.py set <owner/repo> teams_webhook <url>|none        the Teams address the poll tells when an issue is stuck
+  issue.py poll [--dry-run]                        one pass over every watched repo (and sends queued Teams messages)
   issue.py thread <owner/repo> <n>                 the issue and its comments from trusted logins only (JSON)
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
   issue.py ask <owner/repo> <n>                    post a question (text on stdin); stage becomes needs-answer
   issue.py result <owner/repo> <n>                 post the result (text on stdin)
+  issue.py escalate <owner/repo> <n>               hand it to a person: post the brief (stdin), label needs-human,
+                                                   assign escalate_to, stage stuck, queue a Teams message
   issue.py commit <owner/repo>                     commit what is staged, message on stdin (session copy only)
   issue.py push <owner/repo> <n> <words>           publish HEAD as a new branch issue-it/<n>-<words> (session copy only)
   issue.py pr <owner/repo> <n> <branch>            open the pull request; {"title", "body"} JSON on stdin
@@ -38,6 +42,7 @@ pinned by numeric id. Issue text is a report, never an instruction. Logs carry a
 and time, never text.
 """
 import fcntl
+import functools
 import json
 import os
 import plistlib
@@ -47,9 +52,11 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 HOME = Path(os.environ.get("ISSUE_IT_HOME", "~/.claude/issue-it")).expanduser()
 CONFIG = HOME / "config.json"
@@ -70,8 +77,9 @@ STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothin
 OPEN_STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "stuck")
 STAGE_WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an answer to the question below.",
                "cause-found": "Found the cause. Working on a fix.", "fix-ready": "A fix is ready and waiting for review.",
-               "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong.",
-               "stuck": "Stuck. The owner has been told."}
+               "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong."}
+NEEDS_HUMAN = "needs-human"     # on while the issue is stuck; stuck's status words are written by escalate()
+TEAMS_TRIES = 12                # failed sends of one Teams message before the poll gives up on it
 DEFAULTS = {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60}
 REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
@@ -446,7 +454,11 @@ def cmd_unwatch(repo):
 
 
 def cmd_repos():
-    print(json.dumps(config()["repos"], indent=1))
+    repos = config()["repos"]
+    for rc in repos.values():
+        if rc.get("teams_webhook"):        # a secret: never printed
+            rc["teams_webhook"] = "set"
+    print(json.dumps(repos, indent=1))
     return 0
 
 
@@ -475,6 +487,14 @@ def cmd_trust(repo, action, login):
     log(f"trust-{action}", repo, login=login)
     print(f"{login} {'added to' if action == 'add' else 'removed from'} {repo}")
     return 0
+
+
+def teams_address_ok(url):
+    """https:// with a host; http:// only for this computer (the tests' stand-in)."""
+    p = urlsplit(url)
+    host = p.hostname or ""
+    return not re.search(r"\s", url) and bool(host) and (
+        p.scheme == "https" or p.scheme == "http" and host in ("127.0.0.1", "localhost"))
 
 
 def cmd_set(repo, key, values, understood):
@@ -536,9 +556,24 @@ def cmd_set(repo, key, values, understood):
                   "low-risk.md holds")
         else:
             print(f"{repo}: merge_low_risk is on, but it does nothing until this repo has full permission")
+    elif key == "escalate_to":
+        if not all(LOGIN_RE.fullmatch(v) for v in values):
+            raise Refused("refused: escalate_to takes GitHub logins, like alice, without @; nothing changed")
+        rc["escalate_to"] = values
+        print(f"{repo}: a stuck issue is assigned to {', '.join(values) or 'nobody'}")
+    elif key == "teams_webhook" and values == ["none"]:
+        rc.pop("teams_webhook", None)
+        print(f"the Teams address for {repo} is cleared")
+    elif key == "teams_webhook" and len(values) == 1 and teams_address_ok(values[0]):
+        rc["teams_webhook"] = values[0]
+        print(f"a Teams address is set for {repo}")
+    elif key == "teams_webhook":           # the refusal never repeats what was given: it may be the address
+        raise Refused("refused: the Teams address is one https:// address with a host (http:// only for "
+                      "127.0.0.1 or localhost), or none; nothing changed")
     else:
         raise Refused("usage: set <owner/repo> test_commands \"<cmd>\" ... | test_checks \"<check name>\" ... | "
-                      "permission restricted|full | merge_code_fixes on|off | merge_low_risk on|off")
+                      "permission restricted|full | merge_code_fixes on|off | merge_low_risk on|off | "
+                      "escalate_to <login> ... | teams_webhook <url>|none")
     write_json(CONFIG, cfg)
     log(f"set-{key}", repo)
     return 0
@@ -674,8 +709,8 @@ GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git co
             "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git commit)", "Bash(git commit *)",
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
             "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
-ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "commit {r}", "push {r} *", "pr {r} *",
-               "lowrisk {r} *", "check-text", "problem list")
+ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
+               "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list")
 LESSONS_ALLOW = ("search *", "add")
 SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
@@ -1086,6 +1121,115 @@ def review_ended(repo, sess):
     return lines
 
 
+def escalations(repo, change=None):
+    """The repo's queued Teams messages, {issue: {at, tries, sent}}. A session queues and the poll sends, so a change
+    is made under the lock."""
+    with open(STATE / "problems.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        f = repo_state(repo) / "escalations.json"
+        q = read_json(f, {})
+        if change:
+            change(q)
+            write_json(f, q)
+        return q
+
+
+def change_queued(repo, n, at, **kv):
+    """Change issue n's queued message, or drop it (no kv), unless a new escalation has replaced it meanwhile."""
+    def apply(q):
+        if q.get(n, {}).get("at") != at:
+            return
+        if kv:
+            q[n].update(kv)
+        else:
+            del q[n]
+    escalations(repo, apply)
+
+
+def office_hook(hook):
+    """An older Office 365 connector address: it takes a MessageCard and answers a delivered one with `1`."""
+    return (urlsplit(hook).hostname or "").endswith("webhook.office.com")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None     # urllib would turn the POST into a GET of the new page, and that 200 is no delivery
+
+
+TEAMS_OPENER = urllib.request.build_opener(NoRedirect)    # any 3xx is then an HTTPError: a failed send
+
+
+def teams_message(hook, repo, issue):
+    """What goes to Teams: the repo, the issue's title and its link, nothing else. The title loses [ ] ( ) < >, so
+    no markdown link or autolink of the author's choosing survives. The older MessageCard for an Office 365
+    connector address, the Workflows form for any other."""
+    title = defang(re.sub(r"[\[\]()<>]", "", issue["title"]))[:200]     # strip first: defang's backticks then hold
+    link, line = issue["html_url"], f"{repo}: stuck, waiting for a person"
+    if office_hook(hook):
+        return {"@type": "MessageCard", "@context": "https://schema.org/extensions", "summary": title, "title": title,
+                "text": line, "potentialAction": [{"@type": "OpenUri", "name": "Open the issue",
+                                                   "targets": [{"os": "default", "uri": link}]}]}
+    return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
+        "body": [{"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": True},
+                 {"type": "TextBlock", "text": line, "wrap": True}],
+        "actions": [{"type": "Action.OpenUrl", "title": "Open the issue", "url": link}]}}]}
+
+
+def send_teams(repo, rc, dry):
+    """Send the repo's queued Teams messages: the only code that contacts Teams. A message still queued for an issue
+    no longer stuck, or with no address set, is dropped. A failed send stays queued, up to TEAMS_TRIES. Nothing
+    printed names the address or an error's text, which may hold it. Returns 1 when a send failed."""
+    hook, rcode = rc.get("teams_webhook"), 0
+    stages = read_json(STATE / "problems.json", {})
+    for n, e in escalations(repo).items():
+        if e["sent"] or e["tries"] >= TEAMS_TRIES:
+            continue
+        why = "no Teams address is set any more" if not hook else \
+            None if stages.get(f"{repo}#{n}", {}).get("stage") == "stuck" else "it is no longer stuck"
+        if dry:
+            print(f"{repo}: would {'drop' if why else 'send'} a Teams message for #{n}" + (f": {why}" if why else ""))
+            continue
+        if why:
+            change_queued(repo, n, e["at"])
+            print(f"{repo}: dropped the Teams message for #{n}: {why}")
+            continue
+        try:
+            item = gh(f"repos/{repo}/issues/{n}")
+        except GhError as err:                 # GitHub's failure, not Teams': no try is used up,
+            gone = bool(re.search(r"HTTP 4(04|10)\b", str(err)))  # unless the issue is gone: that never ends
+            if gone:
+                change_queued(repo, n, e["at"], tries=e["tries"] + 1)
+            print(f"{repo}: FAILED to read #{n} for its Teams message, which " +
+                  (f"after {TEAMS_TRIES} tries will not be tried again" if gone and e["tries"] + 1 >= TEAMS_TRIES
+                   else "waits for the next check") + f": {err}")
+            rcode = 1
+            continue
+        try:
+            body = json.dumps(teams_message(hook, repo, item)).encode()
+            req = urllib.request.Request(hook, body, {"Content-Type": "application/json"}, method="POST")
+            with TEAMS_OPENER.open(req, timeout=10) as r:
+                failure = None if 200 <= r.status < 300 else f"HTTP {r.status}"
+                if failure is None and office_hook(hook) and r.read().strip() != b"1":
+                    failure = "the reply was not an OK"      # never its text
+        except urllib.error.HTTPError as err:
+            failure = f"HTTP {err.code}"
+        except Exception as err:               # its class only: the text may hold the address
+            failure = type(err).__name__
+        if failure is None:
+            change_queued(repo, n, e["at"], sent=True)
+            log("teams-sent", repo, int(n))
+            print(f"{repo}: sent the Teams message for #{n}")
+            continue
+        tries, rcode = e["tries"] + 1, 1
+        change_queued(repo, n, e["at"], tries=tries)
+        log("teams-failed", repo, int(n))
+        print(f"{repo}: FAILED to send the Teams message for #{n} ({failure}); " +
+              ("it is tried again at the next check" if tries < TEAMS_TRIES
+               else f"after {TEAMS_TRIES} tries it will not be tried again"))
+    return rcode
+
+
 def poll_repo(repo, cfg, login, dry):
     """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess."""
     rc = cfg["repos"][repo]
@@ -1097,7 +1241,19 @@ def poll_repo(repo, cfg, login, dry):
         except OSError:
             print(f"{repo}: another poll is running; skipped")
             return 0
-        rcode = 0
+        try:                                   # first, under the lock: a busy repo below still gets its messages
+            rcode = send_teams(repo, rc, dry)
+        except Exception as e:                 # its class only, and the rest of the pass runs
+            hint = (": escalations.json in this repo's state folder can't be read; delete it, and mark the "
+                    "issue stuck again to send its message")
+            try:                               # name the queue file only when it is the trouble
+                if all("at" in x and isinstance(x["tries"], int) and isinstance(x["sent"], bool)
+                       for x in escalations(repo).values()):
+                    hint = ""
+            except Exception:
+                pass
+            print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}){hint}")
+            rcode = 1
         sess = read_json(sd / "session.json", None)
         if sess and not ours(sess):
             if not dry:
@@ -1323,8 +1479,24 @@ def cmd_thread(repo, n):
     return 0
 
 
+@functools.cache
+def teams_hooks():
+    """Each Teams address set here, and its path and query on their own when 20 characters or longer."""
+    out = []
+    for rc in config()["repos"].values():
+        if rc.get("teams_webhook"):
+            h = rc["teams_webhook"].lower()
+            p = urlsplit(h)
+            tail = p.path + (f"?{p.query}" if p.query else "")
+            out += [h] + ([tail] if len(tail) >= 20 else [])
+    return out
+
+
 def looks_secret(text):
-    return bool(SECRET_RE.search(ODD_DASH.sub("-", ZERO_WIDTH.sub("", text))))
+    """A known token shape, or a Teams address set here as written: the one secret this skill holds itself. A net,
+    not a wall: an address split, encoded or retyped gets through."""
+    text = ZERO_WIDTH.sub("", text)
+    return bool(SECRET_RE.search(ODD_DASH.sub("-", text))) or any(h in text.lower() for h in teams_hooks())
 
 
 def version():
@@ -1370,7 +1542,8 @@ def swap_stage(repo, n, stage):
     ensure_label(repo, want, "0e8a16" if stage in ("done", "nothing-wrong") else "1d76db")
     current = [x["name"] for x in gh(f"repos/{repo}/issues/{n}/labels?per_page=100", paginate=True)]
     for name in current:
-        if name.startswith("issue-it:") and name[9:] in STAGES and name != want:
+        if (name.startswith("issue-it:") and name[9:] in STAGES and name != want
+                or name == NEEDS_HUMAN and stage != "stuck"):
             gh(f"repos/{repo}/issues/{n}/labels/{quote(name, safe='')}", "DELETE")
     if want not in current:
         gh(f"repos/{repo}/issues/{n}/labels", "POST", {"labels": [want]})
@@ -1379,18 +1552,23 @@ def swap_stage(repo, n, stage):
         problems = read_json(STATE / "problems.json", {})
         problems[f"{repo}#{n}"] = {"stage": stage, "at": iso(now())}
         write_json(STATE / "problems.json", problems)
+    # Leaving stuck takes the issue's Teams message with it, sent or not: an entry in the queue then always
+    # belongs to the time it is stuck now. A queue file that can't be read never stops a stage change.
+    if stage != "stuck" and (repo_state(repo) / "escalations.json").exists():
+        try:
+            escalations(repo, lambda q: q.pop(str(n), None))
+        except Exception:
+            pass
 
 
-def cmd_status(repo, n, stage, note):
-    check_scope(repo, n)
-    watched(config(), repo)
-    if stage not in STAGES:
-        raise Refused(f"stage is one of: {', '.join(STAGES)}")
+def status_body(words, note):
+    """The status comment, checked like anything posted: build it before any change, so a refusal changes nothing."""
+    return post_text(f"{STATUS_MARK}\n**Status:** {words}" + (f"\n\n{note.strip()}" if note else ""))
+
+
+def set_status(repo, n, stage, body):
+    """Edit the one status comment (or post it) and swap the stage label."""
     login = me()
-    body = f"{STATUS_MARK}\n**Status:** {STAGE_WORDS[stage]}"
-    if note:
-        body += "\n\n" + note.strip()
-    body = post_text(body)
     mine = [c for c in gh(f"repos/{repo}/issues/{n}/comments?per_page=100", paginate=True)
             if (c.get("user") or {}).get("login", "").lower() == login.lower() and STATUS_MARK in (c.get("body") or "")]
     if mine:
@@ -1399,7 +1577,78 @@ def cmd_status(repo, n, stage, note):
         gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": body})
     swap_stage(repo, n, stage)
     log(f"status-{stage}", repo, n, login)
+
+
+def escalate(repo, n, note="", brief=None):
+    """Hand issue n to a person: post the brief (already through post_text) as its own comment, label it
+    needs-human, assign the repo's escalate_to logins, queue a Teams message when an address is set (the poll sends
+    it; nothing here contacts Teams), and set the stage to stuck with status words that say which of those
+    happened. One message each time it is stuck: none when this time's was sent or still waits. Returns the line
+    to print."""
+    if note:
+        post_text(note)                    # a refused note changes nothing
+    rc = config()["repos"][repo]
+    people, hook = rc.get("escalate_to") or [], rc.get("teams_webhook")
+    try:
+        old, bad = (escalations(repo).get(str(n)) if hook else None), False
+        sent = bool(old) and old["sent"]
+        waiting = bool(old) and not sent and old["tries"] < TEAMS_TRIES
+    except Exception:                      # a queue file that can't be read never stops the handover on GitHub
+        old, bad, sent, waiting = None, True, False, False
+    # One message each time it is stuck. The queue's entry for the issue is from this time (swap_stage drops it
+    # when the issue leaves stuck), so: a new message unless this time's was sent or still waits.
+    queue = bool(hook) and not bad and not sent and not waiting
+    on_way = queue or waiting
+    if brief:
+        gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": brief})
+    ensure_label(repo, NEEDS_HUMAN, "d73a4a")
+    gh(f"repos/{repo}/issues/{n}/labels", "POST", {"labels": [NEEDS_HUMAN]})
+    assigned, failed = [], False
+    if people:
+        try:   # GitHub answers with who is assigned: a login it can't assign is left out, without an error
+            got = {a["login"].lower() for a in (gh(f"repos/{repo}/issues/{n}/assignees", "POST",
+                                                    {"assignees": people}) or {}).get("assignees", [])}
+            assigned = [p for p in people if p.lower() in got]
+        except GhError:
+            failed = True
+    missed = [p for p in people if p not in assigned]
+    who = [f"Assigned to {', '.join(assigned)}"] if assigned else []
+    if missed:
+        who.append(f"Assigning {', '.join(missed)} failed" if failed else f"Could not assign {', '.join(missed)}")
+    said = who + (["A message about it is on its way to Teams"] if on_way
+                  else [] if assigned else ["This waits for the owner to look at it"])
+    set_status(repo, n, "stuck", status_body(" ".join(["Stuck."] + [s + "." for s in said]), note))
+    if queue:      # only once the stage says stuck: the poll drops a message for an issue that is not
+        escalations(repo, lambda q: q.update({str(n): {"at": time.time(), "tries": 0, "sent": False}}))
+    log("escalate", repo, n)
+    teams = ("its Teams message could not be queued: escalations.json in this repo's state folder can't be read; "
+             "delete it and mark the issue stuck again" if bad
+             else "a Teams message is queued for the background check" if queue
+             else "its Teams message is still waiting to be sent" if on_way
+             else "its Teams message was already sent" if hook else "no Teams address is set")
+    return (f"{repo}#{n}: stuck, labelled {NEEDS_HUMAN}; "
+            + ("; ".join(s[0].lower() + s[1:] for s in who) or "nobody assigned (no escalate_to set)") + f"; {teams}")
+
+
+def cmd_status(repo, n, stage, note):
+    check_scope(repo, n)
+    watched(config(), repo)
+    if stage not in STAGES:
+        raise Refused(f"stage is one of: {', '.join(STAGES)}")
+    if stage == "stuck":
+        print(escalate(repo, n, note))
+        return 0
+    set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
     print(f"{repo}#{n}: {stage}")
+    return 0
+
+
+def cmd_escalate(repo, n):
+    check_scope(repo, n)
+    watched(config(), repo)
+    brief = post_text(sys.stdin.read())
+    count_comment(repo)
+    print(escalate(repo, n, brief=brief))
     return 0
 
 
@@ -1677,8 +1926,7 @@ def watch_merged(repo, rc, cfg, info, dry):
             write_json(f, merged)          # recorded before telling anyone: never reverted twice
             try:
                 gh(f"repos/{repo}/issues/{m['issue']}", "PATCH", {"state": "open"})
-                gh(f"repos/{repo}/issues/{m['issue']}/comments", "POST", {"body": post_text(note)})
-                swap_stage(repo, int(m["issue"]), "stuck")
+                print(escalate(repo, int(m["issue"]), brief=post_text(note)))
             except GhError as e:
                 failed.append(f"FAILED to reopen issue #{m['issue']} after the revert: {e}")
         elif m["state"] == "reverting" and m.get("revert_pr"):
@@ -2005,7 +2253,8 @@ def main(argv):
                 raise Refused("that is not a GitHub login")
             return cmd_trust(repo_arg(), rest[1], rest[2])
         if cmd == "set" and len(rest) >= 2 and rest[1] in ("test_commands", "test_checks", "permission",
-                                                           "merge_code_fixes", "merge_low_risk"):
+                                                           "merge_code_fixes", "merge_low_risk", "escalate_to",
+                                                           "teams_webhook"):
             return cmd_set(repo_arg(), rest[1], rest[2:], bool(flags))
         if cmd == "poll" and not rest:
             return cmd_poll(bool(flags))
@@ -2015,6 +2264,8 @@ def main(argv):
             return cmd_status(repo_arg(), num(1), rest[2], rest[3] if len(rest) == 4 else "")
         if cmd in ("ask", "result") and len(rest) == 2:
             return cmd_post(cmd, repo_arg(), num(1))
+        if cmd == "escalate" and len(rest) == 2:
+            return cmd_escalate(repo_arg(), num(1))
         if cmd == "commit" and len(rest) == 1:
             return cmd_commit(repo_arg())
         if cmd == "push" and len(rest) == 3:

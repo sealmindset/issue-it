@@ -24,9 +24,9 @@ you set a test command or turn on `full`.
     confirm, ignore and undo;
   - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
     longer watched;
-  - `thread`, `status`, `ask`, `result`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the session's
-    own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `push` and `pr` refuse an issue that is
-    not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
+  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the
+    session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `push` and `pr`
+    refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
   - `lessons.py add` stores the session's repo, whatever the lesson says.
@@ -68,8 +68,17 @@ you set a test command or turn on `full`.
 - **What it posts is defanged.** In comments, pull request titles and bodies, an `@mention` and a closing keyword
   with an issue reference (`fixes #12`, `closes owner/repo#3`, a link to an issue) are put in backticks, so they
   notify nobody and close nothing. The one "Fixes #n" line `pr` adds is the exception.
-- **Caps.** At most 12 questions and results per session (status edits don't count) and one pull request per
-  issue.
+- **Caps.** At most 12 questions, results and escalation briefs per session (status edits don't count) and one
+  pull request per issue.
+- **Handing an issue to a person.** `escalate` (and `status ... stuck`) labels the issue `needs-human`, assigns
+  the logins you set with `set <owner/repo> escalate_to`, and queues a Teams message on this Mac when you set an
+  address with `set <owner/repo> teams_webhook`. A session never contacts Teams: only the background check sends,
+  and the message holds the repo, the issue's title and its link, nothing else. The address stays in
+  `config.json`: no command prints it and it is never logged. The secret check refuses any comment, pull request,
+  commit or added line that holds the address as written (any case), or its path and query on their own when
+  those are 20 characters or longer. That is a net, not a wall: an address split, encoded or retyped gets
+  through. A session that can run code (full permission, or a test command) could still read `config.json`, like
+  everything else in your home folder.
 - **Time.** The next poll stops a session that has run longer than `session_minutes` (default 60). It checks the
   process id and that process's start time, so it never stops another program that reuses the id. The copy is
   kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.
@@ -89,8 +98,8 @@ Allowed:
   `git branch --show-current`, `git switch -c issue-it/...`, `git checkout -b issue-it/...`, and exactly
   `git fetch origin`;
 - `issue.py`, by its full path and with this repo written in: `thread <repo> ...`, `status <repo> ...`,
-  `ask <repo> ...`, `result <repo> ...`, `commit <repo>`, `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`,
-  and `check-text` and `problem list`;
+  `ask <repo> ...`, `result <repo> ...`, `escalate <repo> ...`, `commit <repo>`, `push <repo> ...`,
+  `pr <repo> ...`, `lowrisk <repo> ...`, and `check-text` and `problem list`;
 - `lessons.py search ...` and `lessons.py add`;
 - the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments.
 

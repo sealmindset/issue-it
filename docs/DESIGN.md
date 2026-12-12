@@ -12,6 +12,7 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | How far it goes | Stops at the open pull request, kept current with the default branch: the poll rebases it, and a conflict wakes a session to redo the fix. The poll squash-merges low-risk fixes the session marked reviewed (`merge_low_risk`, on for a newly watched repo), and, where the owner turned on `merge_code_fixes`, small tested code fixes a separate read-only review session passed, whose named test checks are green; a code fix whose tests then fail on the default branch is reverted by git alone and code merges pause. Everything else still stops. |
 | What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
+| When a person is needed | `issue.py escalate` (a session, or `status ... stuck`, or the poll after a revert) posts a brief as its own comment, labels the issue `needs-human`, assigns the repo's `escalate_to` logins and sets the stage to `stuck`, with status words that say who was assigned and whether a Teams message is on its way. With a `teams_webhook` set, it queues a Teams message on this Mac, once the stage is recorded and only when the issue was not already stuck; the background check sends it, up to one poll interval later and not while it is off. The message is the repo, the issue's title (defanged, without `[ ] ( ) < >`, 200 characters at most) and its link, never the issue's text, the brief or a log. A failed send (a redirect included) stays queued and is given up after 12 tries; a session never contacts Teams. The address is never printed or logged, and the secret check refuses text that holds it as written: a net, not a wall. `needs-human` comes off when the stage moves on. |
 | The record | The issue. In full permission, where the project has a `/backlog-it` board, a card that names the issue is filed too. |
 | Lessons | One library on the Mac (`~/.claude/issue-it/lessons.jsonl`), tagged by repo. The user confirms or ignores each; only confirmed ones guide a session. Nothing learned is written to GitHub. |
 
@@ -28,9 +29,10 @@ Repo (public, nothing private in it):
 
 The user's own data, never read, written, moved or removed by the installer:
 
-    ~/.claude/issue-it/config.json   (mode 600: watched repos, their local path, added logins, settings)
+    ~/.claude/issue-it/config.json   (mode 600: watched repos, their local path, added logins, settings, the
+                                      Teams address)
     ~/.claude/issue-it/state/        (mode 700: cursors, problems, the lock, batch files, logs, the pull
-                                      request and branch made for each issue)
+                                      request and branch made for each issue, queued Teams messages)
     ~/.local/share/issue-it/work/    (the session copies; outside ~/.claude, where a session could not edit files)
     ~/.claude/issue-it/lessons.jsonl
 
@@ -133,7 +135,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
 ## Stages
 
 `looking` -> `needs-answer` (a question is waiting) -> `cause-found` -> `fix-ready` (PR linked) ->
-`done` | `nothing-wrong` | `stuck`. Labels are `issue-it:<stage>`.
+`done` | `nothing-wrong` | `stuck`. Labels are `issue-it:<stage>`, plus `needs-human` while it is `stuck`.
 
 ## Commands
 
@@ -142,6 +144,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
     /issue-it unwatch <owner/repo>
     /issue-it trust <owner/repo> add|remove|list [login]
     /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full
+    /issue-it set <owner/repo> escalate_to <login> ... | teams_webhook <address>|none
     /issue-it on | off            the background job (macOS launchd)
     /issue-it poll [--dry-run]    one pass now
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session

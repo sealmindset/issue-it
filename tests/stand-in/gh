@@ -4,7 +4,8 @@ $GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" without the query string
 way GitHub does (since, state, branch, status, created, role, per_page, page; --paginate --slurp gives every
 page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
 calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
-`gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels."""
+`gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels; an assignees POST
+with no route answers that every login was assigned."""
 import json
 import os
 import signal
@@ -122,6 +123,8 @@ elif method == "POST" and parts[-1] == "labels":
     lst = routes.setdefault(f"GET {base}", [])
     lst += [{"name": n} for n in body["labels"] if {"name": n} not in lst]
     out = lst
+elif method == "POST" and parts[-1] == "assignees":     # GitHub answers with the issue and who is assigned now
+    out = {"assignees": [{"login": x} for x in body["assignees"]]}
 elif method == "DELETE" and parts[-2] == "labels":
     k = f"GET {'/'.join(parts[:-1])}"
     routes[k] = [x for x in routes.get(k, []) if x["name"] != unquote(parts[-1])]
