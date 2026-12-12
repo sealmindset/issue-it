@@ -2,7 +2,7 @@
 id: E02-S3
 title: Escalate to a human, on GitHub and in Teams
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P1
 size: M
@@ -10,6 +10,7 @@ parent: E02
 files: [support/scripts/issue.py, commands/issue-it.md, tests/test_issue.py, support/references/permissions.md]
 created: 2026-12-12
 updated: 2026-12-12
+pr: 19
 ---
 
 ## Goal -- the outcome we want
