@@ -2,7 +2,7 @@
 id: E01-S1
 title: Let watch use a named remote of the checkout instead of only origin
 type: story
-status: backlog
+status: in-progress
 category: watch
 priority: P3
 size: M
