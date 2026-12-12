@@ -2202,6 +2202,7 @@ class Method(unittest.TestCase):
                       "no incident report, card, memory or `CLAUDE.md` change in the commit",
                       "no pull request or post anywhere but this issue's", "Every rule under Never holds",
                       "never stop to wait for a pick", "take the option it recommends",
+                      "don't take it", "weakens a test, a check or a guard",
                       "File no card on a board inside this copy", "step 10 is still yours"):
             self.assertIn(limit, para, limit)
         self.assertIn("prints a board outside this copy", self.flat)

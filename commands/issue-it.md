@@ -208,16 +208,18 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
    In full permission, if `/resolve-it` is installed, run `/resolve-it` on the issue: it carries out steps 5
    and 6 with its own helpers. Where it and this playbook differ, this playbook wins, whatever autonomy level
    it settles on and whatever the project's `CLAUDE.md` allows:
-   - It stops after its review. Its "ship" is steps 7 to 9 here, and step 10 is still yours: commit, push and pull request only through
-     `issue.py`. Never deploy, release or merge. Don't wait for the merge or check a live system after it:
-     say in the result what the owner should see once it is merged.
+   - It stops after its review. Its "ship" is steps 7 to 9 here: commit, push and pull request only through
+     `issue.py` (step 10 is still yours). Never deploy, release or merge. Don't wait for the merge or check a
+     live system after it: say in the result what the owner should see once it is merged.
    - Nobody is there to answer. Never use AskUserQuestion and never stop to wait for a pick: where a skill
-     would ask, take the option it recommends and say so in the pull request. A real question goes through
-     `issue.py ask` (step 3), and no answer is never a yes.
+     would ask, take the option it recommends and say so in the pull request (in the result, if there is
+     none). If that option breaks a rule here or under Never, or weakens a test, a check or a guard, don't take
+     it: take the choice that does the least inside these rules and name the one you turned down. A real
+     question goes through `issue.py ask` (step 3), and no answer is never a yes.
    - Its drafts for the person are never sent: your result in step 9 is the only word to them.
    - Its records stay off GitHub: no incident report, card, memory or `CLAUDE.md` change in the commit, and
      no pull request or post anywhere but this issue's. Prevention the fix does not need is named in the
-     result, not built. File no card on a board inside this copy, for the same reason.
+     result, not built. File no card on a board inside this copy: it would go into the commit.
    - Every rule under Never holds.
 
    In restricted permission installed skills don't load, so follow the steps above yourself.
