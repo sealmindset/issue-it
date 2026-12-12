@@ -41,6 +41,8 @@ while i < len(a):
     else:
         path = a[i]
     i += 1
+if host is None and os.environ.get("GH_HOST", "github.com") != "github.com":
+    host = os.environ["GH_HOST"]
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
     f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}
                        | ({"host": host} if host else {})) + "\n")

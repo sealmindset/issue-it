@@ -2195,6 +2195,42 @@ class NamedRemote(Base):
         users = [c.get("host") for c in self.calls() if c["path"] == "user"]
         self.assertEqual(sorted(users, key=str), [None, GHE])
 
+    def test_watching_again_never_moves_a_repo_to_another_host(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        before = json.dumps(self.repos())
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/app.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"is watched on {GHE}", r.stdout)
+        self.assertIn("unwatch", r.stdout)
+        self.assertEqual(json.dumps(self.repos()), before)
+
+    def test_a_remote_that_is_not_the_repo_makes_no_call_to_its_host(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "git@gitlab.com:rob/mirror.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of rob/app", r.stdout)
+        self.assertTrue(all("host" not in c for c in self.calls()))
+
+    def test_a_gh_host_in_the_shell_does_not_redirect_a_github_com_repo(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.poll_one()
+        self.wait_claude()
+        before = len(self.calls())
+        self.run_it("poll", env=dict(self.env, GH_HOST=GHE))
+        self.assertTrue(self.calls()[before:])
+        self.assertTrue(all("host" not in c for c in self.calls()[before:]))
+
+    def test_a_failed_who_am_i_is_asked_once_per_host(self):
+        self.add_repo("rob/two", "rob", "User", rid=101)
+        self.config({"rob/app": {}, "rob/two": {}})
+        self.routes["GET user"] = {"__fail__": "HTTP 401"}
+        out = self.run_it("poll").stdout
+        self.assertEqual(out.count("FAILED to read the signed-in user on github.com"), 2)
+        self.assertEqual(len([c for c in self.calls() if c["path"] == "user"]), 1)
+
     def test_a_url_is_accepted_only_for_its_own_host(self):
         ok = self.rules().github_url_ok
         for url in (f"https://{GHE}/rob/app.git", f"git@{GHE}:rob/app", f"ssh://git@{GHE}/rob/app.git"):
@@ -2204,11 +2240,13 @@ class NamedRemote(Base):
                     f"https://x{GHE}/rob/app", f"https://{GHE}:8443/rob/app", f"https://{GHE}/rob/app2"):
             self.assertFalse(ok(url, "rob/app", GHE), url)
         self.assertTrue(ok("https://github.com/rob/app.git", "rob/app"))
+        self.assertTrue(ok("https://GitHub.com/Rob/App.git", "rob/app"))
+        self.assertFalse(ok("https://g\u0131thub.com/rob/app", "rob/app"))     # a dotless i is not an i
         host = self.rules().url_host
         self.assertEqual(host(f"git@{GHE}:rob/app"), GHE)
         self.assertEqual(host("https://github.com/rob/app"), "github.com")
         for bad in (None, "", "/srv/app.git", "file:///x/y", "https://user:pw@h.com/rob/app", "https://-h.com/a/b",
-                    "https://h.com:8443/rob/app"):
+                    "https://h.com:8443/rob/app", "git@github-work:rob/app"):
             self.assertIsNone(host(bad), bad)
 
 

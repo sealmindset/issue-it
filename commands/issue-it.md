@@ -85,6 +85,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   - Exit 1 with "is not a copy of": that remote of the folder (origin unless `--remote` named another) is another
     repo, or the remote doesn't exist. Ask which folder holds this repo, or which of its remotes names it
     (`git remote -v` there). Watching again keeps the remote it was given; `--remote origin` goes back to origin.
+  - Exit 1 with "is watched on": the remote now names the repo on another host. Say what it printed: people are
+    trusted by their id, which differs between hosts. Only the owner moves it: `unwatch`, then `watch`.
   - On a GitHub Enterprise host, `gh` must be signed in to that host first. If the watch fails reading the repo
     there, say to run `gh auth login --hostname <host>` and watch again.
   - Exit 1 with "watch again to accept": something about the repo, its owner or a trusted login changed on

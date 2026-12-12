@@ -12,6 +12,11 @@ Watch a repo through any remote of your checkout, on github.com or a GitHub Ente
 - A GitHub Enterprise host: every `gh` call for that repo goes to it (`--hostname`), the session's own calls
   included (`GH_HOST`); repos on github.com call `gh` exactly as before, and one repo's host never carries into
   the next. Who you are is read per host. Sign `gh` in to the host first.
+- Watching again never moves a repo to another host: people are trusted by their id, and a login on one host may
+  be someone else on another. It is refused; `unwatch`, then `watch`, moves it.
+- No call goes to a remote's host unless that remote names the repo there: a GitLab or other mirror as `origin` is
+  refused as "not a copy", with no call to it. A `GH_HOST` set in your shell no longer redirects a github.com repo.
+- Fixed: the URL check accepted a lookalike letter (`gıthub.com`, a dotless i) as `github.com`.
 - Repos watched before keep working unchanged: no remote or host stored means `origin` on github.com.
 - `issue.py problem list` now says "Nothing is being worked right now." when there is nothing to show, instead
   of printing nothing.

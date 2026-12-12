@@ -75,7 +75,7 @@ REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-_HOST = rf"{_LABEL}(?:\.{_LABEL})*"
+_HOST = rf"{_LABEL}(?:\.{_LABEL})+"     # a dot: an ssh alias such as github-work is not a host
 URL_HOST_RE = re.compile(rf"^(?:https://({_HOST})/|git@({_HOST}):|ssh://git@({_HOST})/)")
 DEFAULT_HOST = "github.com"
 HOST = DEFAULT_HOST     # the GitHub host gh() talks to: set from the repo being worked on, before any call
@@ -257,7 +257,7 @@ def gh(path, method="GET", body=None, paginate=False, fields=()):
     if body is not None:
         args += ["--input", "-"]
     try:
-        r = subprocess.run(args, input=json.dumps(body) if body is not None else None,
+        r = subprocess.run(args, input=json.dumps(body) if body is not None else None, env={**os.environ, "GH_HOST": HOST},
                            capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise GhError(f"{method} {path.split('?')[0]}: {type(e).__name__}")
@@ -342,7 +342,15 @@ def cmd_watch(repo, path, flag, remote=None):
     p = Path(path).expanduser().resolve()
     name = remote or cfg["repos"].get(repo, {}).get("remote", "origin")     # watching again keeps the remote
     url = remote_url(p, name) if p.is_dir() else None
-    host = url_host(url) or DEFAULT_HOST
+    host = url_host(url)
+    if not (host and github_url_ok(url, repo, host)):   # no call goes to a host unless the remote names the repo there
+        host = DEFAULT_HOST
+    old = cfg["repos"].get(repo, {}).get("host", DEFAULT_HOST)
+    if repo in cfg["repos"] and host != old:
+        print(f"{repo} is watched on {old}, and this remote names it on {host}. People are trusted by their id on "
+              f"{old}; a login there may be someone else on {host}. Nothing changed. To move it, run "
+              f"issue.py unwatch {repo}, then watch it again")
+        return 1
     use_host({"host": host})
     info = gh(f"repos/{repo}")
     login = me()
@@ -681,7 +689,7 @@ def url_host(url):
 def github_url_ok(url, repo, host=DEFAULT_HOST):
     owner, name, h = (re.escape(x) for x in (*repo.split("/"), host))
     pat = rf"^(https://{h}/|git@{h}:|ssh://git@{h}/){owner}/{name}(\.git)?$"
-    return bool(url) and re.match(pat, url, re.I) is not None
+    return bool(url) and re.match(pat, url, re.I | re.A) is not None     # re.A: "gıthub.com" is not github.com
 
 
 def fresh_copy(repo, rc, info):
@@ -1186,7 +1194,9 @@ def cmd_poll(dry):
             if host not in logins:
                 logins[host] = me()
         except GhError as e:
-            print(f"{repo}: FAILED to read the signed-in user on {host}, nothing was done: {e}")
+            logins[host] = e                    # asked once per host: a failure is not retried for every repo
+        if isinstance(logins[host], GhError):
+            print(f"{repo}: FAILED to read the signed-in user on {host}, nothing was done: {logins[host]}")
             rcode = 1
             continue
         try:
