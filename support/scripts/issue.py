@@ -12,7 +12,9 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py set <owner/repo> test_commands "<cmd>" ...       commands a restricted session may run (none clears)
   issue.py set <owner/repo> permission restricted|full [--i-understand]
   issue.py set <owner/repo> test_checks "<check>" ...       the CI checks that run the tests (a code fix needs them green)
-  issue.py set <owner/repo> merge_code_fixes on|off         let the poll merge small tested code fixes (off by default)
+  issue.py set <owner/repo> merge_code_fixes on|off [--i-understand]
+                                                   let the poll merge small tested code fixes (off by default)
+  issue.py set <owner/repo> merge_low_risk on|off           let the poll merge low-risk documents (on for new watches)
   issue.py poll [--dry-run]                        one pass over every watched repo
   issue.py thread <owner/repo> <n>                 the issue and its comments from trusted logins only (JSON)
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
@@ -501,6 +503,9 @@ def cmd_set(repo, key, values, understood):
               "on pushes to the default branch, where a merged fix is watched; make them required in its branch "
               "protection too")
     elif key == "merge_code_fixes" and values in (["on"], ["off"]):
+        if values == ["on"] and not understood:
+            print(f"{CODE_MERGE_WARNING}\nTo accept that, run: issue.py set {repo} merge_code_fixes on --i-understand")
+            return 1
         rc["merge_code_fixes"] = values == ["on"]
         rc.pop("code_merge_paused", None)          # turning it on (or off) is the owner's answer to a pause
         if values == ["on"]:                       # and to a merged fix main never gave a result for
@@ -516,9 +521,13 @@ def cmd_set(repo, key, values, understood):
         print(f"{repo}: code fixes {'merge without you when every rule in low-risk.md holds' if values == ['on'] else 'wait for you'}")
         if values == ["on"]:
             print(CODE_MERGE_WARNING)
+    elif key == "merge_low_risk" and values in (["on"], ["off"]):
+        rc["merge_low_risk"] = values == ["on"]
+        print(f"{repo}: low-risk pull requests " + ("merge without you when every rule in low-risk.md holds; that "
+              "needs full permission" if values == ["on"] else "wait for you"))
     else:
         raise Refused("usage: set <owner/repo> test_commands \"<cmd>\" ... | test_checks \"<check name>\" ... | "
-                      "permission restricted|full | merge_code_fixes on|off")
+                      "permission restricted|full | merge_code_fixes on|off | merge_low_risk on|off")
     write_json(CONFIG, cfg)
     log(f"set-{key}", repo)
     return 0
@@ -1942,6 +1951,8 @@ def main(argv):
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
         return usage()
     rest = pos[1:]
+    if cmd == "set" and flags and rest[1:] not in (["permission", "full"], ["merge_code_fixes", "on"]):
+        return usage()          # --i-understand only where there is something to understand
 
     def repo_arg(i=0):
         if len(rest) <= i or not REPO_RE.match(rest[i]):
@@ -1980,7 +1991,7 @@ def main(argv):
                 raise Refused("that is not a GitHub login")
             return cmd_trust(repo_arg(), rest[1], rest[2])
         if cmd == "set" and len(rest) >= 2 and rest[1] in ("test_commands", "test_checks", "permission",
-                                                           "merge_code_fixes"):
+                                                           "merge_code_fixes", "merge_low_risk"):
             return cmd_set(repo_arg(), rest[1], rest[2:], bool(flags))
         if cmd == "poll" and not rest:
             return cmd_poll(bool(flags))

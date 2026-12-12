@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 -- 2026-12-12
 
+The merge settings do what the text says, and both have a command.
+
+- `issue.py set <owner/repo> merge_code_fixes on` now changes nothing by itself: it prints what that allows and
+  the command to accept it, `... merge_code_fixes on --i-understand`, as `permission full` does. With the flag it
+  works as before, ending a pause and letting a stalled fix go. `off` needs no flag.
+- New: `issue.py set <owner/repo> merge_low_risk on|off`, with one line saying what it means. Before, the only way
+  was to edit the config by hand. No flag for `on`: it merges only in full permission, whose own warning
+  already says so, and it is on for every newly watched repo.
+- `--i-understand` is refused where it means nothing: anything but `set ... permission full` and
+  `set ... merge_code_fixes on`.
+- A woken session can't change either setting, as with every other one.
 - Fixed: `lessons.py` looked for session copies in the old folder, from before 0.2.0. Run from inside a copy,
   it now refuses `confirm`, `ignore` and `undo` and stores the copy's repo with `add`, as `issue.py` always has.
   A woken session was already caught by `ISSUE_IT_SESSION`; this is the second check, for a copy without it.

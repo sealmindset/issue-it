@@ -85,10 +85,11 @@ Otherwise, the answer is **code-fix** only when all of these hold. The first one
 Sessions never merge. The background check does, at a poll, and only when every one of these holds. The script
 reads each one from GitHub or this Mac; no model judges any of them at merge time.
 
-1. The repo allows it. For **low-risk**: `merge_low_risk: true` for it in `~/.claude/issue-it/config.json`. A
-   newly watched repo starts with it on; set it to `false` there to keep every merge for a person. A repo already
-   watched keeps the value it had. For **code-fix**: `merge_code_fixes: true`, which is off for every repo until
-   you run `issue.py set <repo> merge_code_fixes on`; and code merges are not paused after a revert (below).
+1. The repo allows it. For **low-risk**: `merge_low_risk` is on. A newly watched repo starts with it on;
+   `issue.py set <repo> merge_low_risk off` keeps every merge for a person, and `on` turns it back on. A repo
+   already watched keeps the value it had. For **code-fix**: `merge_code_fixes` is on, which it is for no repo
+   until you run `issue.py set <repo> merge_code_fixes on --i-understand` (without the flag it prints what that
+   allows and changes nothing); and code merges are not paused after a revert (below).
 2. The repo's permission is `full`. Turning `full` on is the only other yes this takes: the warning
    `set ... permission full` prints says so.
 3. It is a pull request this skill opened, from its own branch in the same repo, against the default branch, not
@@ -143,8 +144,8 @@ succeeds there, the fix is settled. When one fails there:
 
 1. It makes a revert of that commit with git alone, no model, in a fresh copy, pushes it to
    `issue-it/<n>-revert-<pr>` and opens a pull request for it. The copy is removed afterwards.
-2. Code merges pause for that repo (`code_merge_paused` in the config), until you run `set ... merge_code_fixes on`
-   again.
+2. Code merges pause for that repo (`code_merge_paused` in the config), until you run
+   `set ... merge_code_fixes on --i-understand` again.
 3. It reopens the issue, says why on it, and marks it `stuck`. A failed run on the reverted commit wakes no session.
 4. It squash-merges the revert once it is still at the commit it made, current, `clean` and green, including the
    `test_checks`. A revert a person changed or closed is theirs. One left behind the default branch is reported
@@ -154,7 +155,7 @@ succeeds there, the fix is settled. When one fails there:
 A failed run is one that ended `failure`, `timed_out` or `startup_failure`, in any run of a named check, even if
 another run of the same name passed. `cancelled` or `skipped` is no result. If the named checks give no result on
 the default branch for 6 hours, the poll says so with a FAILED line at every poll, and code fixes keep waiting;
-`set ... merge_code_fixes on` lets that one go.
+`set ... merge_code_fixes on --i-understand` lets that one go.
 
 If the revert can't be made (it conflicts), it stops: code merges pause, the issue says the owner is undoing it,
 and the poll prints FAILED. Inside a session,
