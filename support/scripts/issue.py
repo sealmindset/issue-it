@@ -12,7 +12,9 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py set <owner/repo> test_commands "<cmd>" ...       commands a restricted session may run (none clears)
   issue.py set <owner/repo> permission restricted|full [--i-understand]
   issue.py set <owner/repo> test_checks "<check>" ...       the CI checks that run the tests (a code fix needs them green)
-  issue.py set <owner/repo> merge_code_fixes on|off         let the poll merge small tested code fixes (off by default)
+  issue.py set <owner/repo> merge_code_fixes on|off [--i-understand]
+                                                   let the poll merge small tested code fixes (off by default)
+  issue.py set <owner/repo> merge_low_risk on|off           let the poll merge low-risk documents (on for new watches)
   issue.py poll [--dry-run]                        one pass over every watched repo
   issue.py thread <owner/repo> <n>                 the issue and its comments from trusted logins only (JSON)
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
@@ -89,8 +91,9 @@ STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main bran
 FULL_WARNING = "Every trusted person, and anyone whose words they paste, can run anything on this computer " \
                "with your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull " \
                "requests on this repo without asking you."
-CODE_MERGE_WARNING = "A small, tested code fix can now reach the default branch with no person reading it. If its " \
-                     "test check then fails there, the background check reverts it and pauses code merges here."
+CODE_MERGE_WARNING = "With this on, a small, tested code fix can reach the default branch with no person reading " \
+                     "it. If its test check then fails there, the background check reverts it and pauses code " \
+                     "merges here."
 ZERO_WIDTH = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 ODD_DASH = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 # A comment, commit or pull request must never carry a credential. A cheap net, not a scanner. Prefixes need a
@@ -501,6 +504,9 @@ def cmd_set(repo, key, values, understood):
               "on pushes to the default branch, where a merged fix is watched; make them required in its branch "
               "protection too")
     elif key == "merge_code_fixes" and values in (["on"], ["off"]):
+        if values == ["on"] and not understood:
+            print(f"{CODE_MERGE_WARNING}\nTo accept that, run: issue.py set {repo} merge_code_fixes on --i-understand")
+            return 1
         rc["merge_code_fixes"] = values == ["on"]
         rc.pop("code_merge_paused", None)          # turning it on (or off) is the owner's answer to a pause
         if values == ["on"]:                       # and to a merged fix main never gave a result for
@@ -513,12 +519,26 @@ def cmd_set(repo, key, values, understood):
                     print(f"{repo}: no longer waiting on main's result for pull request #{m['pr']}")
             write_json(merged_file(repo), merged)
             lk.close()
-        print(f"{repo}: code fixes {'merge without you when every rule in low-risk.md holds' if values == ['on'] else 'wait for you'}")
+        if values == ["off"]:
+            print(f"{repo}: code fixes wait for you")
+        elif rc.get("permission") == "full":
+            print(f"{repo}: code fixes merge without you from the next check, when every rule in low-risk.md holds")
+        else:
+            print(f"{repo}: merge_code_fixes is on, but it does nothing until this repo has full permission")
         if values == ["on"]:
             print(CODE_MERGE_WARNING)
+    elif key == "merge_low_risk" and values in (["on"], ["off"]):
+        rc["merge_low_risk"] = values == ["on"]
+        if values == ["off"]:
+            print(f"{repo}: low-risk pull requests wait for you")
+        elif rc.get("permission") == "full":
+            print(f"{repo}: low-risk pull requests merge without you from the next check, when every rule in "
+                  "low-risk.md holds")
+        else:
+            print(f"{repo}: merge_low_risk is on, but it does nothing until this repo has full permission")
     else:
         raise Refused("usage: set <owner/repo> test_commands \"<cmd>\" ... | test_checks \"<check name>\" ... | "
-                      "permission restricted|full | merge_code_fixes on|off")
+                      "permission restricted|full | merge_code_fixes on|off | merge_low_risk on|off")
     write_json(CONFIG, cfg)
     log(f"set-{key}", repo)
     return 0
@@ -1601,7 +1621,7 @@ def revert(repo, rc, info, m):
                 f"{info['default_branch']} afterwards, a check it must pass failed ({names}), so this undoes it. "
                 f"The background check merges this revert once its checks are green.\n\n"
                 f"Code fixes stop merging on their own here until you run "
-                f"`issue.py set {repo} merge_code_fixes on`.\n\n<sub>Written by {version()}</sub>"}) or {}
+                f"`issue.py set {repo} merge_code_fixes on` and accept its warning.\n\n<sub>Written by {version()}</sub>"}) or {}
     return {"state": "reverting", "revert_pr": pr.get("number"), "revert_branch": branch, "revert_sha": sha,
             "revert_at": time.time()}
 
@@ -1633,7 +1653,8 @@ def watch_merged(repo, rc, cfg, info, dry):
                     failed.append(f"FAILED: pull request #{m['pr']}, merged as a code fix, has no result on "
                                   f"{info['default_branch']} from {', '.join(rc.get('test_checks') or ['its test checks'])} "
                                   f"after {int(hours)} hours, so code fixes wait. Make those checks run on pushes to "
-                                  f"{info['default_branch']}, or run `issue.py set {repo} merge_code_fixes on` to let it go")
+                                  f"{info['default_branch']}, or run `issue.py set {repo} merge_code_fixes on` and "
+                                  "accept its warning to let it go")
                 continue
             undoing.add(m["sha"])
             if dry:
@@ -1942,6 +1963,10 @@ def main(argv):
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
         return usage()
     rest = pos[1:]
+    if cmd == "set" and flags and rest[1:] not in (["permission", "full"], ["merge_code_fixes", "on"]):
+        print("refused: --i-understand goes only with issue.py set <owner/repo> permission full or merge_code_fixes "
+              "on; nothing changed", file=sys.stderr)
+        return 1
 
     def repo_arg(i=0):
         if len(rest) <= i or not REPO_RE.match(rest[i]):
@@ -1980,7 +2005,7 @@ def main(argv):
                 raise Refused("that is not a GitHub login")
             return cmd_trust(repo_arg(), rest[1], rest[2])
         if cmd == "set" and len(rest) >= 2 and rest[1] in ("test_commands", "test_checks", "permission",
-                                                           "merge_code_fixes"):
+                                                           "merge_code_fixes", "merge_low_risk"):
             return cmd_set(repo_arg(), rest[1], rest[2:], bool(flags))
         if cmd == "poll" and not rest:
             return cmd_poll(bool(flags))

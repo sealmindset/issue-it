@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 -- 2026-12-12
 
+The merge settings do what the text says, and both have a command.
+
+- `issue.py set <owner/repo> merge_code_fixes on` now changes nothing by itself: it prints what that allows and
+  the command to accept it, `... merge_code_fixes on --i-understand`, as `permission full` does. With the flag it
+  works as before, ending a pause and letting a stalled fix go, and says which case the repo is in: merges from
+  the next check in full permission, does nothing until the repo has it otherwise. `off` needs no flag.
+- The code-merge warning now reads true before and after: "With this on, a small, tested code fix can reach the
+  default branch with no person reading it." It said "can now reach", even when nothing had changed.
+- New: `issue.py set <owner/repo> merge_low_risk on|off`, with one line saying what it means for that repo: `on`
+  merges from the next check in full permission, and does nothing until the repo has it otherwise. Before, the
+  only way was to edit the config by hand. No flag for `on`: it merges only in full permission, whose own
+  warning already says so, and it is on for every newly watched repo.
+- `--i-understand` is refused where it means nothing, with one line saying why: it goes only with
+  `set ... permission full` and `set ... merge_code_fixes on`.
+- The revert pull request and the FAILED line about a fix with no result now say to run `merge_code_fixes on`
+  and accept its warning.
+- A woken session can't change either setting, as with every other one.
 - Fixed: `lessons.py` looked for session copies in the old folder, from before 0.2.0. Run from inside a copy,
   it now refuses `confirm`, `ignore` and `undo` and stores the copy's repo with `add`, as `issue.py` always has.
   A woken session was already caught by `ISSUE_IT_SESSION`; this is the second check, for a copy without it.

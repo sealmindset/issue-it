@@ -1,7 +1,7 @@
 ---
 name: issue-it
 description: "Work GitHub issues on the repos you watch, from your own Mac. A background job checks GitHub every few minutes; when a trusted person opens an issue or comments on one, it wakes a Claude Code session in a fresh copy of that repo. The session asks a short question if it needs one, finds the cause, fixes it test-first, opens a pull request that says 'Fixes #n', and reports back on the issue in plain words. It stops at the open pull request. People you don't trust never reach the model. Use when the user runs /issue-it, or asks to watch a repo's issues, to trust someone on a repo, to turn the issue watcher on or off, or to work one GitHub issue now."
-argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|permission ... | on | off | poll [--dry-run] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
+argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|test_checks|permission|merge_code_fixes|merge_low_risk ... | on | off | poll [--dry-run] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
 allowed-tools:
   - Read
   - Write
@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.6.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.7.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -44,7 +44,8 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it set <owner/repo> test_commands "<cmd>" ...` | The test commands a session may run there (for example `"npm test"`) |
 | `/issue-it set <owner/repo> permission restricted\|full` | How much a session may do there (restricted is the default) |
 | `/issue-it set <owner/repo> test_checks "<check>" ...` | The CI checks that run the tests there. A code fix merges only when each is green |
-| `/issue-it set <owner/repo> merge_code_fixes on\|off` | Let the background check merge small, tested code fixes there (off by default) |
+| `/issue-it set <owner/repo> merge_code_fixes on\|off` | Let the background check merge small, tested code fixes there (off by default). Turning it on asks you first |
+| `/issue-it set <owner/repo> merge_low_risk on\|off` | Let the background check merge low-risk documents there, in full permission only (on for a newly watched repo) |
 | `/issue-it on` / `off` | Turn the background check on or off (macOS only) |
 | `/issue-it poll [--dry-run]` | Check GitHub once now. `--dry-run` says what it would do and does nothing |
 | `/issue-it <issue link or owner/repo#n>` | Work one issue now, in this session |
@@ -106,11 +107,17 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   code fix merges on their green, and a secret scan or a lint check proves nothing about the tests. They must also
   run on pushes to the default branch, where a merged fix is watched, and are best made required in its branch
   protection.
-- **set merge_code_fixes on**: before running it, say what it allows, in plain words: a small code fix with its
-  test (`references/low-risk.md`), reviewed by a separate read-only session, merged with nobody reading it, and
+- **set merge_code_fixes on**: run `issue.py set <repo> merge_code_fixes on`. It changes nothing and prints a
+  warning. Show it, and say what it allows, in plain words: a small code fix with its test
+  (`references/low-risk.md`), reviewed by a separate read-only session, merged with nobody reading it, and
   reverted with code merges paused if its test checks then fail on the default branch. Ask with one select:
-  **Keep code fixes for me** or **Merge code fixes**. Only on **Merge code fixes** run it. Running it also ends a
-  pause after a revert; say so when there was one. `off` needs no question.
+  **Keep code fixes for me** or **Merge code fixes**. Only on **Merge code fixes** run it again with
+  `--i-understand`. Never add that flag yourself. Pass on the line it prints: it says whether code fixes merge from
+  the next check or nothing happens until the repo has full permission. Running it also ends a pause after a
+  revert; say so when there was one. `off` needs no question and no flag.
+- **set merge_low_risk on|off**: run it and pass on the line it prints. `off` keeps every merge for the owner.
+  `on` says whether low-risk documents merge from the next check or nothing happens until the repo has full
+  permission, which has its own warning.
 - **set permission full**: show the warning `issue.py set <repo> permission full` prints, and what it means
   (`permissions.md`). Ask with one select: **Keep restricted** or **Allow full**. Only on **Allow full** run it
   again with `--i-understand`. Never add that flag yourself.

@@ -91,7 +91,7 @@ tightened as follows. `support/references/permissions.md` is the full account of
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
   written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
   restricted mode, so the session follows the playbook's own steps. `full` is `bypassPermissions` and needs
-  `--i-understand`.
+  `--i-understand`, and so does `merge_code_fixes on`.
 - **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`,
   `push` and `pr`, inside a copy, with git hooks off. A branch is `issue-it/<n>-<words>`, never forced: new, or the
   one this skill already pushed for that issue, as a fast-forward. `push` refuses merge commits, binary files and

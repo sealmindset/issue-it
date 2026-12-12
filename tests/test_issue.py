@@ -1017,7 +1017,9 @@ class Commands(Base):
         copy.mkdir(parents=True)
         attempts = [["watch", "rob/app", str(self.checkout)], ["unwatch", "rob/app"], ["trust", "rob/app", "add", "rob"],
                     ["trust", "rob/app", "remove", "friend"], ["set", "rob/app", "permission", "full", "--i-understand"],
-                    ["set", "rob/app", "test_commands", "bash"], ["schedule", "on"], ["schedule", "status"], ["poll"]]
+                    ["set", "rob/app", "test_commands", "bash"], ["set", "rob/app", "merge_low_risk", "off"],
+                    ["set", "rob/app", "merge_code_fixes", "on", "--i-understand"], ["schedule", "on"],
+                    ["schedule", "status"], ["poll"]]
         for how in ("env", "cwd"):
             for args in attempts:
                 env = dict(self.env, ISSUE_IT_SESSION="1") if how == "env" else self.env
@@ -1895,9 +1897,68 @@ class CodeFix(Base):
         [b] = self.batches()
         self.assertEqual([e["kind"] for e in json.loads(b.read_text())["events"]], ["issue"])
 
+    def test_merge_code_fixes_on_needs_i_understand_and_without_it_changes_nothing(self):
+        self.ready(code_merge_paused=True, merge_code_fixes=False)
+        self.watching([], at=time.time() - 7 * 3600)
+        before = (self.home / "config.json").read_bytes(), self.merged()
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("with no person reading it", r.stdout)
+        self.assertNotIn("can now", r.stdout)                          # nothing changed: the warning says "with this on"
+        self.assertIn("With this on,", r.stdout)
+        self.assertIn("To accept that, run: issue.py set rob/app merge_code_fixes on --i-understand", r.stdout)
+        self.assertEqual(((self.home / "config.json").read_bytes(), self.merged()), before)   # pause and watch kept
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on", "--i-understand")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("with no person reading it", r.stdout)
+        self.assertIn("rob/app: code fixes merge without you from the next check, when every rule in low-risk.md "
+                      "holds", r.stdout)                                # this repo is in full permission
+        self.assertEqual(self.merged()[0]["state"], "released")
+        self.assertEqual(self.run_it("set", "rob/app", "permission", "restricted").returncode, 0)
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on", "--i-understand")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rob/app: merge_code_fixes is on, but it does nothing until this repo has full permission",
+                      r.stdout)
+        self.run_it("set", "rob/app", "permission", "full", "--i-understand")
+        self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_code_fixes"], True)
+        self.assertEqual(self.run_it("set", "rob/app", "merge_code_fixes", "off").returncode, 0)   # off: no flag
+        for args in (["merge_code_fixes", "off", "--i-understand"], ["permission", "restricted", "--i-understand"],
+                     ["test_commands", "npm test", "--i-understand"], ["test_checks", "tests", "--i-understand"],
+                     ["merge_low_risk", "on", "--i-understand"], ["merge_low_risk", "off", "--i-understand"]):
+            before = (self.home / "config.json").read_bytes()
+            r = self.run_it("set", "rob/app", *args)
+            self.assertEqual(r.returncode, 1, args)                   # the flag where it means nothing
+            self.assertEqual(r.stderr.strip().splitlines(), ["refused: --i-understand goes only with issue.py set "
+                                                             "<owner/repo> permission full or merge_code_fixes on; "
+                                                             "nothing changed"], args)
+            self.assertEqual((self.home / "config.json").read_bytes(), before, args)
+
+    def test_set_merge_low_risk_on_and_off_says_what_it_means(self):
+        rc = lambda: json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]  # noqa: E731
+        r = self.run_it("set", "rob/app", "merge_low_risk", "off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIs(rc()["merge_low_risk"], False)
+        self.assertIn("wait for you", r.stdout)
+        r = self.run_it("set", "rob/app", "merge_low_risk", "on")              # this repo is in full permission
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIs(rc()["merge_low_risk"], True)
+        self.assertEqual(r.stdout.strip().splitlines(), ["rob/app: low-risk pull requests merge without you from the "
+                                                         "next check, when every rule in low-risk.md holds"])
+        self.assertEqual(self.run_it("set", "rob/app", "permission", "restricted").returncode, 0)
+        r = self.run_it("set", "rob/app", "merge_low_risk", "on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines(), ["rob/app: merge_low_risk is on, but it does nothing until this "
+                                                         "repo has full permission"])
+        for bad in (["maybe"], [], ["on", "off"]):
+            self.assertEqual(self.run_it("set", "rob/app", "merge_low_risk", *bad).returncode, 1, bad)
+        r = self.run_it("set", "rob/app", "merge_low_risk", "off", env=self.sess(3))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("woken session", r.stderr)
+        self.assertIs(rc()["merge_low_risk"], True)
+
     def test_set_turns_code_merges_on_clears_a_pause_and_names_the_test_checks(self):
         self.ready(code_merge_paused=True, merge_code_fixes=False)
-        r = self.run_it("set", "rob/app", "merge_code_fixes", "on")
+        r = self.run_it("set", "rob/app", "merge_code_fixes", "on", "--i-understand")
         self.assertEqual(r.returncode, 0, r.stderr)
         rc = json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
         self.assertIs(rc["merge_code_fixes"], True)
@@ -1985,6 +2046,9 @@ class CodeFix(Base):
         [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
         self.assertEqual((post["body"]["head"], post["body"]["base"]), ("issue-it/3-revert-7", "main"))
         self.assertNotIn(MARK, post["body"]["body"])
+        self.assertIn("Code fixes stop merging on their own here until you run `issue.py set rob/app merge_code_fixes "
+                      "on` and accept its warning.", post["body"]["body"])
+        self.assertNotIn("--i-understand", post["body"]["body"])      # the owner's yes, never written for a model
         rc = json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
         self.assertIs(rc["code_merge_paused"], True)
         self.assertIn({"method": "PATCH", "path": "repos/rob/app/issues/3", "body": {"state": "open"}, "fields": {}},
@@ -2028,9 +2092,11 @@ class CodeFix(Base):
         self.watching([], at=time.time() - 7 * 3600)
         r = self.run_it("poll")
         self.assertIn("no result", r.stdout)
+        self.assertIn("or run `issue.py set rob/app merge_code_fixes on` and accept its warning to let it go", r.stdout)
+        self.assertNotIn("--i-understand", r.stdout)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.merged()[0]["state"], "watching")
-        self.run_it("set", "rob/app", "merge_code_fixes", "on")
+        self.run_it("set", "rob/app", "merge_code_fixes", "on", "--i-understand")
         self.assertEqual(self.merged()[0]["state"], "released")
 
     def test_a_revert_stuck_for_hours_is_reported(self):
