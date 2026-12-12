@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.8.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.9.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |

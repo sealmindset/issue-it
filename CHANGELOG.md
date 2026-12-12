@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.9.0 -- 2026-12-12
+
+A stuck issue now reaches a person, on GitHub and in Teams.
+
+- New: `issue.py escalate <owner/repo> <n>`, with a short brief on stdin (what was found, what it would do, why it
+  stopped, the choices). It posts the brief as its own comment, labels the issue `needs-human`, assigns the
+  people you name, sets the stage to `stuck`, and queues a Teams message when the repo has a Teams address.
+  `status ... stuck` and the background check's own stuck path (after it reverts a code fix) do the same, without
+  the extra comment.
+- New settings, yours only: `issue.py set <owner/repo> escalate_to <login> ...` (no logins: nobody) and
+  `issue.py set <owner/repo> teams_webhook <address>|none`. The address must be `https://` (`http://` only for
+  `127.0.0.1` or `localhost`). A woken session can't change either.
+- Fixed: the status of a stuck issue said "Stuck. The owner has been told.", which was untrue: nothing told
+  anyone. It now names who was assigned, says when a Teams message is on its way, or says it waits for you.
+- `needs-human` comes off when the issue moves to any other stage. Assignees are left as they are.
+- The background check sends the Teams message, never the session, up to one check interval later and not while
+  the background check is off. It holds the repo, the issue's title and its link, nothing from the issue's text,
+  the brief or any log. An address ending `webhook.office.com` gets the older MessageCard; any other gets the
+  Workflows card. A failed send stays queued and says FAILED with the HTTP status or the kind of error only; it is
+  given up after 12 tries. `--dry-run` sends nothing. A message for an issue no longer stuck, or with the address
+  cleared, is dropped.
+- The Teams address never leaves this Mac: `issue.py repos` shows it as `"set"`, no command prints it, it is never
+  logged, and the secret check refuses a comment, pull request, commit or published line that holds it.
+- A session's allow list gains `escalate <repo> ...`, and nothing else. An escalation brief counts toward the 12
+  questions and results a session may post.
+
 ## 0.8.0 -- 2026-12-12
 
 Every session now follows the full fix method, not a short version of it.
