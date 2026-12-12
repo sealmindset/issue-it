@@ -1,5 +1,6 @@
 """issue.py against a stand-in `gh` (tests/stand-in/gh), a stand-in `claude`, and a real temporary git repo.
 No network. The real code path runs: the script is started as a process, exactly as launchd would."""
+import http.server
 import importlib.util
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -325,7 +327,7 @@ class TrustBoundary(Base):
         self.assertFalse([a for a in scripts if a.endswith(".py *)")])     # no wildcard on a whole script
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "issue.py" in a),
                          sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
-                                 "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
+                                 "escalate rob/app *", "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
                                  "check-text", "problem list"]))
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
         for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
@@ -1273,7 +1275,7 @@ class Round3(Base):
         odd = ["\u0663", "\u00b2", "-1", "1e3", "99999999999", "", " ", "rob/app#1", "../x", "\x00"[:0] + "\u202e1",
                "1" * 400, "rob//app", "@x"]
         commands = [["thread", "rob/app", "{}"], ["status", "rob/app", "{}", "looking"], ["ask", "rob/app", "{}"],
-                    ["result", "rob/app", "{}"], ["push", "rob/app", "{}", "x"], ["pr", "rob/app", "{}", "issue-it/1-x"],
+                    ["result", "rob/app", "{}"], ["escalate", "rob/app", "{}"], ["push", "rob/app", "{}", "x"], ["pr", "rob/app", "{}", "issue-it/1-x"],
                     ["lowrisk", "rob/app", "{}"], ["thread", "{}", "1"], ["trust", "rob/app", "add", "{}"],
                     ["set", "rob/app", "{}", "x"], ["watch", "{}"], ["unwatch", "{}"], ["commit", "{}"],
                     ["schedule", "{}"], ["problem", "{}"], ["{}"]]
@@ -2058,6 +2060,24 @@ class CodeFix(Base):
         self.assertEqual((m["state"], m["revert_pr"]), ("reverting", 11))
         self.assertEqual(json.loads((self.home / "state" / "problems.json").read_text())["rob/app#3"]["stage"], "stuck")
 
+    def test_a_reverted_fix_hands_the_issue_to_a_person(self):
+        self.ready(escalate_to=["alice"])
+        sha = self.main_commit()
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [], "POST repos/rob/app/pulls": {"number": 11, "html_url": "u"},
+            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure"}]}})
+        self.write_routes()
+        self.run_it("poll")
+        routes = self.read_routes()
+        self.assertEqual(sorted(x["name"] for x in routes["GET repos/rob/app/issues/3/labels"]),
+                         ["issue-it:stuck", "needs-human"])
+        self.assertIn({"assignees": ["alice"]}, [c["body"] for c in self.calls()
+                                                 if c["path"] == "repos/rob/app/issues/3/assignees"])
+        [status] = [c["body"] for c in routes["GET repos/rob/app/issues/3/comments"] if "issue-it:status" in c["body"]]
+        self.assertIn("Assigned to alice.", status)
+
     def test_a_merged_fix_whose_test_check_passes_on_main_is_settled(self):
         (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "watching"}]))
         self.routes["GET repos/rob/app/pulls"] = []
@@ -2250,7 +2270,337 @@ class Method(unittest.TestCase):
 
     def test_the_method_adds_no_new_command_or_permission(self):
         cmds = set(re.findall(r"`(?:issue|lessons)\.py ([a-z-]+)", self.work))
-        self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search"})
+        self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search",
+                                    "escalate"})
+
+
+HOOK_SECRET = "SECRETHOOKPATH42"
+
+
+class Teams:
+    """A real web server on 127.0.0.1 standing in for a Teams webhook: it keeps every request body and answers
+    with `status`."""
+
+    def __init__(self):
+        self.bodies, self.status = [], 200
+        teams = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                teams.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(teams.status)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/workflows/{HOOK_SECRET}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Escalate(Base):
+    """A stuck issue goes to a person: on GitHub from the session, in Teams from the poll only."""
+
+    BRIEF = "BRIEF: found the cache, would clear it, stopped because it is shared. Choices: clear it, or wait."
+
+    def setUp(self):
+        super().setUp()
+        self.teams = Teams()
+        self.addCleanup(self.teams.close)
+        self.out = []
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob", body="PRIVATE ISSUE TEXT")
+        self.routes["GET repos/rob/app/issues/3/labels"] = []
+        self.routes["GET repos/rob/app/issues/3/comments"] = []
+
+    def run_it(self, *args, **kw):
+        r = super().run_it(*args, **kw)
+        self.out.append(r.stdout + r.stderr)
+        return r
+
+    def escalate(self, brief=BRIEF):
+        return self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.sess(3))
+
+    def queue(self):
+        """(issue, tries, sent) for each queued Teams message."""
+        f = self.home / "state" / "rob__app" / "escalations.json"
+        return [(int(k), e["tries"], e["sent"]) for k, e in json.loads(f.read_text()).items()] if f.exists() else []
+
+    def posted(self):
+        return [c["body"]["body"] for c in self.calls()
+                if c["method"] == "POST" and c["path"] == "repos/rob/app/issues/3/comments"]
+
+    def labels(self):
+        return sorted(x["name"] for x in self.read_routes()["GET repos/rob/app/issues/3/labels"])
+
+    def status_text(self):
+        return [c["body"] for c in self.read_routes()["GET repos/rob/app/issues/3/comments"]
+                if "<!-- issue-it:status -->" in c["body"]][0]
+
+    def assignees(self):
+        return [c["body"] for c in self.calls() if c["path"] == "repos/rob/app/issues/3/assignees"]
+
+    def stage(self, stage):
+        self.assertEqual(self.run_it("status", "rob/app", "3", stage).returncode, 0)
+
+    def test_escalate_posts_the_brief_labels_and_assigns(self):
+        self.config({"rob/app": {"escalate_to": ["alice", "boss"]}})
+        r = self.escalate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("assigned to alice, boss", r.stdout)
+        brief = [b for b in self.posted() if "BRIEF" in b]
+        self.assertEqual(len(brief), 1)
+        self.assertTrue(brief[0].endswith(BY), brief[0])
+        self.assertEqual(self.labels(), ["issue-it:stuck", "needs-human"])
+        self.assertIn("needs-human", [c["body"]["name"] for c in self.calls()
+                                      if c["method"] == "POST" and c["path"] == "repos/rob/app/labels"])
+        self.assertEqual(self.assignees(), [{"assignees": ["alice", "boss"]}])
+        self.assertEqual([c["method"] for c in self.calls() if c["path"].endswith("/assignees")], ["POST"])
+        self.assertIn("Assigned to alice, boss.", self.status_text())
+        self.assertNotIn("@", self.status_text())
+        self.assertEqual(json.loads((self.home / "state" / "problems.json").read_text())["rob/app#3"]["stage"], "stuck")
+        self.assertEqual(self.queue(), [])            # no Teams address: nothing queued
+
+    def test_status_stuck_does_the_same_without_an_extra_comment(self):
+        self.config({"rob/app": {"escalate_to": ["alice"]}})
+        r = self.run_it("status", "rob/app", "3", "stuck", "Needs the database password.", env=self.sess(3))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.posted()), 1)       # the status comment only
+        self.assertIn("Needs the database password.", self.status_text())
+        self.assertIn("Assigned to alice.", self.status_text())
+        self.assertEqual(self.labels(), ["issue-it:stuck", "needs-human"])
+        self.assertEqual(self.assignees(), [{"assignees": ["alice"]}])
+
+    def test_the_status_words_are_true_in_each_case(self):
+        cases = {"assigned": ({"escalate_to": ["alice"]}, "Stuck. Assigned to alice.", "Teams"),
+                 "teams": ({"teams_webhook": self.teams.url}, "A message about it is on its way to Teams.", "Assigned"),
+                 "neither": ({}, "Stuck. This waits for the owner to look at it.", "Assigned")}
+        for case, (extra, said, not_said) in cases.items():
+            with self.subTest(case=case):
+                self.config({"rob/app": extra})
+                self.write_routes()
+                (self.home / "state" / "rob__app" / "escalations.json").unlink(missing_ok=True)
+                self.assertEqual(self.escalate().returncode, 0)
+                text = self.status_text()
+                self.assertIn(said, text)
+                self.assertNotIn(not_said, text)
+                self.assertNotIn("has been told", text)
+        self.assertEqual(self.teams.bodies, [])
+
+    def test_needs_human_comes_off_when_the_stage_moves_on_and_the_assignees_stay(self):
+        self.config({"rob/app": {"escalate_to": ["alice"]}})
+        self.escalate()
+        self.stage("looking")
+        self.assertEqual(self.labels(), ["issue-it:looking"])
+        self.assertIn("repos/rob/app/issues/3/labels/needs-human",
+                      [c["path"] for c in self.calls() if c["method"] == "DELETE"])
+        self.assertFalse([c for c in self.calls() if c["method"] == "DELETE" and "assignees" in c["path"]])
+        self.escalate()
+        self.stage("stuck")                           # stuck again: it stays
+        self.assertIn("needs-human", self.labels())
+
+    def test_both_settings_are_the_owners_and_say_what_they_did(self):
+        self.config({"rob/app": {}})
+        before = (self.home / "config.json").read_bytes()
+        for args in (["escalate_to", "alice"], ["teams_webhook", self.teams.url], ["teams_webhook", "none"]):
+            r = self.run_it("set", "rob/app", *args, env=dict(self.env, ISSUE_IT_SESSION="1"))
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("woken session", r.stderr)
+        self.assertEqual((self.home / "config.json").read_bytes(), before)
+        r = self.run_it("set", "rob/app", "escalate_to", "alice", "boss")
+        self.assertEqual((r.returncode, r.stdout.count("\n")), (0, 1), r.stdout + r.stderr)
+        rc = lambda: json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]  # noqa: E731
+        self.assertEqual(rc()["escalate_to"], ["alice", "boss"])
+        for bad in (["@alice"], ["alice", "not a login"], ["al/ice"]):
+            self.assertEqual(self.run_it("set", "rob/app", "escalate_to", *bad).returncode, 1, bad)
+        self.assertEqual(rc()["escalate_to"], ["alice", "boss"])
+        self.run_it("set", "rob/app", "escalate_to")
+        self.assertEqual(rc().get("escalate_to"), [])
+        r = self.run_it("set", "rob/app", "teams_webhook", self.teams.url)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "a Teams address is set for rob/app"))
+        self.assertEqual(rc()["teams_webhook"], self.teams.url)
+        self.assertEqual(oct((self.home / "config.json").stat().st_mode & 0o777), "0o600")
+        r = self.run_it("set", "rob/app", "teams_webhook", "none")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "the Teams address for rob/app is cleared"))
+        self.assertNotIn("teams_webhook", rc())
+        for good in ("https://acme.webhook.office.com/webhookb2/x", "https://prod.westus.logic.azure.com/w/1?sig=x",
+                     "http://localhost:8080/x", "http://127.0.0.1/x"):
+            self.assertEqual(self.run_it("set", "rob/app", "teams_webhook", good).returncode, 0, good)
+        for bad in (f"http://example.com/{HOOK_SECRET}", f"ftp://example.com/{HOOK_SECRET}", f"https:///{HOOK_SECRET}",
+                    f"{HOOK_SECRET}", f"http://127.0.0.2/{HOOK_SECRET}", f"https://exa mple.com/{HOOK_SECRET}",
+                    f"http://localhost.evil.com/{HOOK_SECRET}"):
+            r = self.run_it("set", "rob/app", "teams_webhook", bad)
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("refused", r.stderr, bad)
+        self.assertEqual(rc()["teams_webhook"], "http://127.0.0.1/x")
+        self.assertFalse([o for o in self.out if HOOK_SECRET in o])
+
+    def test_the_address_never_leaks(self):
+        self.config({"rob/app": {"escalate_to": ["alice"]}})
+        self.run_it("set", "rob/app", "teams_webhook", self.teams.url)
+        r = self.run_it("repos")
+        self.assertEqual(json.loads(r.stdout)["rob/app"]["teams_webhook"], "set")
+        self.escalate()
+        self.run_it("status", "rob/app", "3", "stuck", "still stuck", env=self.sess(3))
+        self.run_it("poll", "--dry-run")
+        self.teams.status = 500
+        self.run_it("poll")
+        self.teams.status = 200
+        self.run_it("poll")
+        self.run_it("problem", "list")
+        self.assertEqual(len(self.teams.bodies), 2)
+        self.assertTrue(self.queue()[0][2])
+        places = {"output": "\n".join(self.out), "gh calls": (self.ghd / "calls.jsonl").read_text(),
+                  "GitHub": (self.ghd / "routes.json").read_text(), "Teams": json.dumps(self.teams.bodies)}
+        places |= {str(f): f.read_text() for f in (self.home / "state").rglob("*") if f.is_file()}
+        self.assertIn(str(self.home / "state" / "log.jsonl"), places)
+        for where, text in places.items():
+            self.assertNotIn(HOOK_SECRET, text, where)
+            self.assertNotIn(self.teams.url, text, where)
+
+    def test_text_holding_the_address_is_refused(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        for text in (f"Send it to {self.teams.url} please", f"see {self.teams.url.upper()}"):
+            r = self.run_it("result", "rob/app", "3", stdin=text, env=self.sess(3))
+            self.assertEqual(r.returncode, 1, text)
+            self.assertIn("refused", r.stderr)
+            self.assertEqual(self.escalate(text).returncode, 1)
+            self.assertEqual(self.run_it("check-text", stdin=text).returncode, 2)
+        self.assertEqual(self.posted(), [])
+        self.assertEqual(self.labels(), [])
+        self.assertFalse([o for o in self.out if HOOK_SECRET in o])
+
+    def test_a_session_contacts_nothing_and_the_poll_sends_one_message_with_title_and_link_only(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        r = self.escalate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("a Teams message is queued", r.stdout)
+        self.assertEqual(self.teams.bodies, [])       # the session reached nothing but GitHub
+        self.assertEqual(self.queue(), [(3, 0, False)])
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [msg] = self.teams.bodies
+        self.assertEqual(msg["type"], "message")
+        [att] = msg["attachments"]
+        self.assertEqual(att["contentType"], "application/vnd.microsoft.card.adaptive")
+        card = att["content"]
+        self.assertEqual((card["type"], card["version"]), ("AdaptiveCard", "1.4"))
+        self.assertEqual([b["text"] for b in card["body"]][0], "a title")
+        self.assertIn("rob/app", card["body"][1]["text"])
+        self.assertEqual(card["actions"], [{"type": "Action.OpenUrl", "title": "Open the issue",
+                                            "url": "https://github.com/x/3"}])
+        text = json.dumps(msg)
+        for private in ("PRIVATE ISSUE TEXT", "BRIEF", "cache"):
+            self.assertNotIn(private, text)
+        self.assertTrue(self.queue()[0][2])
+        self.run_it("poll")
+        self.assertEqual(len(self.teams.bodies), 1)  # sent once
+
+    def test_an_office_address_gets_the_older_message_card(self):
+        spec = importlib.util.spec_from_file_location("issue_teams", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        link = "https://github.com/rob/app/issues/3"
+        item = {"title": "Export fails for @bob, fixes #2 " + "x" * 300, "html_url": link, "body": "PRIVATE"}
+        card = mod.teams_message("https://acme.webhook.office.com/webhookb2/x", "rob/app", item)
+        self.assertEqual((card["@type"], card["@context"]), ("MessageCard", "https://schema.org/extensions"))
+        self.assertEqual(card["potentialAction"], [{"@type": "OpenUri", "name": "Open the issue",
+                                                    "targets": [{"os": "default", "uri": link}]}])
+        self.assertTrue(card["title"].startswith("Export fails for `@bob`, fixes `#2`"), card["title"])
+        self.assertEqual(len(card["title"]), 200)
+        self.assertIn("rob/app", card["text"])
+        self.assertNotIn("PRIVATE", json.dumps(card))
+        other = mod.teams_message("https://prod.westus.logic.azure.com/w", "rob/app", item)
+        self.assertEqual(other["type"], "message")
+        self.assertEqual(other["attachments"][0]["content"]["body"][0]["text"], card["title"])
+
+    def test_a_failed_send_stays_queued_and_the_next_poll_delivers_it(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url, "escalate_to": ["alice"]}})
+        self.escalate()
+        self.teams.status = 500
+        self.set_route("GET repos/rob/app/issues", [issue(4, "rob")])     # GitHub work in the same poll
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1)
+        [line] = [x for x in r.stdout.splitlines() if "FAILED" in x]
+        self.assertTrue(line.startswith("rob/app: FAILED"), line)
+        self.assertIn("#3", line)
+        self.assertIn("HTTP 500", line)
+        self.assertNotIn("127.0.0.1", line)
+        self.wait_claude()                            # the rest of the poll went on: issue 4 woke a session
+        self.assertEqual(self.batch_numbers(), [4])
+        self.assertEqual(self.labels(), ["issue-it:stuck", "needs-human"])
+        self.assertEqual(self.queue(), [(3, 1, False)])
+        self.teams.status = 200
+        r = self.run_it("poll")
+        self.assertNotIn("FAILED", r.stdout)
+        self.assertEqual(len(self.teams.bodies), 2)
+        self.assertTrue(self.queue()[0][2])
+
+    def test_a_send_that_cannot_connect_names_only_the_kind_of_failure(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.teams.close()                            # nothing listens there now
+        r = self.run_it("poll")
+        [line] = [x for x in r.stdout.splitlines() if "FAILED" in x]
+        self.assertIn("#3", line)
+        self.assertRegex(line, r"\((URLError|ConnectionRefusedError)\)")
+        self.assertNotIn("127.0.0.1", r.stdout + r.stderr)
+
+    def test_it_stops_after_12_failed_tries_and_says_so_once(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.teams.status = 500
+        outs = [self.run_it("poll").stdout for _ in range(13)]
+        self.assertEqual(len(self.teams.bodies), 12)
+        self.assertEqual(self.queue(), [(3, 12, False)])
+        self.assertEqual(sum("will not be tried again" in o for o in outs), 1)
+        self.assertIn("will not be tried again", outs[11])
+        self.assertNotIn("#3", outs[12])
+
+    def test_dry_run_sends_nothing(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        r = self.run_it("poll", "--dry-run")
+        self.assertIn("would send a Teams message for #3", r.stdout)
+        self.assertEqual(self.teams.bodies, [])
+        self.assertEqual(self.queue(), [(3, 0, False)])
+
+    def test_an_issue_no_longer_stuck_or_a_cleared_address_drops_the_message(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.stage("looking")
+        r = self.run_it("poll")
+        self.assertIn("#3", r.stdout)
+        self.assertEqual((self.teams.bodies, self.queue()), ([], []))
+        self.escalate()
+        self.run_it("set", "rob/app", "teams_webhook", "none")
+        r = self.run_it("poll")
+        self.assertIn("#3", r.stdout)
+        self.assertEqual((self.teams.bodies, self.queue()), ([], []))
+
+    def test_the_comment_cap_counts_an_escalate(self):
+        self.config({"rob/app": {}})
+        (self.home / "state" / "rob__app" / "comments-t1.json").write_text("11")
+        self.assertEqual(self.escalate().returncode, 0)
+        r = self.escalate()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("12 comments", r.stderr)
+
+    def test_a_session_may_escalate_its_own_issues_only_and_nothing_else_is_allowed(self):
+        self.config({"rob/app": {}})
+        self.assertEqual(self.run_it("escalate", "rob/app", "4", stdin="x", env=self.sess(3)).returncode, 1)
+        self.assertEqual(self.calls(), [])
+        spec = importlib.util.spec_from_file_location("issue_allow", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertIn("escalate {r} *", mod.ISSUE_ALLOW)
+        self.assertEqual(len(mod.ISSUE_ALLOW), 11)
+        self.assertIn("`escalate <repo> ...`", " ".join((ROOT / "support" / "references" / "permissions.md")
+                                                        .read_text().split()))
 
 
 GHE = "ghe.example.com"

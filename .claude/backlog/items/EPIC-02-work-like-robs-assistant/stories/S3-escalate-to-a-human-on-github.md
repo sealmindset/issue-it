@@ -2,7 +2,7 @@
 id: E02-S3
 title: Escalate to a human, on GitHub and in Teams
 type: story
-status: backlog
+status: in-progress
 category: workflow
 priority: P1
 size: M
@@ -31,3 +31,6 @@ Today a stuck issue gets a label and a comment only. Two people serving 2,000+ r
 
 ## Open questions -- anything still unresolved
 - Does Teams accept a plain incoming webhook on your tenant, or only a Workflows (Power Automate) URL? The payload differs.
+
+## Answers
+- 2026-12-12: go from the owner. The background check sends the Teams message, never the session: the session labels, assigns and posts the brief; the poll sends at its next pass and retries. Both webhook kinds are supported, picked from the address.

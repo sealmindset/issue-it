@@ -7,11 +7,13 @@ _done 1_
 - E01-S1 · Let watch use a named remote of the checkout instead of only origin  _[watch] P3_ [M]
 
 ## E02 · Work like Rob's Assistant, for a repo  _[in-progress]_
-_backlog 5 · done 1_
+_in-progress 1 · backlog 4 · done 1_
 
-### backlog (5)
-- E02-S2 · Look into more than bugs  _[workflow] P2_ [M]
+### in-progress (1)
 - E02-S3 · Escalate to a human, on GitHub and in Teams  _[workflow] P1_ [M]
+
+### backlog (4)
+- E02-S2 · Look into more than bugs  _[workflow] P2_ [M]
 - ⚠️E02-S4 · Any org member can open a request  _[trust] P2_ [L]
 - ⚠️E02-S5 · Work the pipeline's pull requests  _[trust] P2_ [L]
 - ⚠️E02-S6 · Fix failing checks on people's pull requests  _[trust] P3_ [M]
