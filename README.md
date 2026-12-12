@@ -87,6 +87,20 @@ own, reopens the issue and pauses code merges on that repo until you turn them o
 for you. With full access a session could change these settings itself, so make your test checks required in
 the main branch's protection rules: that is the one limit a session can't touch.
 
+## When it needs you
+
+When a session is stuck, or a choice is yours, it hands the issue to a person. It posts a short brief (what it
+found, what it would do, why it stopped, the choices), labels the issue `needs-human`, assigns the people you
+named and marks it stuck. Name them with `issue.py set <owner/repo> escalate_to <login> ...`; with nobody named it
+assigns nobody, and the issue says it waits for you. The `needs-human` label comes off when the issue moves on.
+
+It can also tell a Teams channel: `issue.py set <owner/repo> teams_webhook <address>` (an older connector address
+ending `webhook.office.com`, or a Workflows address). The address is a secret and stays in your settings on this
+computer: nothing prints, logs or posts it. The message holds the repo, the issue's title and its link, never the
+issue's text. The background check sends it, not the session, up to one check interval after the issue gets
+stuck, and not at all while the background check is off (`/issue-it poll` sends it by hand). A failed send is
+tried again at each check, up to 12 times.
+
 ## What it can do on your computer
 
 Each job runs in a fresh copy of the repo's main branch, cloned from GitHub, never in your own working folder.
