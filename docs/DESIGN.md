@@ -79,8 +79,8 @@ tightened as follows. `support/references/permissions.md` is the full account of
   accepted alert issue), or when it is a steer line. A stranger's pull request is never worked.
   `thread` hides any text, and any title, last changed by someone untrusted.
 - **A fresh copy from GitHub.** A session never runs in the user's checkout. Each wake clones the default branch
-  from the checkout's origin URL, which must be exactly the watched repo on GitHub (checked at `watch` and at every
-  wake), borrowing objects from the checkout only while cloning. The copy is checked to hold only the default
+  from the checkout's origin URL (or the remote `watch --remote` named), which must be exactly the watched repo on
+  the host pinned at `watch`: github.com, or a GitHub Enterprise host (checked at `watch` and at every wake), borrowing objects from the checkout only while cloning. The copy is checked to hold only the default
   branch and to borrow nothing, or the wake fails. The owner's local branches, stashes and unpushed commits are
   not in it, and nothing done in it can move or delete the owner's branches.
 - **A short environment.** The session's environment is an allow list (PATH, HOME, locale, the SSH agent and a
@@ -136,7 +136,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
 ## Commands
 
     /issue-it                     what is open, per repo
-    /issue-it watch <owner/repo> [path]   start watching a repo (its local checkout)
+    /issue-it watch <owner/repo> [path] [--remote <name>]   start watching a repo (its local checkout)
     /issue-it unwatch <owner/repo>
     /issue-it trust <owner/repo> add|remove|list [login]
     /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full

@@ -4,7 +4,7 @@ $GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" without the query string
 way GitHub does (since, state, branch, status, created, role, per_page, page; --paginate --slurp gives every
 page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
 calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
-Writes succeed and change the routes the way GitHub would for comments and labels."""
+`gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels."""
 import json
 import os
 import signal
@@ -15,13 +15,22 @@ d = os.environ["GH_STANDIN"]
 routes_f = os.path.join(d, "routes.json")
 routes = json.load(open(routes_f))
 a = sys.argv[1:]
+if a[:2] == ["auth", "status"]:     # signed in to H when the route "AUTH H" exists; records which tokens it saw
+    with open(os.path.join(d, "auth.jsonl"), "a") as f:
+        f.write(json.dumps({"host": a[a.index("--hostname") + 1],
+                            "tokens": sorted(k for k in os.environ if k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                                                                         "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"))}) + "\n")
+    sys.exit(0 if f"AUTH {a[a.index('--hostname') + 1]}" in routes else 1)
 if a[:1] != ["api"]:
     sys.exit("stand-in gh: only `gh api` is faked")
 a = a[1:]
-method, paginate, body, path, fields, i = "GET", False, None, None, {}, 0
+method, paginate, body, path, fields, host, i = "GET", False, None, None, {}, None, 0
 while i < len(a):
     if a[i] in ("-X", "--method"):
         method, i = a[i + 1], i + 2
+        continue
+    if a[i] == "--hostname":
+        host, i = a[i + 1], i + 2
         continue
     if a[i] in ("-f", "-F"):
         k, _, v = a[i + 1].partition("=")
@@ -38,19 +47,22 @@ while i < len(a):
     else:
         path = a[i]
     i += 1
+if host is None and os.environ.get("GH_HOST", "github.com") != "github.com":
+    host = os.environ["GH_HOST"]
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}) + "\n")
+    f.write(json.dumps({"method": method, "path": path, "body": body, "fields": fields}
+                       | ({"host": host} if host else {})) + "\n")
 base = urlsplit(path).path
 q = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
 key = f"{method} {base}"
-hit = routes.get(key)
+hit = routes.get(f"{host} {key}", routes.get(key)) if host else routes.get(key)
 if isinstance(hit, dict) and hit.get("__kill_parent__"):
     os.kill(os.getppid(), signal.SIGKILL)
     sys.exit(1)
 if isinstance(hit, dict) and "__fail__" in hit:
     sys.exit(f"gh: {hit['__fail__']}")
 parts = base.split("/")
-me = (routes.get("GET user") or {}).get("login", "me")
+me = (routes.get(f"{host} GET user") or routes.get("GET user") or {}).get("login", "me")
 
 
 def filt(items):

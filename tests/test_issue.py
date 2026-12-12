@@ -77,6 +77,7 @@ class Base(unittest.TestCase):
                     "GIT_CONFIG_GLOBAL": str(self.gitcfg), "GH_TOKEN": "x-should-not-reach-the-session",
                     "CLAUDE_CODE_STEER": "x", "LC_ALL": "C"}
         self.env.pop("ISSUE_IT_SESSION", None)
+        self.env.pop("GH_HOST", None)          # a GH_HOST in the shell running the tests is not the test's
 
     def point_checkout(self, repo):
         sh("git", "-C", str(self.checkout), "config", "remote.origin.url", f"https://github.com/{repo}.git")
@@ -2081,6 +2082,248 @@ class CodeFix(Base):
         self.write_routes()
         self.run_it("poll")
         self.assertEqual(self.batches(), [])                     # the revert is the answer, not a fix-forward
+
+
+GHE = "ghe.example.com"
+
+
+class NamedRemote(Base):
+    """A checkout whose origin is a mirror, with the watched repo on another remote, on github.com or GHE."""
+
+    def setUp(self):
+        super().setUp()
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "https://github.com/rob/mirror.git")
+        sh("git", "-C", str(self.checkout), "remote", "add", "work", "https://github.com/rob/app.git")
+        with open(self.gitcfg, "a") as f:
+            f.write(f'[url "{self.t / "origin.git"}"]\n\tinsteadOf = https://{GHE}/rob/app.git\n')
+        self.routes[f"AUTH {GHE}"] = True
+
+    def repos(self):
+        return json.loads((self.home / "config.json").read_text())["repos"]
+
+    def watch(self, *extra):
+        return self.run_it("watch", "rob/app", str(self.checkout), *extra)
+
+    def poll_one(self, repo="rob/app"):
+        self.cursor_back(repo)
+        self.set_route(f"GET repos/{repo}/issues", [issue(3, "rob")])
+        self.run_it("poll")
+
+    def rules(self):
+        spec = importlib.util.spec_from_file_location("issue_remote", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_a_mirror_origin_is_refused_and_the_named_remote_is_watched_and_cloned_from(self):
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of rob/app", r.stdout)
+        r = self.watch("--remote", "work")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rc = self.repos()["rob/app"]
+        self.assertEqual(rc["remote"], "work")
+        self.assertNotIn("host", rc)                       # github.com is stored as nothing, like before
+        self.poll_one()
+        copy = Path(self.wait_claude()[0]["cwd"])
+        url = subprocess.run(["git", "-C", str(copy), "config", "remote.origin.url"], capture_output=True, text=True)
+        self.assertEqual(url.stdout.strip(), "https://github.com/rob/app.git")     # cloned from the named remote
+        mine = subprocess.run(["git", "-C", str(self.checkout), "config", "remote.origin.url"],
+                              capture_output=True, text=True)
+        self.assertEqual(mine.stdout.strip(), "https://github.com/rob/mirror.git")  # the owner's origin untouched
+        self.assertTrue(all("host" not in c for c in self.calls()))
+
+    def test_an_unknown_or_badly_named_remote_is_refused_and_changes_nothing(self):
+        r = self.watch("--remote", "nope")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nope", r.stdout)
+        self.assertFalse((self.home / "config.json").exists() and self.repos())
+        for bad in (["--remote"], ["--remote", "-x"], ["--remote", "a b"], ["--remote", "work", "--remote", "work"]):
+            self.assertNotEqual(self.watch(*bad).returncode, 0, bad)
+        self.assertFalse((self.home / "config.json").exists() and self.repos())
+
+    def test_the_wake_fails_closed_when_the_named_remote_no_longer_names_the_repo(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/two.git")
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "https://github.com/rob/app.git")
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues", [issue(3, "rob")])
+        out = self.run_it("poll").stdout
+        self.assertFalse(self.claude_calls.exists())
+        self.assertIn("FAILED", out)
+        self.assertIn("remote work", out)
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        out = self.run_it("poll").stdout                  # same repo on another host: the pinned host holds
+        self.assertFalse(self.claude_calls.exists())
+        self.assertIn("is not rob/app on github.com", out)
+
+    def test_watching_again_keeps_the_remote_and_remote_origin_goes_back(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.assertEqual(self.watch().returncode, 0)
+        self.assertEqual(self.repos()["rob/app"]["remote"], "work")
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "https://github.com/rob/app.git")
+        self.assertEqual(self.watch("--remote", "origin").returncode, 0)
+        self.assertNotIn("remote", self.repos()["rob/app"])
+
+    def test_an_enterprise_remote_pins_its_host_and_every_call_goes_there(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        r = self.watch("--remote", "work")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(GHE, r.stdout)
+        self.assertEqual(self.repos()["rob/app"]["host"], GHE)
+        self.poll_one()
+        woken = self.wait_claude()[0]
+        self.assertEqual(woken["gh_host"], GHE)
+        self.assertTrue(self.calls())
+        self.assertEqual({c.get("host") for c in self.calls()}, {GHE})
+        before = len(self.calls())
+        self.run_it("thread", "rob/app", "3", env=dict(self.sess(3), GH_HOST=GHE))   # the session's own calls too
+        self.assertEqual({c.get("host") for c in self.calls()[before:]}, {GHE})
+
+    def test_a_github_com_repo_polled_after_an_enterprise_one_still_goes_to_github_com(self):
+        self.add_repo("acme/app", "acme", "User", rid=200)
+        self.routes[f"{GHE} GET user"] = {"login": "rob-at-work"}
+        self.config({"acme/app": {"remote": "work", "host": GHE}, "rob/app": {}})
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/acme/app.git")
+        with open(self.gitcfg, "a") as f:
+            f.write(f'[url "{self.t / "origin.git"}"]\n\tinsteadOf = https://{GHE}/acme/app.git\n')
+        self.run_it("poll")
+        hosts = {}
+        for c in self.calls():
+            if c["path"].startswith("repos/"):
+                hosts.setdefault("/".join(c["path"].split("/")[1:3]), set()).add(c.get("host"))
+        self.assertEqual(hosts, {"acme/app": {GHE}, "rob/app": {None}})
+        users = [c.get("host") for c in self.calls() if c["path"] == "user"]
+        self.assertEqual(sorted(users, key=str), [None, GHE])
+
+    def test_watching_again_never_moves_a_repo_to_another_host(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        before = json.dumps(self.repos())
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/app.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"was watched on {GHE}", r.stdout)
+        self.assertIn("unwatch", r.stdout)
+        self.assertEqual(json.dumps(self.repos()), before)
+
+    def test_rewatching_with_a_remote_that_names_nothing_keeps_the_host_and_says_not_a_copy(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        before, n = json.dumps(self.repos()), len(self.calls())
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/two.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of rob/app", r.stdout)
+        self.assertNotIn("was watched on", r.stdout)
+        self.assertEqual(json.dumps(self.repos()), before)
+        self.assertEqual({c.get("host") for c in self.calls()[n:]}, {GHE})
+
+    def test_a_repo_is_never_moved_to_another_host_even_after_unwatch(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.poll_one()
+        self.wait_claude()
+        sd = self.home / "state" / "rob__app"
+        memory = (sd / "cursor.json").read_text()
+        self.assertIn("issue:3", memory)
+        self.assertEqual(self.run_it("unwatch", "rob/app").returncode, 0)
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", "https://github.com/rob/app.git")
+        n = len(self.calls())
+        r = self.watch("--remote", "work")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"was watched on {GHE}", r.stdout)
+        self.assertIn(str(sd), r.stdout)
+        self.assertEqual(self.calls()[n:], [])                        # refused before any call
+        self.assertEqual(self.repos(), {})
+        self.assertEqual((sd / "cursor.json").read_text(), memory)    # nothing moved or rewritten
+        shutil.rmtree(sd)                                             # the owner starts over by hand
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.assertNotIn("host", self.repos()["rob/app"])
+
+    def test_the_poll_records_the_host_in_a_cursor_it_makes(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.work.url", f"https://{GHE}/rob/app.git")
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        cursor = self.home / "state" / "rob__app" / "cursor.json"
+        cursor.unlink()
+        self.run_it("poll")
+        self.assertEqual(json.loads(cursor.read_text())["host"], GHE)
+        self.assertEqual(self.watch().returncode, 0)                  # the same host again: accepted, kept
+        self.assertTrue(cursor.exists())
+
+    def test_a_host_gh_is_not_signed_in_to_gets_no_call_and_no_token(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "git@gitlab.com:rob/app.git")
+        env = dict(self.env, GH_ENTERPRISE_TOKEN="x-must-not-leave", GITHUB_ENTERPRISE_TOKEN="x", GH_HOST="gitlab.com")
+        r = self.run_it("watch", "rob/app", str(self.checkout), env=env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not signed in to gitlab.com", r.stdout)
+        self.assertEqual(self.calls(), [])
+        asked = [json.loads(x) for x in (self.ghd / "auth.jsonl").read_text().splitlines()]
+        self.assertEqual(asked, [{"host": "gitlab.com", "tokens": []}])
+        self.assertFalse((self.home / "config.json").exists() and self.repos())
+
+    def test_a_remote_that_is_not_the_repo_makes_no_call_to_its_host(self):
+        sh("git", "-C", str(self.checkout), "config", "remote.origin.url", "git@gitlab.com:rob/mirror.git")
+        r = self.watch()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is not a copy of rob/app", r.stdout)
+        self.assertTrue(all("host" not in c for c in self.calls()))
+
+    def test_a_gh_host_in_the_shell_does_not_redirect_a_github_com_repo(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        self.poll_one()
+        self.wait_claude()
+        before = len(self.calls())
+        self.run_it("poll", env=dict(self.env, GH_HOST=GHE))
+        self.assertTrue(self.calls()[before:])
+        self.assertTrue(all("host" not in c for c in self.calls()[before:]))
+
+    def test_a_failed_who_am_i_is_asked_once_per_host(self):
+        self.add_repo("rob/two", "rob", "User", rid=101)
+        self.config({"rob/app": {}, "rob/two": {}})
+        self.routes["GET user"] = {"__fail__": "HTTP 401"}
+        out = self.run_it("poll").stdout
+        self.assertEqual(out.count("FAILED to read the signed-in user on github.com"), 2)
+        self.assertEqual(len([c for c in self.calls() if c["path"] == "user"]), 1)
+
+    def test_a_session_refuses_every_command_once_its_repo_is_on_another_host(self):
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)       # github.com
+        n = len(self.calls())
+        for args in (["thread", "rob/app", "3"], ["status", "rob/app", "3", "looking"], ["ask", "rob/app", "3"]):
+            r = self.run_it(*args, stdin="a question", env=dict(self.sess(3), GH_HOST=GHE))
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn(f"started for {GHE}", r.stderr, args)
+        self.assertEqual(self.calls()[n:], [])
+        self.assertIn("now on github.com in issue-it's settings", r.stderr)
+        self.assertEqual(self.run_it("unwatch", "rob/app").returncode, 0)
+        r = self.run_it("thread", "rob/app", "3", env=dict(self.sess(3), GH_HOST=GHE))
+        self.assertIn("no longer watched", r.stderr)
+        self.assertEqual(self.watch("--remote", "work").returncode, 0)
+        r = self.run_it("thread", "rob/app", "3", env=self.sess(3))           # started for github.com: fine
+        self.assertNotIn("started for", r.stderr)
+
+    def test_a_url_is_accepted_only_for_its_own_host(self):
+        ok = self.rules().github_url_ok
+        for url in (f"https://{GHE}/rob/app.git", f"git@{GHE}:rob/app", f"ssh://git@{GHE}/rob/app.git"):
+            self.assertTrue(ok(url, "rob/app", GHE), url)
+            self.assertFalse(ok(url, "rob/app"), url)
+        for url in ("https://github.com/rob/app.git", f"https://{GHE}.evil.com/rob/app", f"https://evil.com/{GHE}/rob/app",
+                    f"https://x{GHE}/rob/app", f"https://{GHE}:8443/rob/app", f"https://{GHE}/rob/app2"):
+            self.assertFalse(ok(url, "rob/app", GHE), url)
+        self.assertTrue(ok("https://github.com/rob/app.git", "rob/app"))
+        self.assertTrue(ok("https://GitHub.com/Rob/App.git", "rob/app"))
+        self.assertFalse(ok("https://g\u0131thub.com/rob/app", "rob/app"))     # a dotless i is not an i
+        host = self.rules().url_host
+        self.assertEqual(host(f"git@{GHE}:rob/app"), GHE)
+        self.assertEqual(host("https://github.com/rob/app"), "github.com")
+        for bad in (None, "", "/srv/app.git", "file:///x/y", "https://user:pw@h.com/rob/app", "https://-h.com/a/b",
+                    "https://h.com:8443/rob/app", "git@github-work:rob/app"):
+            self.assertIsNone(host(bad), bad)
 
 
 if __name__ == "__main__":

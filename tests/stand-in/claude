@@ -8,4 +8,5 @@ import sys
 with open(os.path.join(os.environ["ISSUE_IT_HOME"], "claude-calls.jsonl"), "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": sorted(os.environ),
                         "issue_it_home": os.environ.get("ISSUE_IT_HOME"), "repo": os.environ.get("ISSUE_IT_REPO"),
-                        "numbers": os.environ.get("ISSUE_IT_NUMBERS")}) + "\n")
+                        "numbers": os.environ.get("ISSUE_IT_NUMBERS"),
+                        "gh_host": os.environ.get("GH_HOST")}) + "\n")
