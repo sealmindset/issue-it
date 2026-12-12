@@ -1163,7 +1163,7 @@ def teams_message(hook, repo, issue):
     """What goes to Teams: the repo, the issue's title and its link, nothing else. The title loses [ ] ( ) < >, so
     no markdown link or autolink of the author's choosing survives. The older MessageCard for an Office 365
     connector address, the Workflows form for any other."""
-    title = re.sub(r"[\[\]()<>]", "", defang(issue["title"]))[:200]
+    title = defang(re.sub(r"[\[\]()<>]", "", issue["title"]))[:200]     # strip first: defang's backticks then hold
     link, line = issue["html_url"], f"{repo}: stuck, waiting for a person"
     if office_hook(hook):
         return {"@type": "MessageCard", "@context": "https://schema.org/extensions", "summary": title, "title": title,
@@ -1196,7 +1196,9 @@ def send_teams(repo, rc, dry):
             continue
         try:
             item = gh(f"repos/{repo}/issues/{n}")
-        except GhError as err:                 # GitHub's failure, not Teams': no try is used up
+        except GhError as err:                 # GitHub's failure, not Teams': no try is used up,
+            if re.search(r"HTTP 4(04|10)\b", str(err)):          # unless the issue is gone: that never ends
+                change_queued(repo, n, e["at"], tries=e["tries"] + 1)
             print(f"{repo}: FAILED to read #{n} for its Teams message, which waits for the next check: {err}")
             rcode = 1
             continue
@@ -1239,7 +1241,8 @@ def poll_repo(repo, cfg, login, dry):
         try:                                   # first, under the lock: a busy repo below still gets its messages
             rcode = send_teams(repo, rc, dry)
         except Exception as e:                 # a bad queue file: its class only, and the rest of the pass runs
-            print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__})")
+            print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}): escalations.json in this repo's "
+                  "state folder can't be read; delete it, and mark the issue stuck again to send its message")
             rcode = 1
         sess = read_json(sd / "session.json", None)
         if sess and not ours(sess):
@@ -1568,9 +1571,16 @@ def escalate(repo, n, note="", brief=None):
         post_text(note)                    # a refused note changes nothing
     rc = config()["repos"][repo]
     people, hook = rc.get("escalate_to") or [], rc.get("teams_webhook")
-    queue = bool(hook) and read_json(STATE / "problems.json", {}).get(f"{repo}#{n}", {}).get("stage") != "stuck"
-    old = escalations(repo).get(str(n)) if hook else None
-    on_way = queue or bool(old) and not old["sent"] and old["tries"] < TEAMS_TRIES
+    try:
+        old, bad = (escalations(repo).get(str(n)) if hook else None), False
+    except Exception:                      # a queue file that can't be read never stops the handover on GitHub
+        old, bad = None, True
+    waiting = bool(old) and not old["sent"] and old["tries"] < TEAMS_TRIES
+    # A new message when it was not stuck before, and also when it was but none went or waits for it: stuck
+    # before an address was set, or its tries ran out.
+    was_stuck = read_json(STATE / "problems.json", {}).get(f"{repo}#{n}", {}).get("stage") == "stuck"
+    queue = bool(hook) and not bad and (not was_stuck or not old or not old["sent"] and not waiting)
+    on_way = queue or waiting
     if brief:
         gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": brief})
     ensure_label(repo, NEEDS_HUMAN, "d73a4a")
@@ -1593,7 +1603,9 @@ def escalate(repo, n, note="", brief=None):
     if queue:      # only once the stage says stuck: the poll drops a message for an issue that is not
         escalations(repo, lambda q: q.update({str(n): {"at": time.time(), "tries": 0, "sent": False}}))
     log("escalate", repo, n)
-    teams = ("a Teams message is queued for the background check" if queue
+    teams = ("its Teams message could not be queued: escalations.json in this repo's state folder can't be read; "
+             "delete it and mark the issue stuck again" if bad
+             else "a Teams message is queued for the background check" if queue
              else "its Teams message is still waiting to be sent" if on_way
              else "no new Teams message: it was already stuck" if hook else "no Teams address is set")
     return (f"{repo}#{n}: stuck, labelled {NEEDS_HUMAN}; "

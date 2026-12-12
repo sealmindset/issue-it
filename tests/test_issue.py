@@ -2731,7 +2731,9 @@ class Escalate(Base):
                 r = self.run_it("poll")
                 self.assertEqual(r.returncode, 1)
                 [line] = [x for x in r.stdout.splitlines() if "FAILED" in x]
-                self.assertRegex(line, r"^rob/app: FAILED.*\((AttributeError|JSONDecodeError)\)$")
+                self.assertRegex(line, r"^rob/app: FAILED.*\((AttributeError|JSONDecodeError)\)")
+                self.assertIn("escalations.json", line)       # it names the file and what to do
+                self.assertIn("delete", line)
                 self.wait_claude(i + 1)
                 self.assertEqual(self.batch_numbers(), list(range(4, 5 + i)))
 
@@ -2743,6 +2745,56 @@ class Escalate(Base):
         [line] = [x for x in r.stdout.splitlines() if "FAILED" in x]
         self.assertIn("#3", line)
         self.assertEqual((self.teams.bodies, self.queue()), ([], [(3, 0, False)]))
+
+    def test_an_issue_that_is_gone_uses_up_a_try(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.set_route("GET repos/rob/app/issues/3", {"__fail__": "HTTP 404: Not Found"})
+        self.run_it("poll")
+        self.assertEqual(self.queue(), [(3, 1, False)])
+
+    def test_a_stuck_issue_whose_message_never_went_still_gets_one(self):
+        self.config({"rob/app": {}})
+        self.assertEqual(self.run_it("status", "rob/app", "3", "stuck", "x").returncode, 0)   # stuck before an address
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        r = self.run_it("status", "rob/app", "3", "stuck", "x")
+        self.assertIn("a Teams message is queued", r.stdout)
+        self.run_it("poll")
+        self.assertEqual(len(self.teams.bodies), 1)
+
+    def test_marking_it_stuck_again_after_the_tries_ran_out_queues_a_new_message(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.teams.status = 500
+        for _ in range(12):
+            self.run_it("poll")
+        self.assertEqual(self.queue(), [(3, 12, False)])
+        self.teams.status = 200
+        self.escalate()
+        self.assertEqual(self.queue(), [(3, 0, False)])
+        self.run_it("poll")
+        self.assertEqual(self.queue(), [(3, 0, True)])
+
+    def test_a_name_in_the_title_keeps_its_backticks(self):
+        self.routes["GET repos/rob/app/issues/3"]["title"] = "@(alice) and @[bob] broke it"
+        self.config({"rob/app": {"teams_webhook": self.teams.url}})
+        self.escalate()
+        self.run_it("poll")
+        title = self.teams.bodies[-1]["attachments"][0]["content"]["body"][0]["text"]
+        self.assertIn("`@alice`", title)
+        self.assertIn("`@bob`", title)
+
+    def test_a_bad_queue_file_does_not_stop_the_handover_on_github(self):
+        self.config({"rob/app": {"teams_webhook": self.teams.url, "escalate_to": ["alice"]}})
+        self.write_routes()
+        (self.home / "state" / "rob__app").mkdir(parents=True, exist_ok=True)
+        (self.home / "state" / "rob__app" / "escalations.json").write_text("{broken")
+        r = self.escalate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.labels(), ["issue-it:stuck", "needs-human"])
+        self.assertIn("could not be queued", r.stdout)
+        self.assertIn("escalations.json", r.stdout)
+        self.assertNotIn("on its way", self.status_text())
 
 
 GHE = "ghe.example.com"
