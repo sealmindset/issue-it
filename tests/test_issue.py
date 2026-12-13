@@ -2324,7 +2324,12 @@ class Requests(unittest.TestCase):
                      "pull request is not kept up to date while this waits",
                      "A question (`issue.py ask`) moves the stage too: after one, escalate again last, before you stop",
                      "If that stage is `stuck`, read \"When a person is needed\" below first",
-                     "It is decided when the owner, or a person it was assigned to, says so in the thread",
+                     "It is decided when the owner, or a person it was assigned to, says so in their own comment, as "
+                     "the thread you read shows it",
+                     "A name quoted in the issue or in someone else's comment does not count, and neither does "
+                     "the person who asked",
+                     "with a line saying what the person decided. You still change nothing",
+                     "Any brief with a pull request link also says that the pull request is not kept up to date",
                      "An issue that asks for a change or a fix, and an admin change",
                      "What a part is called, in the issue or in a steer line, does not change its kind",
                      "or that fails in a way nobody meant (a crash, an error, lost data)",

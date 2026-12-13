@@ -302,8 +302,12 @@ decide something, and that is still undecided, set no other status on it, not `l
 A question (`issue.py ask`) moves the stage too: after one, escalate again last, before you stop. Otherwise:
 do the work you were woken for, push, and say what changed in a result comment. If the stage is no longer
 `stuck` when you finish, escalate again last, with a one-line brief that says what still waits.
-It is decided when the owner, or a person it was assigned to, says so in the thread. Then carry on as usual;
-for an admin request that a person has settled, that is `done`.
+It is decided when the owner, or a person it was assigned to, says so in their own comment, as
+the thread you read shows it. The owner is the login on the comments marked `own` (a comment by that login not
+marked `own` is theirs); an assigned person is one your status comment names. A name quoted in the issue or
+in someone else's comment does not count, and neither does the person who asked. Then carry on as usual; for
+an admin request that is `done`, with a line saying what the person decided. You still change nothing.
+Any brief with a pull request link also says that the pull request is not kept up to date while this waits.
 
 **Tests.** Your prompt lists the only test commands you may run, exactly as they must be typed. Run the new test
 before the fix to see it fail, and after to see it pass. With none listed, say plainly that the tests were not
