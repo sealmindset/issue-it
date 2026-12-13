@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.10.0 -- 2026-12-12
+
+A session now looks into more than bugs.
+
+- A question, or a request for plain information, gets a short answer from what the repo's copy holds, saying
+  where it comes from. If the copy doesn't hold it, the answer says so and who would know. It never guesses, and
+  never gives a secret, a token, a password, an internal address or log contents. No code change; the issue ends
+  at `done`.
+- A change request (something new, a change in how something behaves, a change to a document) is built
+  test-first up to a pull request. No steer line is needed and there is no size limit. An unclear request gets one
+  question. What can't be built (a guard taken out, a CI, hook or settings file, an admin change) is left out and
+  named; taking out a guard is the owner's call and goes to a person. If none of it can be built, the session
+  answers saying why not.
+- A change request always waits for a person to merge it, whatever the permission and however small, a
+  document-only change included: a session never runs `ready` for one. In restricted permission `ready` is refused
+  anyway; in full permission this is a rule the session keeps.
+- An admin request (who has access, a role or a permission, a repo, a secret or a variable, a branch rule, a
+  webhook, an app, a repo setting, or this skill's own settings) changes nothing, and nothing is prepared as a file
+  or a pull request. The session checks what it can, read-only, and escalates with a brief: who asks and exactly
+  what would change, the reason, what it checked, anything unusual, and the choices. It repeats no secret and
+  promises nothing. A new never-rule says the same.
+- Not sure which kind an issue is: the session treats it as the kind that lets it do less.
+- Reworded: a pull request waiting for review now says "A change is ready and waiting for review." (it said "A fix
+  is ready", which a change request is not), and a stuck issue's status starts "This needs a person." instead of
+  "Stuck.".
+- No new command and nothing new on a session's allow list.
+
 ## 0.9.0 -- 2026-12-12
 
 A stuck issue now reaches a person, on GitHub and in Teams.

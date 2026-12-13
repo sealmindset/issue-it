@@ -2274,6 +2274,164 @@ class Method(unittest.TestCase):
                                     "escalate"})
 
 
+def load_issue_py(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Requests(unittest.TestCase):
+    """What a session does with an issue that is not a bug: it is in the playbook, which every session is given."""
+
+    def setUp(self):
+        self.text = (ROOT / "commands" / "issue-it.md").read_text()
+        flat = lambda s: " ".join(s.split())  # noqa: E731
+        self.sort = flat(self.text.split("2. Sort each new event:", 1)[1].split("\n## ", 1)[0])
+        self.work = self.text.split("\n## Working a request\n", 1)[1].split("\n## Never", 1)[0]
+        req = flat(self.work)
+        self.question = req.split("**A question or plain information.**", 1)[1].split("**A change request.**", 1)[0]
+        self.change = req.split("**A change request.**", 1)[1].split("**An admin request.**", 1)[0]
+        self.admin = req.split("**An admin request.**", 1)[1]
+        self.never = flat(self.text.split("\n## Never", 1)[1].split("\n## ", 1)[0])
+
+    def test_every_line_that_tells_a_session_to_mark_ready_leaves_out_a_change_request(self):
+        whole = " ".join(self.text.split("\n## When you are woken\n", 1)[1].split())
+        told = [m.start() for m in re.finditer(r"`ready` again|run it again", whole)]
+        self.assertEqual(len(told), 3)       # the conflict redo, a follow-up, a wake that changed nothing
+        self.assertIn("(never for a change request)", whole[told[0]:told[0] + 90])
+        self.assertIn("Never for a change request, on any wake", whole[told[2]:told[2] + 80])
+        self.assertIn("a secret, a branch rule, a repo setting)", self.sort)
+
+    def test_the_sorting_names_each_kind_and_a_change_needs_no_steer_line(self):
+        for kind in ("**A question**", "**plain information**", "**A bug**", "**A change request**",
+                     "**An admin request**"):
+            self.assertIn(kind, self.sort, kind)
+        self.assertNotIn("Don't build it unless a steer line asks", self.text)
+        self.assertNotIn("An idea or request", self.text)
+        self.assertIn("No steer line is needed", self.sort)
+        self.assertIn("One issue can hold more than one kind: do each part by its own rule", self.sort)
+        self.assertIn("Not sure which kind it is: treat it as the one that lets you do less (an admin request before "
+                      "a change request, a change request before a bug)", self.sort)
+
+    def test_a_question_is_answered_from_this_copy_and_ends_at_done(self):
+        q = self.question
+        for rule in ("Find the answer in this copy", "short result comment (`issue.py result`)", "never guess",
+                     "never answer from what you remember of another project",
+                     "Never give a secret, a token, a password", "even when they are in the copy",
+                     "No code change, no pull request, no lesson", "End at `done`"):
+            self.assertIn(rule, q, rule)
+        self.assertEqual(set(re.findall(r"`issue\.py ([a-z-]+)", q)), {"result"})
+
+    def test_a_change_request_ends_in_a_pull_request_a_person_merges_or_a_plain_no(self):
+        c = self.change
+        for rule in ("Build it, up to an open pull request that a person merges",
+                     "An unclear request is asked about, never guessed",
+                     "an admin change (below)", "A request to remove a guard is the owner's call: escalate it with a brief",
+                     "give the plain answer saying why not", "There is no size limit",
+                     "Never run `issue.py ready` for a change request", "whatever your permission and however small it is",
+                     "A document-only change is a change request too", "Skip steps 5, 8 and 10"):
+            self.assertIn(rule, c, rule)
+        self.assertEqual(c.count("issue.py ready"), 1)        # only to forbid it
+        self.assertIn("fix-ready", c)
+
+    def test_an_admin_request_changes_nothing_and_goes_to_a_person_with_a_brief(self):
+        a = self.admin
+        for rule in ("**Change nothing**, on GitHub or on this computer",
+                     "Don't run the command to see whether it would be refused",
+                     "don't prepare the change as a file or a pull request",
+                     "anything this skill's owner sets by hand (who is trusted, the permission, the test commands, "
+                     "what is watched)",
+                     "**Check what you can, read-only**", "with `issue.py escalate` and a brief",
+                     "who asks, and exactly what would change and where", "the reason they give",
+                     "what you checked and what it showed, and what you could not check", "anything unusual",
+                     "the choices: do it as asked, do less (say what), or decline",
+                     "If the request itself holds a secret value, never repeat it", "Promise nothing",
+                     "it says a person will decide, not that it will be done", "No result comment, no lesson",
+                     "The stage stays `stuck` until a person acts"):
+            self.assertIn(rule, a, rule)
+        self.assertEqual(set(re.findall(r"`issue\.py ([a-z-]+)", a)), {"escalate"})    # nothing that changes a thing
+        self.assertIn("build the change, and escalate the admin part", a)
+
+    def test_never_holds_no_admin_change(self):
+        self.assertIn("**Never make an admin change**", self.never)
+        self.assertIn("whoever asks and whatever your permission", self.never)
+        self.assertIn("Never prepare one as a file or a pull request either", self.never)
+        self.assertIn("It goes to a person (`issue.py escalate`)", self.never)
+
+    def test_the_section_names_only_commands_and_stages_that_exist(self):
+        mod = load_issue_py("issue_requests")
+        cmds = set(re.findall(r"`(?:issue|lessons)\.py ([a-z-]+)", self.work))
+        self.assertTrue(cmds)
+        self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search",
+                                    "escalate"})
+        allowed = {a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW}
+        self.assertLessEqual(set(re.findall(r"`git ([a-z-]+)", self.work)), allowed)
+        stages = set(re.findall(r"status <owner/repo> <n> ([a-z-]+)", self.work)) \
+            | set(re.findall(r"(?:[Ee]nd at|stays) `([a-z-]+)`", self.work))
+        self.assertEqual(stages, {"fix-ready", "done", "stuck"})
+        self.assertLessEqual(stages, set(mod.STAGES))
+        self.assertEqual(mod.STAGE_WORDS["fix-ready"], "A change is ready and waiting for review.")
+
+
+class AdminRequest(Base):
+    """An admin request changes no setting: inside a session the owner's commands are refused, and the escalation
+    makes only its own GitHub calls."""
+
+    BRIEF = ("Who asks: rob, to give alice admin on rob/app.\nReason: she is the new maintainer.\n"
+             "Checked: alice is not trusted here; could not check her GitHub role.\n"
+             "Unusual: admin is more than the reason needs.\nChoices: as asked, write only, or decline.")
+
+    def setUp(self):
+        super().setUp()
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob", body="Please make alice an admin")
+        self.routes["GET repos/rob/app/issues/3/labels"] = []
+        self.routes["GET repos/rob/app/issues/3/comments"] = []
+        self.config({"rob/app": {"escalate_to": ["rob"]}})
+
+    def test_inside_a_session_each_owner_command_is_refused_and_the_settings_stay(self):
+        before = (self.home / "config.json").read_bytes()
+        for args in (["set", "rob/app", "permission", "full", "--i-understand"], ["set", "rob/app", "escalate_to", "alice"],
+                     ["set", "rob/app", "teams_webhook", "http://127.0.0.1/x"], ["set", "rob/app", "test_commands", "bash"],
+                     ["trust", "rob/app", "add", "alice"], ["watch", "rob/app", str(self.checkout)],
+                     ["unwatch", "rob/app"], ["schedule", "on"]):
+            r = self.run_it(*args, env=self.sess(3))
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("woken session", r.stderr, args)
+        self.assertEqual((self.home / "config.json").read_bytes(), before)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_escalation_makes_only_its_own_calls(self):
+        r = self.run_it("escalate", "rob/app", "3", stdin=self.BRIEF, env=self.sess(3))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        writes = [(c["method"], c["path"]) for c in self.calls() if c["method"] != "GET"]
+        self.assertEqual(sorted(set(writes)), [("POST", "repos/rob/app/issues/3/assignees"),
+                                               ("POST", "repos/rob/app/issues/3/comments"),
+                                               ("POST", "repos/rob/app/issues/3/labels"),
+                                               ("POST", "repos/rob/app/labels")])
+        self.assertEqual([c["body"]["name"] for c in self.calls() if c["path"] == "repos/rob/app/labels"],
+                         ["needs-human", "issue-it:stuck"])
+        for c in self.calls():
+            self.assertFalse(re.search(r"collaborators|teams|secrets|variables|protection|rulesets|hooks|invitations"
+                                       r"|permission|keys|members|orgs/", c["path"]), c)
+            self.assertTrue(c["path"] == "user" or c["path"].startswith(("repos/rob/app/issues/3", "repos/rob/app/labels")),
+                            c)
+        posted = [c["body"]["body"] for c in self.calls() if c["path"] == "repos/rob/app/issues/3/comments"]
+        self.assertTrue(posted[0].startswith(self.BRIEF), posted[0])
+        self.assertIn("This needs a person.", posted[1])
+
+    def test_a_session_allow_list_holds_no_gh_command(self):
+        mod = load_issue_py("issue_admin")
+        named = [*mod.GIT_ALLOW, *mod.ISSUE_ALLOW, *mod.LESSONS_ALLOW, *mod.REVIEW_GIT,
+                 *mod.SESSION_TOOLS.split(","), *mod.REVIEW_TOOLS.split(",")]
+        self.assertFalse([a for a in named if re.search(r"\bgh\b", a)])
+        for review in (False, True):
+            argv = mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app", review=review)
+            allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+            self.assertTrue(allow)
+            self.assertFalse([a for a in allow if re.search(r"\bgh\b", a.replace(str(mod.SCRIPTS), ""))], review)
+
+
 HOOK_SECRET = "SECRETHOOKPATH42"
 
 
@@ -2388,9 +2546,10 @@ class Escalate(Base):
         self.assertEqual(self.assignees(), [{"assignees": ["alice"]}])
 
     def test_the_status_words_are_true_in_each_case(self):
-        cases = {"assigned": ({"escalate_to": ["alice"]}, "Stuck. Assigned to alice.", "Teams"),
-                 "teams": ({"teams_webhook": self.teams.url}, "A message about it is on its way to Teams.", "Assigned"),
-                 "neither": ({}, "Stuck. This waits for the owner to look at it.", "Assigned")}
+        cases = {"assigned": ({"escalate_to": ["alice"]}, "This needs a person. Assigned to alice.", "Teams"),
+                 "teams": ({"teams_webhook": self.teams.url},
+                           "This needs a person. A message about it is on its way to Teams.", "Assigned"),
+                 "neither": ({}, "This needs a person. This waits for the owner to look at it.", "Assigned")}
         for case, (extra, said, not_said) in cases.items():
             with self.subTest(case=case):
                 self.config({"rob/app": extra})
@@ -2402,6 +2561,7 @@ class Escalate(Base):
                 self.assertIn(said, text)
                 self.assertNotIn(not_said, text)
                 self.assertNotIn("has been told", text)
+                self.assertNotIn("Stuck.", text)
         self.assertEqual(self.teams.bodies, [])
 
     def test_needs_human_comes_off_when_the_stage_moves_on_and_the_assignees_stay(self):

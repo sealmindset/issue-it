@@ -2,7 +2,7 @@
 id: E02-S2
 title: Look into more than bugs
 type: story
-status: backlog
+status: in-progress
 category: workflow
 priority: P2
 size: M
@@ -30,3 +30,6 @@ Today only a bug is worked; an idea or request is noted and waits for a steer li
 
 ## Open questions -- anything still unresolved
 - Which change requests are small enough to build without a person: a size limit, or the low-risk and code-fix rules already there?
+
+## Answers
+- 2026-12-12: Rules already there -- a clear request from a trusted person is built to a pull request, whatever its size; unclear gets one question; a CI, hook or settings file or an admin change is escalated. No size limit. The pull request waits for a person to merge.
