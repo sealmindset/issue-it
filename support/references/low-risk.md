@@ -156,7 +156,9 @@ succeeds there, the fix is settled. When one fails there:
 A failed run is one that ended `failure`, `timed_out` or `startup_failure`, in any run of a named check, even if
 another run of the same name passed. `cancelled` or `skipped` is no result. If the named checks give no result on
 the default branch for 6 hours, the poll says so with a FAILED line at every poll, and code fixes keep waiting;
-`set ... merge_code_fixes on --i-understand` lets that one go.
+`set ... merge_code_fixes on --i-understand` lets that one go. With more repos than `reads_per_poll`, every poll here
+means every check that reads the repo, which is not every check (the rule is in the README, "Thousands of repos
+from one sign-in").
 
 If the revert can't be made (it conflicts), it stops: code merges pause, the issue says the owner is undoing it,
 and the poll prints FAILED. Inside a session,

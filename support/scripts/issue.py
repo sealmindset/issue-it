@@ -20,7 +20,7 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
                                                    let organisation members and collaborators open requests (off)
   issue.py set <owner/repo> escalate_to <login> ...         who a stuck issue is assigned to (no logins clears)
   issue.py set <owner/repo> teams_webhook <url>|none        the Teams address the poll tells when an issue is stuck
-  issue.py poll [--dry-run]                        one pass over every watched repo (and sends queued Teams messages)
+  issue.py poll [--dry-run]                        one check: repos with news or work in flight, then the next in turn
   issue.py thread <owner/repo> <n>                 the issue and its comments from trusted logins only (JSON); with
                                                    members on, a member's issue and their own comments too
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
@@ -84,7 +84,16 @@ STAGE_WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an 
                "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong."}
 NEEDS_HUMAN = "needs-human"     # on while the issue is stuck; stuck's status words are written by escalate()
 TEAMS_TRIES = 12                # failed sends of one Teams message before the poll gives up on it
-DEFAULTS = {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60}
+DEFAULTS = {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60, "reads_per_poll": 40}
+FEED_PAGES = 20         # pages of 50 notifications read at most, per check and host
+FEED_OVERLAP = 600      # seconds of the notifications feed read again at each check
+FEED_FIRST = 900        # seconds back the first read of the feed on a host goes
+FEED_GAP = 60           # GitHub's X-Poll-Interval for the feed: never read it more often on one host
+RATE_FLOOR = 500        # below this many calls left this hour, a check reads nothing on that host
+ROUND_MIN = 5           # quiet repos every check reads in turn, however many have news or work in flight
+FLIGHT_DAYS = 14        # an open stage or a watched merge stops counting as work in flight after this: one a person
+                        # finished by hand stays open on this Mac, and must not take a place at every check for ever
+SUBSCRIBE_RETRY = 86400  # seconds before a failed subscribe is tried again
 REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(\[bot\])?$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -206,6 +215,77 @@ def session_limit(cfg):
         return v, None
     return default, (f"max_sessions in the settings is {json.dumps(v)}, not a whole number of 1 or more; the limit "
                      f"is {default}")
+
+
+def read_budget(cfg):
+    """(how many repos a check reads in all, unless more have news or work in flight; a line saying a configured
+    value was ignored, or None)."""
+    v = setting(cfg, "reads_per_poll")
+    if type(v) is int and v >= 1:
+        return v, None
+    return DEFAULTS["reads_per_poll"], (f"reads_per_poll in the settings is {json.dumps(v)}, not a whole number of 1 "
+                                        f"or more; {DEFAULTS['reads_per_poll']} is used")
+
+
+def own_record(p):
+    """A small record the poll keeps for itself (a dict). One that can't be read counts as empty."""
+    try:
+        v = read_json(p, {})
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def when(t):
+    """A time this Mac recorded (seconds, or an ISO time in UTC) in seconds, or None when it is not one or is later
+    than now (a clock set back, or a hand edit): a time to come is never trusted."""
+    try:
+        s = t if type(t) in (int, float) else \
+            datetime.strptime(t, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+    return s if s <= time.time() else None
+
+
+def last_visit(repo):
+    """{at, behind, subscribed, subscribe_failed}: when a check last read the repo, whether that left events for the
+    next check, whether this sign-in watches it on GitHub (so the notifications feed names it), and when subscribing
+    last failed."""
+    return own_record(STATE / slug(repo) / "visit.json")
+
+
+def note_visit(repo, **kv):
+    write_json(repo_state(repo) / "visit.json", last_visit(repo) | kv)
+
+
+def note_read(repo, at):
+    """A check read the repo at `at`. Its cursor did not move (events wait, so the next check reads it again), or
+    can't be read: it is behind."""
+    try:
+        behind = read_json(STATE / slug(repo) / "cursor.json", {}).get("since", "") < \
+            iso(datetime.fromtimestamp(at - OVERLAP, timezone.utc))
+    except (OSError, ValueError, TypeError, AttributeError):
+        behind = True
+    note_visit(repo, at=at, behind=behind)
+
+
+def in_flight(repo, seen, problems):
+    """Work the poll tends in this repo, known from this Mac alone: a session record, a place in line for one, events
+    the last visit left for the next check, an issue at an open stage (its pull request kept current and merged,
+    its Teams message sent), or a merged code fix still watched or being reverted. A stage or a merge counts for
+    FLIGHT_DAYS from its time. A record that can't be read counts as work: the repo is read, and its own poll says
+    what is wrong."""
+    sd = STATE / slug(repo)
+    recent = lambda t: (when(t) or 0) > time.time() - FLIGHT_DAYS * 86400  # noqa: E731
+    try:
+        return bool((sd / "session.json").exists() or (sd / "waiting.json").exists() or seen.get("behind")
+                    or any(k.rsplit("#", 1)[0] == repo and p.get("stage") in OPEN_STAGES and recent(p.get("at"))
+                           for k, p in problems.items())
+                    or any(m.get("state") == "watching" and recent(m.get("at"))
+                           or m.get("state") == "reverting" and recent(m.get("revert_at", m.get("at")))
+                           for m in read_json(sd / "merged.json", [])))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True
 
 
 def sessions_running(cfg, woken=()):
@@ -374,6 +454,49 @@ def user_id(login):
         raise
 
 
+def calls_left():
+    """The GitHub calls this sign-in has left this hour on HOST, or None when that can't be read."""
+    try:
+        n = gh("rate_limit")["resources"]["core"]["remaining"]
+        return n if type(n) is int else None
+    except (GhError, ValueError, TypeError, KeyError):
+        return None
+
+
+def read_feed(last):
+    """(the names, in lower case, of the repos HOST's notifications feed names since `last` (seconds) less
+    FEED_OVERLAP, or since FEED_FIRST seconds ago when there is no last read; True when FEED_PAGES pages were not
+    enough). Only each notification's repository.full_name is read, never its subject, and nothing is marked read.
+    A notification without one is skipped."""
+    since = datetime.fromtimestamp((time.time() - FEED_FIRST) if last is None else (last - FEED_OVERLAP), timezone.utc)
+    names = set()
+    for page in range(1, FEED_PAGES + 1):
+        items = gh(f"notifications?all=true&since={iso(since)}&per_page=50&page={page}")
+        for x in items:
+            r = x.get("repository") if isinstance(x, dict) else None
+            if isinstance(r, dict) and isinstance(r.get("full_name"), str):
+                names.add(r["full_name"].lower())
+        if len(items) < 50:
+            return names, False
+    return names, True
+
+
+def subscribe(repo):
+    """Have this sign-in watch the repo on GitHub, so the notifications feed names it. Returns a line when that
+    failed, else None: the round of checks still reads the repo."""
+    try:
+        gh(f"repos/{repo}/subscription", "PUT", {"subscribed": True})
+        line, kv = None, {"subscribed": True}
+    except GhError as e:
+        line, kv = (f"{repo}: could not subscribe this GitHub sign-in to the repo, so news from it is read in its turn, "
+                    f"not as soon as it comes; it is tried again in a day: {e}"), {"subscribe_failed": time.time()}
+    try:
+        note_visit(repo, **kv)
+    except OSError:
+        pass        # it is tried again at its next visit: one more call, nothing lost
+    return line
+
+
 def owner_people(info):
     """{login: id} that owner-trust adds: a user owner, or the organisation's admins. Empty is a failure."""
     owner = info["owner"]
@@ -524,6 +647,9 @@ def cmd_watch(repo, path, flag, remote=None):
     where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
     print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "
           f"permission: {rc.get('permission', 'restricted')}")
+    line = subscribe(repo)
+    if line:
+        print(line)
     return 0
 
 
@@ -548,7 +674,12 @@ def cmd_repos():
     waiting = {r: iso(datetime.fromtimestamp(w["since"], timezone.utc)) for r in sorted(repos)
                if (w := waiting_since(r))}
     sessions = {"limit": session_limit(cfg)[0], "running": sessions_running(cfg), "waiting": waiting}
-    print(json.dumps(repos | {"sessions": sessions}, indent=1))     # not a repo: a repo's name has a slash
+    record = own_record(STATE / "checks.json")
+    feeds = record.get("feed") if isinstance(record.get("feed"), dict) else {}
+    reads = [feeds.get(h) for h in {rc.get("host", DEFAULT_HOST) for rc in repos.values()}]
+    checks = {"reads_per_poll": read_budget(cfg)[0], "watched": len(repos), "visited_last_poll": record.get("visited"),
+              "feed": None if not reads or None in reads else min(reads)}     # the oldest, when there are hosts
+    print(json.dumps(repos | {"sessions": sessions, "checks": checks}, indent=1))     # not repos: no slash
     return 0
 
 
@@ -1352,9 +1483,10 @@ def send_teams(repo, rc, dry):
     return rcode
 
 
-def poll_repo(repo, cfg, login, dry, slots=None):
+def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
     """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess. slots: the session limit
-    across all repos ({limit, woken, held}), None for no limit."""
+    across all repos ({limit, woken, held}), None for no limit. guarded: its host is under the guard, so only its
+    session record is tended (an ended one tidied, one past its time stopped), with no GitHub call."""
     rc = cfg["repos"][repo]
     sd = repo_state(repo)
     lock_fd = os.open(sd / "lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -1365,7 +1497,7 @@ def poll_repo(repo, cfg, login, dry, slots=None):
             print(f"{repo}: another poll is running; skipped")
             return 0
         try:                                   # first, under the lock: a busy repo below still gets its messages
-            rcode = send_teams(repo, rc, dry)
+            rcode = 0 if guarded else send_teams(repo, rc, dry)
         except Exception as e:                 # its class only, and the rest of the pass runs
             hint = (": escalations.json in this repo's state folder can't be read; delete it, and mark the "
                     "issue stuck again to send its message")
@@ -1387,7 +1519,8 @@ def poll_repo(repo, cfg, login, dry, slots=None):
         elif sess:
             limit = setting(cfg, "session_minutes")
             if time.time() - sess["started"] < limit * 60:
-                print(f"{repo}: busy (a session is working it); events wait for the next poll")
+                if not guarded:
+                    print(f"{repo}: busy (a session is working it); events wait for the next poll")
                 return 0
             if not dry:
                 try:
@@ -1398,9 +1531,11 @@ def poll_repo(repo, cfg, login, dry, slots=None):
                     print(f"{repo}: {line}")
                 (sd / "session.json").unlink()
                 log("session-killed", repo)
-            print(f"{repo}: FAILED: the session ran past {limit} minutes and was stopped; its copy is kept "
-                  f"at {sess.get('copy')}")
+            print(f"{repo}: FAILED: the session ran past {limit} minutes and {'would be' if dry else 'was'} stopped; "
+                  f"its copy is kept at {sess.get('copy')}")
             rcode = 1
+        if guarded:
+            return rcode
         notices = []
         try:
             info, trusted = resolve(repo, rc, login, notices)
@@ -1410,6 +1545,12 @@ def poll_repo(repo, cfg, login, dry, slots=None):
             return 1
         for line in notices:
             print(f"{repo}: notice: {line}")
+        seen = last_visit(repo)     # watched before 0.15.0: once; after a failure, again a day later
+        if not dry and not seen.get("subscribed") and \
+                time.time() - (when(seen.get("subscribe_failed")) or 0) >= SUBSCRIBE_RETRY:
+            line = subscribe(repo)
+            if line:
+                print(line)
         cur = read_json(sd / "cursor.json", None)
         start = now()
         if cur is None:
@@ -1583,26 +1724,92 @@ def cmd_poll(dry):
     limit, bad = session_limit(cfg)
     if bad:
         print(bad)
+    budget, bad = read_budget(cfg)
+    if bad:
+        print(bad)
     slots = {"limit": limit, "woken": set(), "held": False}
+    # Before any repo: per host, the calls left this hour (the guard), then the notifications feed. Only the names
+    # of watched repos are kept from it.
+    host_of = {r: rc.get("host", DEFAULT_HOST) for r, rc in cfg["repos"].items()}
+    feeds = own_record(STATE / "checks.json").get("feed")
+    feeds = dict(feeds) if isinstance(feeds, dict) else {}
+    named, closed = set(), set()
+    for host in sorted(set(host_of.values())):
+        use_host({"host": host})
+        left = calls_left()                     # one that can't be read: carry on
+        if left is not None and left < RATE_FLOOR:
+            print(f"{host}: {left} GitHub calls left this hour; nothing was checked, the next check tries again")
+            closed.add(host)
+            continue
+        last = when(feeds.get(host))
+        if last is not None and time.time() - last < FEED_GAP:
+            continue                            # read under a minute ago: GitHub asks for no more than that
+        start = now()
+        try:
+            names, cut = read_feed(last)
+        except (GhError, ValueError, TypeError, KeyError, AttributeError) as e:     # never a notification's text
+            print(f"{host}: FAILED to read the notifications feed, so only repos with work in flight and those next "
+                  f"in turn are read: {e if isinstance(e, GhError) else type(e).__name__}")
+            rcode = 1
+            continue
+        named |= {(host, n) for n in names}
+        feeds[host] = iso(start)
+        if cut:
+            print(f"{host}: the notifications feed was cut short at {FEED_PAGES} pages; a repo named only after that "
+                  f"is read in its turn")
+    # Which repos: every one with work in flight or named by the feed, then the rest, least recently read first,
+    # up to the budget and never fewer than ROUND_MIN. The safety round: GitHub sends no notification for what this
+    # sign-in does itself, a repo can be unsubscribed, and the feed can lag.
+    problems = own_record(STATE / "problems.json")
+    seen = {r: last_visit(r) for r in cfg["repos"]}
+    can = [r for r in cfg["repos"] if host_of[r] not in closed]
+    must = {r for r in can if (host_of[r], r.lower()) in named or in_flight(r, seen[r], problems)}
+    turn = sorted((r for r in can if r not in must), key=lambda r: (when(seen[r].get("at")) or 0, r))
+    if len(must) > budget:
+        print(f"{len(must)} repos have news or work in flight, more than reads_per_poll ({budget}): all of them are "
+              f"read, and the quiet repos more slowly, {ROUND_MIN} a check")
+    chosen, visited = must | set(turn[:max(ROUND_MIN, budget - len(must))]), 0
+    for repo in sorted(r for r in cfg["repos"] if host_of[r] in closed and (STATE / slug(r) / "session.json").exists()):
+        try:      # a guarded host: no GitHub call, but a session past its time is still stopped
+            rcode = max(rcode, poll_repo(repo, cfg, None, dry, guarded=True))
+        except Exception as e:
+            print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
+            rcode = 1
     # Repos waiting for a free session go first: a trusted person's event before members' only, oldest wait first;
     # then the rest in alphabetical order.
     order = {r: (0 if w["trusted"] else 1, w["since"]) if (w := waiting_since(r)) else (2, 0) for r in cfg["repos"]}
     for repo in sorted(cfg["repos"], key=lambda r: (*order[r], r)):
+        if repo not in chosen:
+            continue
         host = use_host(cfg["repos"][repo])     # every repo sets its own host: one never leaks into the next
         try:
             if host not in logins:
                 logins[host] = me()
         except GhError as e:
             logins[host] = e                    # asked once per host: a failure is not retried for every repo
-        if isinstance(logins[host], GhError):
+        at, signed = time.time(), not isinstance(logins[host], GhError)
+        if not signed:
             print(f"{repo}: FAILED to read the signed-in user on {host}, nothing was done: {logins[host]}")
+            try:      # no GitHub call: a session past its time is still stopped
+                poll_repo(repo, cfg, None, dry, guarded=True)
+            except Exception as e:
+                print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
             rcode = 1
-            continue
-        try:
-            rcode = max(rcode, poll_repo(repo, cfg, logins[host], dry, slots))
-        except Exception as e:          # one repo's surprise must not stop the others
-            print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
-            rcode = 1
+        else:
+            visited += 1
+            try:
+                rcode = max(rcode, poll_repo(repo, cfg, logins[host], dry, slots))
+            except Exception as e:          # one repo's surprise must not stop the others
+                print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
+                rcode = 1
+        if not dry:      # read or not, its turn has come: a repo that fails never takes every place in the round
+            try:
+                note_read(repo, at) if signed else note_visit(repo, at=at)
+            except OSError as e:
+                print(f"{repo}: FAILED to record when it was read: {e}")
+                rcode = 1
+    if not dry:
+        write_json(STATE / "checks.json", {"feed": feeds, "visited": visited})
     return rcode
 
 
