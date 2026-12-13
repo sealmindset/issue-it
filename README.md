@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.13.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.14.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -105,6 +105,20 @@ read-only review session. If those test checks then fail on main, the background
 own, reopens the issue and pauses code merges on that repo until you turn them on again. Everything else waits
 for you. With full access a session could change these settings itself, so make your test checks required in
 the main branch's protection rules: that is the one limit a session can't touch.
+
+## How many run at once
+
+One Mac serves every repo you watch, so the background check counts the sessions running across all of them.
+The most at once is `max_sessions`: by default the larger of 4 and half this Mac's processor cores. To set it,
+put a whole number in `settings` in `~/.claude/issue-it/config.json`, as for `wakes_per_hour`; there is no
+command for either. At the limit a repo's new events wait, unhandled, for a free session: nothing is labelled,
+dropped or handed to a person, and the check prints a line ending "wait for a free one". The limit only delays.
+
+Repos that wait go first at the next check: those holding a trusted person's event, oldest wait first, then
+those holding only members' events, then the rest in alphabetical order. Each repo also keeps its own cap,
+`wakes_per_hour` (default 6): that one stops a single repo from starting session after session, and
+`max_sessions` stops the Mac from running too many at once. `issue.py repos` shows the limit in force, how many
+sessions are running, and which repos wait and since when.
 
 ## When it needs you
 

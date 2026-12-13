@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.13.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.14.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -78,6 +78,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 
 - **Nothing typed**: `issue.py problem list`, `issue.py repos` and `issue.py schedule status`. Show, per repo, each
   issue being worked and its stage in plain words, and whether the background check is on.
+  In the `repos` output, `sessions` is not a repo: it holds how many sessions run at once, the most allowed,
+  and which repos wait for a free one. Say which repos wait, if any; nothing is needed from the owner.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
   - Exit 0: say it is watching, the permission its last line names, and the main things that wake
@@ -137,6 +139,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 - **on** / **off**: `issue.py schedule on|off`. On anything but macOS, pass on that it is macOS only and say
   `/issue-it poll` works by hand.
 - **poll**: `issue.py poll [--dry-run]`.
+  A line ending "wait for a free one" is normal: those events start at a later check; nothing is needed from you.
 - **An issue link or `owner/repo#n`**: the repo must be watched (if not, offer `watch`). Sort it as step 2 of
   "When you are woken" says, then follow that part below in this session, with the same never-rules.
   An issue a member opened shows no text here: `issue.py thread` prints a member's words only inside the

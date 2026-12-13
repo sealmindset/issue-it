@@ -2,7 +2,7 @@
 id: E02-S9
 title: A limit on sessions running at once across all repos
 type: story
-status: backlog
+status: in-progress
 category: workflow
 priority: P2
 size: M
@@ -40,3 +40,9 @@ Two people serve 2,000+ repos from one computer. Today the only limits are per r
 ## Notes
 - Found 2026-12-12 while building "Any org member can open a request (E02-S4)": `wakes_last_hour` reads one repo's state folder, and no code counts sessions across repos.
 - The owner asked for this card on 2026-12-13, after "A newly watched repo starts in full permission (E02-S8)" shipped.
+
+## Answers
+- 2026-12-13: Default -- "#1 & #2 with 4 as a start": worked out from the computer, never below 4. Built as the larger of 4 and half the processor cores, unless the owner sets a number. (The reading of "4 as a start" as a floor is the assistant's.)
+- 2026-12-13: Who goes first -- longest waiting, with a repo holding a trusted person's event before one holding only members' events.
+- 2026-12-13: The per-repo cap of 6 wakes an hour stays: it stops one repo looping; the new limit protects the computer.
+- 2026-12-13: Dry run -- "Ship as it is". The real poll is right; `poll --dry-run` disagreed with it in three review rounds, and two known cases ship unfixed (a missing checkout, a session past its time limit), recorded on the epic's running list. The owner's note names the two ways to settle it later: make the dry run share the real decision code outright, or document it as an estimate. Not chosen yet.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.14.0 -- 2026-12-13
+
+A limit on sessions running at once across all repos.
+
+- New setting `max_sessions`: the most sessions running at once across every watched repo. Its default is worked
+  out: the larger of 4 and half this Mac's processor cores. A whole number of 1 or more in `settings` in
+  `config.json` wins; anything else is ignored, with one line at each check saying so. There is no command for
+  it, as there is none for `wakes_per_hour`.
+- It only delays. At the limit a repo's new events wait, unhandled, for a free session: nothing is labelled,
+  dropped or handed to a person, and the check prints a line ending "wait for a free one".
+- Repos that wait go first at the next check: those holding a trusted person's event, oldest wait first, then
+  those holding only members' events, then the rest in alphabetical order.
+- A review session counts, and so do sessions woken earlier in the same check. A session that has ended does
+  not.
+- `wakes_per_hour` stays as it was: it keeps one repo from starting session after session, while `max_sessions`
+  keeps one Mac from running too many at once.
+- `issue.py repos` shows the limit in force, how many sessions are running, and which repos wait and since when.
+
 ## 0.13.0 -- 2026-12-13
 
 A newly watched repo starts in full permission.
