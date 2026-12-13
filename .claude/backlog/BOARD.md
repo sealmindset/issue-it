@@ -7,7 +7,10 @@ _done 1_
 - E01-S1 · Let watch use a named remote of the checkout instead of only origin  _[watch] P3_ [M]
 
 ## E02 · Work like Rob's Assistant, for a repo  _[in-progress]_
-_backlog 3 · done 3_
+_in-progress 1 · backlog 3 · done 3_
+
+### in-progress (1)
+- E02-S7 · A change request merges under the rules a bug fix has  _[workflow] P2_ [S]
 
 ### backlog (3)
 - ⚠️E02-S4 · Any org member can open a request  _[trust] P2_ [L]
