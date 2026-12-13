@@ -2,7 +2,7 @@
 id: E02-S10
 title: The poll stays inside GitHub's hourly limit with thousands of repos
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P1
 size: L
@@ -10,6 +10,7 @@ parent: E02
 files: [support/scripts/issue.py, tests/test_issue.py, tests/stand-in/gh, docs/DESIGN.md, README.md, CHANGELOG.md, commands/issue-it.md, support/references/permissions.md, support/references/low-risk.md]
 created: 2026-12-13
 updated: 2026-12-13
+pr: [27]
 ---
 
 ## Goal -- the outcome we want
@@ -47,3 +48,5 @@ The epic's aim is two people serving 2,000+ repos. Today the poll visits every w
 ## Finding
 - 2026-12-13, measured read-only with the owner's sign-in: `gh api notifications` answers 200 with `X-Poll-Interval: 60`; the gh sign-in's scopes include `repo`, which the feed needs. A repeat with `If-Modified-Since` set to the `Last-Modified` it gave came back 200, not 304, three times, and each cost one call: the "nothing new is free" answer in the docs was not seen. At one call a check that is 12 an hour.
 - GitHub sends no notification for what the signed-in account does itself. So the feed alone would miss an issue the owner files on his own repo, which is how the two repos watched today are used. The design keeps a full read of each repo as a safety round inside a fixed call budget: with a few repos every one is still read at every check, as today.
+- 2026-12-13, after installing 0.15.0 on the owner's Mac: a dry run and a real check both exit 0; `repos` shows checks {reads_per_poll 40, watched 2, visited_last_poll 2, feed read}; both repos recorded as subscribed and GitHub reports sealmindset/issue-it subscribed; both repos' settings unchanged; config mode 600.
+- Not explained: GitHub's own counter (`rate_limit`, core used) rose by 1 across a whole real check and by 0 across two single reads, so the live call cost could not be confirmed from it. The count in DESIGN is from the stand-in's record of calls.
