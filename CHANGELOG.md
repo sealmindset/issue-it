@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0 -- 2026-12-12
+
+A change request now merges under the rules a bug fix has. This reverses the 0.10.0 rule that a person always
+merges one.
+
+- In full permission, a session marks a change request ready (`issue.py ready`) after its review passes, as it
+  does a bug fix. The background check then merges it with no person reading it when the same rules hold.
+- What can now merge with no person reading it: a document change someone asked for, where low-risk merges are
+  on (`merge_low_risk`, on for a newly watched repo), checked only by the session's own reviewer, with no
+  separate review session; and a small, tested code change someone asked for, where
+  code merges are on (`merge_code_fixes`), its named test checks are green and a separate review session passes
+  it.
+- A repo that already had `merge_code_fixes` on now merges those changes too. No new question is asked. The
+  warning `set <repo> merge_code_fixes on` prints now names them.
+- Still always waits for a person: anything larger, anything touching a guarded path, everything in restricted
+  permission, and any pull request on a stuck issue (one with a part left for a person to decide included).
+  Still never: an admin change, or a guard taken out or weakened.
+- The review session now has a rule for each kind: a bug fix fixes the cause and nothing else; a change request
+  does what a trusted person asked for in the thread, as the smallest change, and nothing else. It fails one when
+  it can't find the request.
+- To keep every merge for yourself: `issue.py set <owner/repo> merge_low_risk off` and
+  `issue.py set <owner/repo> merge_code_fixes off`.
+- No new command, setting or permission.
+
 ## 0.10.0 -- 2026-12-12
 
 A session now looks into more than bugs.

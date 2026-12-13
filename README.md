@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.10.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.11.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -21,7 +21,8 @@ Everywhere else it follows the same method from its own playbook.
 
 Not every issue is a bug. A question, or a request for plain information, gets a short answer from what the repo
 holds: never a guess, never a secret. A change request (something new, or a change to how something works or to a
-document) is built the same way, test-first, up to a pull request that always waits for you to merge it. An admin
+document) is built the same way, test-first, up to a pull request. It merges by itself only under the rules a fix
+has (below); anything else waits for you. An admin
 request (who has access, a permission, a repo, a secret, a branch rule, a setting, or this skill's own settings)
 changes nothing: it checks what it can and hands the issue to you with a brief (who asks, exactly what would
 change, the reason, what it checked, anything unusual, your choices).
@@ -76,13 +77,13 @@ branch. Its instructions say never to deploy, release or run a data
 operation, whatever a project's own rules allow. In restricted mode (below) it also has no command that could;
 with full access, those instructions are all that stops it.
 
-The background check merges low-risk fixes by itself (a change someone asked for always waits for you): a newly watched repo allows it
+The background check merges low-risk fixes by itself (a document change someone asked for too): a newly watched repo allows it
 (`merge_low_risk`; `issue.py set <owner/repo> merge_low_risk off` keeps every merge for yourself). Low-risk means documents only (`.md`,
 `.markdown`, `.rst`), and never a file that instructs an agent, such as `CLAUDE.md`. It also needs the repo
 switched to full access (below), a passed independent review, the branch current with main, every check green,
 and every branch protection rule met; see [low-risk.md](support/references/low-risk.md).
 
-A small code fix can merge on its own too, on a repo where you turn it on:
+A small code fix, or a small code change someone asked for, can merge on its own too, on a repo where you turn it on:
 `issue.py set <owner/repo> merge_code_fixes on --i-understand`. Without the flag it says what that allows and
 changes nothing. It's off for every repo until you do. A code fix here means:
 at most 5 source files and 100 changed lines, in Python, JavaScript, TypeScript or Go, with a test added

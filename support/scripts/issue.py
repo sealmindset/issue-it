@@ -99,9 +99,9 @@ STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main bran
 FULL_WARNING = "Every trusted person, and anyone whose words they paste, can run anything on this computer " \
                "with your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull " \
                "requests on this repo without asking you."
-CODE_MERGE_WARNING = "With this on, a small, tested code fix can reach the default branch with no person reading " \
-                     "it. If its test check then fails there, the background check reverts it and pauses code " \
-                     "merges here."
+CODE_MERGE_WARNING = "With this on, a small, tested code fix, or a small, tested change someone you trust asked " \
+                     "for, can reach the default branch with no person reading it. If its test check then fails " \
+                     "there, the background check reverts it and pauses code merges here."
 ZERO_WIDTH = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
 ODD_DASH = re.compile("[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 # A comment, commit or pull request must never carry a credential. A cheap net, not a scanner. Prefixes need a
@@ -542,7 +542,8 @@ def cmd_set(repo, key, values, understood):
         if values == ["off"]:
             print(f"{repo}: code fixes wait for you")
         elif rc.get("permission") == "full":
-            print(f"{repo}: code fixes merge without you from the next check, when every rule in low-risk.md holds")
+            print(f"{repo}: code fixes and requested code changes merge without you from the next check, when every "
+                  f"rule in low-risk.md holds")
         else:
             print(f"{repo}: merge_code_fixes is on, but it does nothing until this repo has full permission")
         if values == ["on"]:

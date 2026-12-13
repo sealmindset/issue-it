@@ -98,8 +98,8 @@ reads each one from GitHub or this Mac; no model judges any of them at merge tim
 4. The session marked it ready (`issue.py ready`, refused outside `full`): its independent review (a separate
    subagent that did not write the fix) passed, and the project's own `CLAUDE.md` does not forbid the merge.
    Publishing new commits clears it, and so does waking a session for that issue: whatever woke it may change the
-   verdict. A session never marks a pull request that builds something someone asked for (a change request):
-   a person merges those. That is a rule the session keeps; the script can't tell the two apart.
+   verdict. A change a trusted person asked for (a change request) is marked the same way and judged by the
+   same rules: the script can't tell it from a bug fix, and since 0.11.0 it is not meant to.
 5. No event this poll has not yet handled names the pull request or its issue: a new comment or review is read
    first.
 6. `lowrisk` above says low-risk.
