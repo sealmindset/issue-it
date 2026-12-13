@@ -234,7 +234,8 @@ def waiting_since(repo):
 
 
 def unwait(sd):
-    """The repo no longer waits for a free session. A record that can't be removed only loses its place in line."""
+    """The repo no longer waits for a free session. A record that can't be removed keeps its place in line until it
+    can be removed."""
     try:
         (sd / "waiting.json").unlink(missing_ok=True)
     except OSError:
@@ -1353,7 +1354,7 @@ def send_teams(repo, rc, dry):
 
 def poll_repo(repo, cfg, login, dry, slots=None):
     """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess. slots: the session limit
-    across all repos ({limit, woken}), None for no limit."""
+    across all repos ({limit, woken, held}), None for no limit."""
     rc = cfg["repos"][repo]
     sd = repo_state(repo)
     lock_fd = os.open(sd / "lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -1510,9 +1511,14 @@ def poll_repo(repo, cfg, login, dry, slots=None):
             running = sessions_running(cfg, slots["woken"]) if slots else 0
             # Once a repo is held in this pass, every later one is too: a session ending meanwhile is not a way past it.
             held_by = (f"{repo}: a repo ahead of it waits for a free session;" if slots and slots["held"] else
-                       f"{repo}: {running} sessions are running, the most allowed at once;"
+                       f"{repo}: {running} sessions {'would be' if dry else 'are'} running, the most allowed at once;"
                        if slots and running >= slots["limit"] else None)
-            if dry:
+            if len(wakes_last_hour(sd)) >= cap:     # first: a repo waiting on its own hour holds no place in line
+                print(f"{repo}: {cap} wakes in the last hour; {len(to_wake)} event(s) wait for the next poll")
+                advance = False
+                if not dry:
+                    unwait(sd)
+            elif dry:
                 if held_by:
                     print(f"{held_by} {len(to_wake)} event(s) would wait for a free one")
                     slots["held"] = True
@@ -1521,10 +1527,6 @@ def poll_repo(repo, cfg, login, dry, slots=None):
                         slots["woken"].add(repo)
                     print(f"{repo}: would wake a session for {len(to_wake)} event(s): "
                           + ", ".join(e["key"] for e in to_wake))
-            elif len(wakes_last_hour(sd)) >= cap:     # first: a repo waiting on its own hour holds no place in line
-                print(f"{repo}: {cap} wakes in the last hour; {len(to_wake)} event(s) wait for the next poll")
-                advance = False
-                unwait(sd)
             elif held_by:     # only delays: nothing handled, labelled or sent
                 print(f"{held_by} {len(to_wake)} event(s) wait for a free one")
                 advance, slots["held"] = False, True
@@ -1536,11 +1538,13 @@ def poll_repo(repo, cfg, login, dry, slots=None):
             elif not Path(rc["path"]).is_dir():
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
                 advance, rcode = False, 1
+                unwait(sd)
             else:
                 try:
                     dest = fresh_copy(repo, rc, info)
                 except OSError as err:
                     print(f"{repo}: FAILED to make a clean copy to work in, nothing was woken: {err}")
+                    unwait(sd)
                     return 1
                 if members:     # recorded before it counts as handled: a crash between never loses the record
                     record_members(repo, new_members)

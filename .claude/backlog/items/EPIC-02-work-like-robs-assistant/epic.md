@@ -58,3 +58,5 @@ Its cards are done.
 - A session.json without a pid makes that repo fail every poll until the file is removed (support/scripts/issue.py, ours) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
 - Unwatching a repo leaves its running session uncounted and never stopped (support/scripts/issue.py, cmd_unwatch) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
 - A dry run ignores wakes_per_hour (support/scripts/issue.py, poll_repo) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
+- fixed 2026-12-13: "A dry run ignores wakes_per_hour" · the hourly cap is now checked before the dry-run branch, in "A limit on sessions running at once across all repos (E02-S9)"
+- A dry run counts a session past session_minutes as running, because it does not stop it; the real poll stops it first (support/scripts/issue.py, poll_repo) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"

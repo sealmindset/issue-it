@@ -74,7 +74,8 @@ The user's own data, never read, written, moved or removed by the installer:
    drops or hands anything to a person. The hourly cap is checked first, so a repo waiting on its own hour never
    holds a place in line. A repo held by `max_sessions` records when it started waiting and whether a trusted
    person's event is among those held; the next poll visits those repos first (trusted before members' only,
-   oldest first), then the rest alphabetically.
+   oldest first), then the rest alphabetically. Once one repo is held in a check, every later repo in that check
+   that would start a session waits too, so a waiting repo is not passed.
 9. **Members, only where the owner allows it.** Trusted logins always reach the model; with `members` on for a
    repo, also anyone GitHub lists as a member of the repo's organisation or as a collaborator on the repo, for an
    issue they open and for their own later comments on it. The switch is off by default, needs

@@ -3429,6 +3429,29 @@ class SessionLimit(Base):
         self.assertIsNone(self.waiting("rob/aaa"))
         self.assertEqual(self.cursor("rob/aaa")["since"], OLD)
 
+    def test_a_dry_run_says_what_the_poll_does_for_a_repo_at_its_hourly_cap(self):
+        self.watch_all(("rob/aaa", "rob/app"), max_sessions=1)
+        (self.sd("rob/aaa") / "wakes.json").write_text(json.dumps([time.time()] * 6))
+        mine = lambda r: [x for x in r.stdout.splitlines() if x.startswith("rob/")]  # noqa: E731
+        dry = mine(self.run_it("poll", "--dry-run"))
+        self.assertEqual(dry, ["rob/aaa: 6 wakes in the last hour; 1 event(s) wait for the next poll",
+                               "rob/app: would wake a session for 1 event(s): issue:5"])
+        self.assertEqual((self.waiting("rob/aaa"), self.waiting("rob/app"), self.log("wake")), (None, None, []))
+        real = mine(self.run_it("poll"))
+        self.assertEqual(real[0], dry[0])
+        self.assertTrue(real[1].startswith("rob/app: woke a session"), real)
+        self.assertEqual(self.woken(), ["rob/app"])
+        self.wait_claude()
+
+    def test_a_missing_checkout_leaves_no_waiting_record(self):
+        self.watch_all(("rob/aaa",))
+        self.waiting("rob/aaa", {"since": 50, "trusted": True})
+        shutil.rmtree(json.loads(self.run_it("repos").stdout)["rob/aaa"]["path"])
+        r = self.run_it("poll")
+        self.assertIn("rob/aaa: FAILED", r.stdout)
+        self.assertIsNone(self.waiting("rob/aaa"))
+        self.assertEqual(self.sessions()["waiting"], {})
+
     def test_nothing_left_to_wake_clears_the_record(self):
         self.watch_all(("rob/aaa",))
         self.routes["GET repos/rob/aaa/issues"] = []
@@ -3444,8 +3467,8 @@ class SessionLimit(Base):
         self.live("rob/app")
         before = {f: f.read_bytes() for f in (self.home / "state").rglob("*") if f.is_file()}
         r = self.run_it("poll", "--dry-run")
-        self.assertIn("rob/aaa: 1 sessions are running, the most allowed at once; 1 event(s) would wait for a free one",
-                      r.stdout.splitlines())
+        self.assertIn("rob/aaa: 1 sessions would be running, the most allowed at once; 1 event(s) would wait for a "
+                      "free one", r.stdout.splitlines())
         self.assertEqual({f: f.read_bytes() for f in before}, before)     # the locks it takes are new, and empty
         self.assertEqual([f for f in (self.home / "state").rglob("*") if f.is_file() and f not in before
                           and f.name not in ("lock", "problems.lock")], [])
@@ -3468,6 +3491,9 @@ class SessionLimit(Base):
                       "writes the config. One that can run code (full permission, or a test command) could edit "
                       "`config.json`, like everything else in your home folder.",
                       flat("support/references/permissions.md"))
+        for p in ("docs/DESIGN.md", "support/references/permissions.md"):
+            self.assertIn("Once one repo is held in a check, every later repo in that check that would start a session "
+                          "waits too, so a waiting repo is not passed.", flat(p), p)
         for p in ("README.md", "docs/DESIGN.md", "CHANGELOG.md"):
             self.assertNotIn("session can't raise the limit", flat(p), p)
         for p in ("README.md", "support/references/permissions.md", "docs/DESIGN.md", "CHANGELOG.md"):
