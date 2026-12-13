@@ -2,7 +2,7 @@
 id: E02-S9
 title: A limit on sessions running at once across all repos
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P2
 size: M
@@ -10,6 +10,7 @@ parent: E02
 files: [support/scripts/issue.py, tests/test_issue.py, support/references/permissions.md, docs/DESIGN.md, README.md]
 created: 2026-12-13
 updated: 2026-12-13
+pr: [25]
 ---
 
 ## Goal -- the outcome we want
