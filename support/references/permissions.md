@@ -115,8 +115,10 @@ turns it off. A session can't change it. With it on:
     "Fixes #n" itself.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
-  (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. When
-  GitHub reports a conflict, it wakes a session to redo the fix on the new default branch. When the branch is
+  (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more
+  repos than `reads_per_poll`, that is each check that reads the repo, which is not every check (the rule is in
+  the README, "Thousands of repos from one sign-in").
+  When GitHub reports a conflict, it wakes a session to redo the fix on the new default branch. When the branch is
   current, it squash-merges the pull request if everything in `low-risk.md` holds. For a code fix that lacks only
   its review, it wakes a review session instead (below). After merging a code fix it watches the commit on the
   default branch; if a named test check fails there, it reverts it from a fresh copy with git alone (no model),

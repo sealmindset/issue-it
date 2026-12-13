@@ -3,7 +3,8 @@
 $GH_STANDIN/calls.jsonl. Routes are keyed "METHOD path" without the query string; the query is honoured the
 way GitHub does (since, state, branch, status, created, role, per_page, page; --paginate --slurp gives every
 page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
-calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
+calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited", and
+`notifications` with no route an empty feed.
 `gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels; an assignees POST
 with no route answers that every login was assigned. `orgs/O/members/L` and `repos/R/collaborators/L` with no route
 answer as GitHub does (204, no body) when L is in the list route "GET orgs/O/members" or "GET repos/R/collaborators",
@@ -103,6 +104,8 @@ def paged(hit):
 
 
 out = None
+if method == "GET" and base == "notifications" and hit is None:
+    hit = []
 if base == "graphql" and hit is None:
     out = {"data": {"repository": {"issueOrPullRequest": {"editor": None, "lastEditedAt": None,
                                                           "comments": {"nodes": []},

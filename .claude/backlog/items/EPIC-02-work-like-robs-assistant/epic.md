@@ -63,3 +63,6 @@ Its cards are done.
 - A dry run counts a repo with a missing checkout as a wake, so with the limit reached it tells the next repo it would wait when the real poll wakes it (support/scripts/issue.py, poll_repo) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
 - A dry run counts a session past its time limit against its own repo, so it says that repo would wait when the real poll stops the old session and wakes a new one (support/scripts/issue.py, sessions_running) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
 - A dry run prints "the session ran past N minutes and was stopped" though it stopped nothing (support/scripts/issue.py, poll_repo) · found 2026-12-13 in "A limit on sessions running at once across all repos (E02-S9)"
+- The full test suite takes about 390 to 415 s and the run is cut at 570 s; 0.15.0 added about 100 s (tests/test_issue.py) · found 2026-12-13 in "The poll stays inside GitHub's hourly limit with thousands of repos (E02-S10)"
+- docs/DESIGN.md restates which repos a check reads, with a table; no test ties its numbers to the code, unlike the README (docs/DESIGN.md) · found 2026-12-13 in "The poll stays inside GitHub's hourly limit with thousands of repos (E02-S10)"
+- fixed 2026-12-13: "a dry run prints \"the session ran past N minutes and was stopped\"" · 0.15.0

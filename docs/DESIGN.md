@@ -34,7 +34,8 @@ The user's own data, never read, written, moved or removed by the installer:
     ~/.claude/issue-it/config.json   (mode 600: watched repos, their local path, added logins, settings, the
                                       Teams address)
     ~/.claude/issue-it/state/        (mode 700: cursors, problems, the lock, batch files, logs, the pull
-                                      request and branch made for each issue, queued Teams messages)
+                                      request and branch made for each issue, queued Teams messages, when
+                                      each repo was last read (visit.json), the feed's last read (checks.json))
     ~/.local/share/issue-it/work/    (the session copies; outside ~/.claude, where a session could not edit files)
     ~/.claude/issue-it/lessons.jsonl
 
@@ -153,6 +154,78 @@ network, and change this skill's own settings. So "a session cannot widen its ow
 its own repo and issues only" hold only for a restricted repo with no test command. In full mode every never-rule
 is prose. Also accepted: `/issue-it <issue>` typed by the owner runs in the current session and checkout.
 
+## Staying inside GitHub's hourly limit (0.15.0)
+
+One sign-in gets 5,000 GitHub calls an hour, and the owner watches 2,000+ repos from one Mac. Each check (every 5
+minutes) now does this:
+
+1. **The guard, once per host.** It reads `rate_limit` (GitHub does not count that call). Below 500 calls left,
+   it reads no repo on that host and wakes nothing, prints one line, and exits 0: the next check tries again.
+   It still tends each of that host's session records, which needs no GitHub call: a session past
+   `session_minutes` is stopped (a FAILED line, as at any check), and one that has ended is tidied. A failed read
+   of `rate_limit` is ignored.
+2. **The feed, once per host.** It reads `notifications?all=true&since=T&per_page=50`, up to 20 pages. `T` is the
+   last good read of that host's feed less 10 minutes (the first read: 15 minutes ago). From each notification
+   it takes only `repository.full_name`, and keeps only watched repos on that host; a notification's subject or
+   title is never printed, logged or stored, and nothing is marked read. The time of the last good read is kept
+   per host in `state/checks.json`, written at the end of the check, so a check that stops part way reads the
+   same stretch again. GitHub asks for no more than one read a minute (`X-Poll-Interval: 60`); the header is
+   not read, and a check under a minute after the last good read skips the feed. A failed read is one FAILED
+   line and exit code 1; that check reads work in flight and the round only, nothing wakes on a guess, and the
+   next good read starts from the older time, so nothing is lost. A notification without a repo name is skipped.
+   When 20 pages are not enough it says so in one line, keeps the new time, and the round reads the rest. A
+   recorded time later than now (a clock set back, a hand edit) counts as no time at all, here and for visits.
+3. **Which repos.** Always: (a) every repo with work in flight, known from this Mac alone (a `session.json`; a
+   `waiting.json`; an issue at an open stage in `problems.json`, which covers a pull request the poll keeps
+   current or merges and a queued Teams message, as a stuck issue is open; a merged code fix still `watching`
+   or `reverting` in `merged.json`; and a repo whose last visit left its cursor where it was, so "wait for the
+   next poll" stays true), and (b) every repo the feed named. An open stage and a watched or reverting merge
+   count for 14 days from their time (`FLIGHT_DAYS`): a person who finishes an issue by hand on GitHub leaves
+   its stage open on this Mac, and it must not hold a place at every check for ever. After that the repo is read
+   by the round and the feed like any other. Sessions, waiting records and held cursors have a natural end and
+   count for as long as they last, except a held cursor for a repo that fails for good (deleted, or access lost):
+   that repo is read and prints FAILED at every check until it is unwatched. Then (c) the safety round: the rest, least recently read first
+   (`state/<repo>/visit.json`), until `reads_per_poll` (default 40) repos have been read in all, and never fewer
+   than 5 (`ROUND_MIN`) whatever (a) and (b) hold. (a) and (b) are read even past `reads_per_poll`; when they
+   alone pass it, the check prints one line saying how many, and that quiet repos are read more slowly. A
+   repo's turn moves on when it is chosen, even if its host's sign-in can't be read or its visit fails, so a
+   failing repo never takes every place. The order among the repos chosen is the order from 0.14.0: waiting
+   repos first, then alphabetical. A repo not read has nothing handled and no cursor moved, and every repo read
+   runs the same identity checks as before.
+4. **Why the round.** GitHub sends no notification for what the signed-in account does itself (the owner filing
+   an issue on his own repo), a repo can be unsubscribed, and the feed can lag. Also, probably (not checked):
+   GitHub tells only the person who started a workflow run that it failed, so a failed scheduled run, or one
+   someone else started, may never reach this sign-in's feed. The round catches all of these.
+5. **Subscribing.** The feed covers only repos the sign-in watches on GitHub. `watch` subscribes it (`PUT
+   repos/{repo}/subscription`); a repo watched before 0.15.0 is subscribed once, at its first visit, and
+   `visit.json` records it. A failed subscribe is one plain line, and `visit.json` records when, so it is tried
+   again at a visit at least a day later, not at every visit; it fails neither the watch nor the check.
+
+**Measured** with the stand-in's call record: a quiet repo owned by a user, with no added logins and no pull
+request of its own, takes 5 calls (the repo, its issues, comments, open pull requests and failed runs). An
+organisation's repo with its owner trusted and one added login takes 7. Each check adds 3 per host (`rate_limit`,
+one page of the feed, the signed-in user). A pull request of its own, an added login or a page more of anything
+adds one each.
+
+**At 2,000 repos, 12 checks an hour.** Before: every repo at every check, 2,000 x 5 to 7 = 10,000 to 14,000 calls
+a check, 120,000 to 168,000 an hour, 24 to 34 times the limit.
+
+After, with `m` repos holding news or work in flight at a check, it reads `m + max(5, 40 - m)` repos:
+
+| `m` | repos read a check | calls a check (5 to 7 each, + 3) | calls an hour | a quiet repo's turn comes every |
+|---|---|---|---|---|
+| 0 | 40 | 203 to 283 | 2,436 to 3,396 | 2,000 / 40 = 50 checks, about 4 hours |
+| 20 | 40 | 203 to 283 | 2,436 to 3,396 | 2,000 / 20 = 100 checks, about 8 hours |
+| 35 | 40 | 203 to 283 | 2,436 to 3,396 | 2,000 / 5 = 400 checks, about 33 hours |
+| 50 | 55 | 278 to 388 | 3,336 to 4,656 | 400 checks, about 33 hours |
+
+The worst case for a quiet repo, from 35 repos in flight up, is 5 a check: read about every 33 hours, and only
+the feed brings it sooner. The limit, about 416 calls a check, is reached at about 59 repos read a check at 7
+calls each (`m` about 54) or 82 at 5 (`m` about 77). Past that, the guard stops the check at 500 calls left
+instead of failing every repo at once, and the rest of the hour reads nothing. The line printed when `m` passes
+`reads_per_poll` gives warning before that. `issue.py repos` shows `checks`: `reads_per_poll`, how many repos are watched, how many the last
+check read, and when the feed was last read (the oldest last read across hosts; null until every host has one).
+
 ## Low-risk merging
 
 `issue.py lowrisk <repo> <pr>` decides from the pull request's changed paths alone, so no model
@@ -177,7 +250,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
     /issue-it set <owner/repo> escalate_to <login> ... | teams_webhook <address>|none
     /issue-it set <owner/repo> members on|off   let organisation members and collaborators open requests
     /issue-it on | off            the background job (macOS launchd)
-    /issue-it poll [--dry-run]    one pass now
+    /issue-it poll [--dry-run]    one check now
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session
     /issue-it lessons [list waiting | confirm <id> | ignore <id>]
     /issue-it update              the installer's --check, what is new, the installer, the check again

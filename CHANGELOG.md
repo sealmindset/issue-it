@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.15.0 -- 2026-12-13
+
+The background check stays inside GitHub's hourly limit with thousands of repos.
+
+- Each check reads GitHub's notifications feed once and keeps only the names of watched repos. Only a
+  notification's repo name is read: never its title, and nothing is marked read.
+- It then reads every repo with work in flight, every repo the feed named, and the rest in turn, least recently
+  read first, until `reads_per_poll` repos have been read (default 40, a whole number in `settings` in
+  `config.json`; anything else is ignored, with one line at each check). With 40 or fewer repos every repo is
+  read at every check, as before.
+- The turn always gets at least 5 quiet repos a check. An issue still open on this Mac, or a merged fix still
+  watched, counts as work in flight for 14 days, so one finished by hand stops holding a place. When the repos
+  with news or work in flight alone pass `reads_per_poll`, the check says so in one line: quiet repos are then
+  read more slowly, at worst about every 33 hours at 2,000 repos.
+- Below 500 GitHub calls left this hour, a check reads nothing on that host and says so in one line; it still
+  stops a session that has run past its time, which needs no GitHub call. A failed
+  read of the feed is one FAILED line; that check reads work in flight and the round, and the next read covers
+  what was missed.
+- `watch` now makes your sign-in watch the repo on GitHub, so the feed names it; a repo watched before this version
+  is subscribed once, at its next check; a failed subscribe is tried again a day later. So the first checks after
+  updating subscribe the sign-in to every repo already watched, which replaces an "Ignore" or custom watch setting
+  on those repos. Watching a repo subscribes your GitHub account to it, so GitHub emails that account for every
+  issue, comment and pull request there unless email is turned off in its notification settings (on GitHub:
+  Settings, Notifications, Watching). `unwatch` does not unsubscribe the account on GitHub: to stop the emails for
+  that repo, unwatch it on GitHub too.
+- `issue.py repos` shows `checks`: the setting, how many repos are watched, how many the last check read, and
+  when the feed was last read.
+
 ## 0.14.0 -- 2026-12-13
 
 A limit on sessions running at once across all repos.

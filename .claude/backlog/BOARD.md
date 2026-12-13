@@ -7,12 +7,22 @@ _done 1_
 - E01-S1 · Let watch use a named remote of the checkout instead of only origin  _[watch] P3_ [M]
 
 ## E02 · Work like Rob's Assistant, for a repo  _[in-progress]_
-_backlog 3 · done 7_
+_in-progress 1 · backlog 6 · done 7_
 
-### backlog (3)
+**Now fixing:** —
+**Shipping:** —
+**Next up:** S13
+
+### in-progress (1)
+- E02-S10 · The poll stays inside GitHub's hourly limit with thousands of repos  _[workflow] P1_ [L]
+
+### backlog (6)
 - ⚠️E02-S5 · Work the pipeline's pull requests  _[trust] P2_ [L]
 - ⚠️E02-S6 · Fix failing checks on people's pull requests  _[trust] P3_ [M]
-- E02-S10 · The poll stays inside GitHub's hourly limit with thousands of repos  _[workflow] P1_ [L]
+- E02-S11 · Watch says whether the signed-in account will get an email for every event  _[workflow] P2_ [S]
+- ⚠️E02-S12 · Pull requests nobody is handling on this Mac are picked up and worked  _[workflow] P2_ [L]
+- ⚡E02-S13 · An issue stays "being worked" for ever after a person finishes it by hand — **Reported**  _[workflow] P2_ [S]
+- E02-S14 · A test here fails when something make-it relies on changes  _[workflow] P2_ [S]
 
 ### done (7)
 - E02-S1 · The full fix method in every session  _[workflow] P1_ [M]

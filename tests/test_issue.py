@@ -162,6 +162,7 @@ class Base(unittest.TestCase):
             sd = self.home / "state" / repo.replace("/", "__")
             sd.mkdir(parents=True, exist_ok=True)
             (sd / "cursor.json").write_text(json.dumps({"since": OLD, "handled": [], "labelled": []}))
+            (sd / "visit.json").write_text(json.dumps({"subscribed": True}))     # as watch leaves it since 0.15.0
         (self.home / "config.json").write_text(json.dumps(cfg))
         os.chmod(self.home / "config.json", 0o600)
 
@@ -3590,6 +3591,379 @@ class SessionLimit(Base):
         self.assertEqual((self.home / "config.json").read_bytes(), before)
 
 
+class ManyRepos(Base):
+    """The poll stays inside GitHub's hourly limit with thousands of repos (E02-S10): the notifications feed names
+    the repos with news, work in flight is always read, and a round reads the rest, a few at each check."""
+
+    TITLE = "SUBJECTSENTINEL77"     # in every stand-in notification's subject: it must never be printed or stored
+
+    def watch_many(self, n, **settings):
+        repos = [f"rob/r{i:02}" for i in range(n)]
+        with open(self.gitcfg, "a") as f:
+            for r in repos:
+                f.write(f'[url "{self.t / "origin.git"}"]\n\tinsteadOf = https://github.com/{r}.git\n')
+        for i, r in enumerate(repos):
+            self.add_repo(r, "rob", "User", 200 + i)
+        self.config({r: {} for r in repos}, **settings)
+        self.write_routes()
+        return repos
+
+    def note(self, repo):
+        return {"repository": {"full_name": repo}, "subject": {"title": self.TITLE, "type": "Issue"},
+                "reason": "subscribed", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+    def poll(self, *args):
+        """One check, with the call record emptied first: (result, repos read, gh calls)."""
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        r = self.run_it("poll", *args)
+        calls = self.calls()
+        return r, [c["path"][6:] for c in calls if re.fullmatch(r"repos/[^/]+/[^/]+", c["path"])], calls
+
+    def feed_calls(self, calls):
+        return [c for c in calls if c["path"].startswith("notifications")]
+
+    def checks_file(self):
+        f = self.home / "state" / "checks.json"
+        return json.loads(f.read_text()) if f.exists() else None
+
+    def age_feed(self, seconds=120):
+        """The last good read of the feed, moved back: the next check may read it again. Returns that time."""
+        t = int(time.time()) - seconds
+        c = self.checks_file()
+        c["feed"]["github.com"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+        (self.home / "state" / "checks.json").write_text(json.dumps(c))
+        return t
+
+    def visit(self, repo):
+        return json.loads((self.home / "state" / repo.replace("/", "__") / "visit.json").read_text())
+
+    def state_text(self):
+        return "\n".join(f.read_text() for f in (self.home / "state").rglob("*") if f.is_file())
+
+    def test_with_few_repos_every_repo_is_read_at_every_check_and_nothing_new_is_said(self):
+        repos = self.watch_many(3)
+        for _ in range(2):
+            r, read, calls = self.poll()
+            self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+            self.assertEqual(read, repos)
+
+    def test_sixty_repos_ten_at_a_check_least_recently_read_first(self):
+        repos = self.watch_many(60, reads_per_poll=10)
+        r, read, calls = self.poll()
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertEqual(len(self.feed_calls(calls)), 1)
+        self.assertEqual(read, repos[:10])
+        # per check: rate_limit, the feed and the signed-in user once, then 5 calls for each quiet repo read
+        self.assertLessEqual(len(calls), 3 + 5 * 10, [c["path"] for c in calls])
+        seen = set(read)
+        for k in range(1, 6):
+            r, read, calls = self.poll()
+            self.assertEqual(read, repos[10 * k:10 * k + 10], r.stdout)
+            self.assertLessEqual(len(calls), 3 + 5 * 10)
+            seen |= set(read)
+        self.assertEqual(seen, set(repos))
+        self.assertEqual(self.checks_file()["visited"], 10)
+
+    def test_a_repo_the_feed_names_is_read_now_and_an_unwatched_one_is_ignored(self):
+        self.watch_many(60, reads_per_poll=10)
+        self.routes["GET repos/rob/r42/issues"] = [issue(5, "rob")]
+        self.routes["GET notifications"] = [self.note("rob/r42"), self.note("someone/not-watched")]
+        self.write_routes()
+        r, read, calls = self.poll()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(read), sorted([f"rob/r{i:02}" for i in range(9)] + ["rob/r42"]))     # 10 in all
+        self.assertEqual({x["repo"] for x in self.log("wake")}, {"rob/r42"})
+        self.wait_claude()
+        [feed] = self.feed_calls(calls)
+        self.assertNotIn("not-watched", json.dumps([c for c in calls if c is not feed]))
+        for where, text in (("output", r.stdout + r.stderr), ("state", self.state_text())):
+            self.assertNotIn("not-watched", text, where)
+            self.assertNotIn(self.TITLE, text, where)
+        self.assertNotIn(self.TITLE, (self.ghd / "calls.jsonl").read_text())
+
+    def test_work_in_flight_is_read_at_every_check(self):
+        self.watch_many(60, reads_per_poll=10, max_sessions=1)
+        self.routes["GET repos/rob/r55/issues"] = [issue(5, "rob")]
+        self.write_routes()
+        live_session(self, "rob/r50")
+        sd = self.home / "state" / "rob__r55"
+        (sd / "waiting.json").write_text(json.dumps({"since": 50, "trusted": True}))
+        for _ in range(2):
+            r, read, calls = self.poll()
+            self.assertIn("rob/r50: busy (a session is working it); events wait for the next poll", r.stdout)
+            self.assertIn("rob/r55", read)
+            self.assertIn("rob/r55: 1 sessions are running, the most allowed at once; 1 event(s) wait for a free one",
+                          r.stdout)
+        self.assertEqual(self.log("wake"), [])
+
+    def test_a_failed_feed_is_one_line_the_round_still_runs_and_nothing_is_lost(self):
+        repos = self.watch_many(60, reads_per_poll=10)
+        self.poll()
+        good = self.age_feed()
+        self.set_route("GET notifications", {"__fail__": "HTTP 502"})
+        r, read, calls = self.poll()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([x for x in r.stdout.splitlines() if "notifications" in x],
+                         ["github.com: FAILED to read the notifications feed, so only repos with work in flight and "
+                          "those next in turn are read: GET notifications: gh: HTTP 502"])
+        self.assertEqual(read, repos[10:20])
+        at = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+        self.assertEqual(self.checks_file()["feed"]["github.com"], at(good))   # the next read starts from there
+        self.set_route("GET notifications", [])
+        r, read, calls = self.poll()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        [feed] = self.feed_calls(calls)
+        self.assertIn(f"since={at(good - 600)}&", feed["path"])                # ten minutes before it
+
+    def test_a_feed_longer_than_twenty_pages_is_cut_short_with_a_line(self):
+        self.watch_many(2)
+        self.set_route("GET notifications", [self.note("rob/r01")] * 1001)
+        r, read, calls = self.poll()
+        self.assertEqual(len(self.feed_calls(calls)), 20)
+        self.assertIn("github.com: the notifications feed was cut short at 20 pages; a repo named only after that is "
+                      "read in its turn", r.stdout.splitlines())
+        self.assertEqual(r.returncode, 0)
+
+    def test_the_guard_reads_nothing_below_500_calls_left_and_a_failed_rate_read_is_ignored(self):
+        self.watch_many(2)
+        self.set_route("GET rate_limit", {"resources": {"core": {"remaining": 499}}})
+        r, read, calls = self.poll()
+        self.assertEqual((r.returncode, r.stdout), (0, "github.com: 499 GitHub calls left this hour; nothing was "
+                                                       "checked, the next check tries again\n"))
+        self.assertEqual([c["path"] for c in calls], ["rate_limit"])
+        for answer in ({"resources": {"core": {"remaining": 500}}}, {"__fail__": "HTTP 500"}, {"rate": 1}):
+            self.set_route("GET rate_limit", answer)
+            r, read, calls = self.poll()
+            self.assertEqual((r.returncode, r.stdout, read), (0, "", ["rob/r00", "rob/r01"]), answer)
+
+    def test_watch_subscribes_and_an_older_repo_is_subscribed_once_at_its_first_visit(self):
+        subs = lambda calls: [c for c in calls if c["path"] == "repos/rob/app/subscription"]  # noqa: E731
+        r = self.run_it("watch", "rob/app", str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([(c["method"], c["body"]) for c in subs(self.calls())], [("PUT", {"subscribed": True})])
+        self.assertTrue(self.visit("rob/app")["subscribed"])
+        self.config({"rob/app": {}})
+        (self.home / "state" / "rob__app" / "visit.json").unlink()        # watched before 0.15.0
+        self.assertEqual(subs(self.poll("--dry-run")[2]), [])                # a dry run subscribes nothing
+        self.assertEqual(len(subs(self.poll()[2])), 1)
+        self.assertEqual(subs(self.poll()[2]), [])
+
+    def test_a_failed_subscribe_fails_neither_the_watch_nor_the_check(self):
+        self.routes["PUT repos/rob/app/subscription"] = {"__fail__": "HTTP 403"}
+        r = self.run_it("watch", "rob/app", str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        line = ("rob/app: could not subscribe this GitHub sign-in to the repo, so news from it is read in its turn, not "
+                "as soon as it comes; it is tried again in a day: PUT repos/rob/app/subscription: gh: HTTP 403")
+        self.assertEqual(r.stdout.splitlines()[-1], line)
+        subs = lambda: [c for c in self.calls() if c["path"] == "repos/rob/app/subscription"]  # noqa: E731
+        for _ in range(2):                                                   # not again within a day
+            r = self.run_it("poll")
+            self.assertEqual((r.returncode, r.stdout, len(subs())), (0, "", 1))
+        f = self.home / "state" / "rob__app" / "visit.json"
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), subscribe_failed=time.time() - 86401)))
+        r = self.run_it("poll")
+        self.assertEqual((r.returncode, r.stdout.splitlines(), len(subs())), (0, [line], 2))
+
+    def test_the_feed_is_read_at_most_once_a_minute_and_a_dry_run_writes_nothing(self):
+        self.watch_many(2)
+        before = {f: f.read_bytes() for f in (self.home / "state").rglob("*") if f.is_file()}
+        r, read, calls = self.poll("--dry-run")
+        self.assertEqual((len(self.feed_calls(calls)), read), (1, ["rob/r00", "rob/r01"]))
+        self.assertEqual({f: f.read_bytes() for f in before}, before)
+        self.assertEqual([f for f in (self.home / "state").rglob("*") if f.is_file() and f not in before
+                          and f.name not in ("lock", "problems.lock")], [])
+        self.assertEqual(len(self.feed_calls(self.poll()[2])), 1)
+        self.assertEqual(len(self.feed_calls(self.poll()[2])), 0)            # under a minute since: not read
+        self.age_feed()
+        self.assertEqual(len(self.feed_calls(self.poll()[2])), 1)
+
+    def test_a_bad_reads_per_poll_falls_back_with_one_line(self):
+        self.watch_many(2)
+        for bad in ("ten", 0, -1, 2.5, True, None):
+            with self.subTest(bad=bad):
+                cfg = json.loads((self.home / "config.json").read_text())
+                cfg["settings"]["reads_per_poll"] = bad
+                (self.home / "config.json").write_text(json.dumps(cfg))
+                r = self.run_it("poll", "--dry-run")
+                self.assertEqual([x for x in r.stdout.splitlines() if "reads_per_poll" in x],
+                                 [f"reads_per_poll in the settings is {json.dumps(bad)}, not a whole number of 1 or "
+                                  f"more; 40 is used"])
+                self.assertEqual(json.loads(self.run_it("repos").stdout)["checks"]["reads_per_poll"], 40)
+
+    def test_repos_shows_checks(self):
+        self.watch_many(7, reads_per_poll=2)
+        checks = lambda: json.loads(self.run_it("repos").stdout)["checks"]  # noqa: E731
+        self.assertEqual(checks(), {"reads_per_poll": 2, "watched": 7, "visited_last_poll": None, "feed": None})
+        self.poll()
+        got = checks()
+        self.assertRegex(got.pop("feed"), r"^2[0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")
+        self.assertEqual(got, {"reads_per_poll": 2, "watched": 7, "visited_last_poll": 5})     # the round's 5
+        (self.home / "state" / "checks.json").write_text(json.dumps({"feed": ["github.com"], "visited": 2}))
+        self.assertIsNone(checks()["feed"])                                  # a damaged record reads as none
+        self.assertEqual(self.poll()[0].returncode, 0)
+
+    def stages(self, repos, days_ago=0):
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days_ago * 86400))
+        (self.home / "state" / "problems.json").write_text(json.dumps(
+            {f"{r}#1": {"stage": "fix-ready", "at": at} for r in repos}))
+
+    def two_hosts(self, **settings):
+        """rob/r00 to r09 on github.com, rob/r10 to r19 on the GHE host."""
+        repos = [f"rob/r{i:02}" for i in range(20)]
+        for i, r in enumerate(repos):
+            self.add_repo(r, "rob", "User", 200 + i)
+        self.config({r: ({"host": GHE} if i >= 10 else {}) for i, r in enumerate(repos)}, **settings)
+        self.routes[f"{GHE} GET notifications"] = []
+        self.write_routes()
+        return repos
+
+    def test_work_in_flight_past_the_budget_is_all_read_with_one_line_and_five_quiet_repos(self):
+        repos = self.watch_many(20, reads_per_poll=5)
+        self.stages(repos[10:17])                                          # 7 issues being worked
+        for k in range(2):
+            r, read, calls = self.poll()
+            self.assertEqual(sorted(read), repos[5 * k:5 * k + 5] + repos[10:17], r.stdout)
+            self.assertEqual(r.stdout, "7 repos have news or work in flight, more than reads_per_poll (5): all of them "
+                                       "are read, and the quiet repos more slowly, 5 a check\n")
+
+    def test_an_open_stage_older_than_fourteen_days_no_longer_holds_a_place(self):
+        repos = self.watch_many(60, reads_per_poll=10)
+        self.stages(repos[50:], days_ago=15)        # finished by hand on GitHub, still open on this Mac
+        seen = set()
+        for k in range(6):
+            r, read, calls = self.poll()
+            self.assertEqual(read, repos[10 * k:10 * k + 10], r.stdout)
+            seen |= set(read)
+        self.assertEqual(seen, set(repos))
+
+    def test_a_merged_fix_still_watched_is_read_at_every_check_for_fourteen_days(self):
+        repos = self.watch_many(20, reads_per_poll=5)
+        for r, days in (("rob/r15", 0), ("rob/r16", 15)):
+            (self.home / "state" / r.replace("/", "__") / "merged.json").write_text(json.dumps(
+                [{"issue": "3", "pr": 9, "sha": "abc", "state": "watching", "at": time.time() - days * 86400}]))
+            self.routes[f"GET repos/{r}/commits/abc/check-runs"] = {"check_runs": []}
+        (self.home / "state" / "rob__r17" / "merged.json").write_text(json.dumps(
+            [{"issue": "4", "pr": 10, "sha": "def", "state": "reverting", "at": 1, "revert_at": time.time()}]))
+        self.write_routes()
+        for k in range(2):
+            r, read, calls = self.poll()
+            self.assertEqual(sorted(read), repos[5 * k:5 * k + 5] + ["rob/r15", "rob/r17"], r.stdout)
+
+    def test_a_repo_whose_events_wait_is_read_again_at_the_next_check(self):
+        self.watch_many(20, reads_per_poll=5)
+        self.routes["GET repos/rob/r15/issues"] = [issue(5, "rob")]
+        self.routes["GET notifications"] = [self.note("rob/r15")]
+        self.write_routes()
+        (self.home / "state" / "rob__r15" / "wakes.json").write_text(json.dumps([time.time()] * 6))
+        for k in range(2):                       # named by the feed, then held by its own hourly cap
+            r, read, calls = self.poll()
+            self.assertIn("rob/r15", read)
+            self.assertIn("rob/r15: 6 wakes in the last hour; 1 event(s) wait for the next poll", r.stdout)
+            self.assertEqual(len(self.feed_calls(calls)), 1 - k)    # the second check does not read the feed
+
+    def test_a_feed_name_counts_only_on_its_own_host(self):
+        self.two_hosts(reads_per_poll=1)
+        self.routes["GET notifications"] = [self.note("rob/r15"), self.note("ROB/R07")]   # r15 is on GHE
+        self.routes[f"{GHE} GET notifications"] = [self.note("rob/r16")]
+        self.write_routes()
+        r, read, calls = self.poll()
+        self.assertEqual(sorted(read), ["rob/r00", "rob/r01", "rob/r02", "rob/r03", "rob/r04", "rob/r07", "rob/r16"],
+                         r.stdout)
+
+    def test_the_guard_on_one_host_leaves_the_other_and_reads_nothing_there(self):
+        self.two_hosts(reads_per_poll=5)
+        self.routes[f"{GHE} GET rate_limit"] = {"resources": {"core": {"remaining": 10}}}
+        self.write_routes()
+        (self.home / "state" / "rob__r12" / "waiting.json").write_text(json.dumps({"since": 50, "trusted": True}))
+        self.stages(["rob/r13"])
+        r, read, calls = self.poll()
+        self.assertEqual(r.stdout, f"{GHE}: 10 GitHub calls left this hour; nothing was checked, the next check "
+                                   f"tries again\n")
+        self.assertEqual(sorted(read), [f"rob/r0{i}" for i in range(5)])
+        self.assertEqual([c["path"] for c in calls if c.get("host") == GHE], ["rate_limit"])
+
+    def test_on_a_guarded_host_a_session_past_its_time_is_still_stopped_with_no_github_call(self):
+        self.watch_many(3, session_minutes=1)
+        old, young = live_session(self, "rob/r00"), live_session(self, "rob/r01")
+        f = self.home / "state" / "rob__r00" / "session.json"
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 7200)))
+        queue = self.home / "state" / "rob__r00" / "escalations.json"     # with no address, a check would drop it
+        queue.write_text(json.dumps({"3": {"at": "2026-12-13T00:00:00Z", "tries": 0, "sent": False}}))
+        self.set_route("GET rate_limit", {"resources": {"core": {"remaining": 10}}})
+        r, read, calls = self.poll()
+        self.assertIn('"tries": 0', queue.read_text())                     # no Teams send on a guarded host
+        self.assertEqual((r.returncode, r.stdout.splitlines()),
+                         (1, ["github.com: 10 GitHub calls left this hour; nothing was checked, the next check tries "
+                              "again", "rob/r00: FAILED: the session ran past 1 minutes and was stopped; its copy is kept "
+                              "at c"]))
+        self.assertIsNotNone(old.wait(timeout=5))
+        self.assertIsNone(young.poll())                                  # within its time: left alone, and quiet
+        self.assertEqual([c["path"] for c in calls], ["rate_limit"])
+        self.assertFalse(f.exists())
+
+    def test_a_failed_sign_in_still_stops_a_session_past_its_time_and_a_dry_run_says_it_would(self):
+        self.watch_many(2, session_minutes=1)
+        old = live_session(self, "rob/r00")
+        f = self.home / "state" / "rob__r00" / "session.json"
+        f.write_text(json.dumps(dict(json.loads(f.read_text()), started=time.time() - 7200)))
+        r = self.poll("--dry-run")[0]
+        self.assertIn("rob/r00: FAILED: the session ran past 1 minutes and would be stopped; its copy is kept at c",
+                      r.stdout.splitlines())
+        self.assertIsNone(old.poll())
+        self.set_route("GET user", {"__fail__": "HTTP 401: Bad credentials"})
+        r, read, calls = self.poll()
+        failed = "FAILED to read the signed-in user on github.com, nothing was done: GET user: gh: HTTP 401: Bad credentials"
+        self.assertEqual(r.stdout.splitlines(), [f"rob/r00: {failed}", "rob/r00: FAILED: the session ran past 1 minutes "
+                                                 "and was stopped; its copy is kept at c", f"rob/r01: {failed}"])
+        self.assertEqual(r.returncode, 1)
+        self.assertIsNotNone(old.wait(timeout=5))
+        self.assertEqual([c["path"] for c in calls if not c["path"].startswith("notifications")], ["rate_limit", "user"])
+
+    def test_a_host_whose_sign_in_fails_does_not_take_every_place_in_the_round(self):
+        repos = self.two_hosts(reads_per_poll=5)       # github.com's repos come first in the alphabet
+        self.routes["GET user"] = {"__fail__": "HTTP 401: Bad credentials"}
+        self.routes[f"{GHE} GET user"] = {"login": "rob"}
+        self.write_routes()
+        seen = set()
+        for _ in range(4):
+            seen |= set(self.poll()[1])
+        self.assertEqual(seen, set(repos[10:]))
+
+    def test_a_visit_that_raises_is_still_recorded(self):
+        self.watch_many(2)
+        (self.home / "state" / "rob__r00" / "cursor.json").write_text("{not json")
+        r = self.poll()[0]
+        self.assertIn("rob/r00: FAILED: JSONDecodeError", r.stdout)
+        self.assertIsInstance(self.visit("rob/r00")["at"], float)
+
+    def test_a_time_later_than_now_counts_as_none(self):
+        repos = self.watch_many(10, reads_per_poll=5)
+        self.poll()                                                         # r00 to r04 read
+        c = self.checks_file()
+        c["feed"]["github.com"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 86400))
+        (self.home / "state" / "checks.json").write_text(json.dumps(c))
+        for r, at in (("rob/r08", time.time() + 86400), ("rob/r09", 1e300)):
+            (self.home / "state" / r.replace("/", "__") / "visit.json").write_text(json.dumps({"subscribed": True,
+                                                                                               "at": at}))
+        r, read, calls = self.poll()
+        self.assertEqual(len(self.feed_calls(calls)), 1)                  # read: not skipped as "under a minute ago"
+        self.assertEqual(sorted(read), repos[5:])     # r08 and r09 count as never read: not last in turn
+
+    def test_a_notification_without_a_repo_name_is_skipped(self):
+        self.watch_many(20, reads_per_poll=5)
+        self.set_route("GET notifications", [self.note("rob/r15"), dict(self.note("x/y"), repository=None),
+                                             dict(self.note("x/y"), repository={"full_name": 7})])
+        r, read, calls = self.poll()
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertIn("rob/r15", read)
+
+    def test_the_docs_say_it(self):
+        flat = lambda p: " ".join((ROOT / p).read_text().split())  # noqa: E731
+        self.assertIn("`checks` is not a repo either", flat("commands/issue-it.md"))
+        for p in ("README.md", "docs/DESIGN.md", "CHANGELOG.md"):
+            self.assertIn("`reads_per_poll`", flat(p), p)
+
+
 class NamedRemote(Base):
     """A checkout whose origin is a mirror, with the watched repo on another remote, on github.com or GHE."""
 
@@ -4568,6 +4942,32 @@ class ManyIssuesInWords(unittest.TestCase):
         self.assertIn("People you don't trust never reach the model, unless you let an organisation's members and a "
                       "repo's collaborators in for that repo.", description)
         self.assertNotRegex(self.text, r"(?m)People you don't trust never reach the model\.(\"|$)")
+
+
+class TheRuleIsSaidOnce(unittest.TestCase):
+    """Which repos a check reads is stated in full in the README only. Its numbers are the code's, and the other
+    files point to that section instead of restating the rule (three reviews each found a restatement untrue)."""
+
+    HEAD = "Thousands of repos from one sign-in"
+
+    def test_the_readme_numbers_are_the_codes(self):
+        spec = importlib.util.spec_from_file_location("issue_numbers", ROOT / "support/scripts/issue.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        text = (ROOT / "README.md").read_text()
+        flat = " ".join(text[text.index(f"## {self.HEAD}"):].split())
+        for said in (f"below {mod.RATE_FLOOR}, it reads nothing",
+                     f"until `reads_per_poll` repos (default {mod.DEFAULTS['reads_per_poll']}) have been read in all",
+                     f"never fewer than {mod.ROUND_MIN} of them",
+                     f"each for {mod.FLIGHT_DAYS} days from its last change",
+                     f"With {mod.DEFAULTS['reads_per_poll']} or fewer repos, every repo is still read at every check"):
+            self.assertIn(said, flat)
+
+    def test_the_other_files_point_to_the_readme(self):
+        for name in ("commands/issue-it.md", "support/references/permissions.md", "support/references/low-risk.md"):
+            flat = " ".join((ROOT / name).read_text().split())
+            self.assertIn(f'the rule is in the README, "{self.HEAD}"', flat, name)
+            self.assertNotIn("the most repos a check reads", flat, name)
 
 
 if __name__ == "__main__":

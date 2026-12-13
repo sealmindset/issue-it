@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.14.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.15.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -119,6 +119,37 @@ those holding only members' events, then the rest in alphabetical order. Each re
 `wakes_per_hour` (default 6): that one stops a single repo from starting session after session, and
 `max_sessions` stops the Mac from running too many at once. `issue.py repos` shows the limit in force, how many
 sessions are running, and which repos wait and since when.
+
+## Thousands of repos from one sign-in
+
+GitHub allows one sign-in 5,000 calls an hour, and reading one repo takes about 5. So the background check does
+not read every repo every time. Each check first asks GitHub how many calls are left (below 500, it reads
+nothing, says so in one line and tries again next time; it still stops a session that has run past its time,
+which needs no call), then reads GitHub's notifications feed once and keeps only the names of repos you watch.
+It then reads:
+
+- every repo with work in flight: a session running or waiting for a free one, events left for the next check,
+  an issue being worked or a merged fix it is still watching (each for 14 days from its last change, so one a
+  person finished by hand stops counting);
+- every repo the feed named;
+- the rest in turn, least recently read first, until `reads_per_poll` repos (default 40) have been read in all,
+  and never fewer than 5 of them, however many repos have news or work in flight. When those alone pass
+  `reads_per_poll`, the check says so in one line.
+
+With 40 or fewer repos, every repo is still read at every check, as before. With 2,000, a quiet repo is read in
+turn about every 4 hours when nothing else is in flight, and more slowly as more repos have news or work in
+flight: about every 8 hours with 20 of them, and at worst, with 35 or more, 5 a check, so about every 33 hours.
+A repo with news is usually read at the next check. The turn is there because GitHub sends no notification for
+what your own sign-in does, a repo can be unsubscribed, and the feed can be late. To change the number, put a
+whole number in `settings` in `config.json`, as for `max_sessions`.
+
+The feed only covers repos your sign-in watches on GitHub. `watch` makes it watch the repo, and the check does it
+once for a repo watched before 0.15.0 (after a failure, it tries again a day later). Watching a repo subscribes
+your GitHub account to it, so GitHub emails that account for every issue, comment and pull request there unless
+email is turned off in its notification settings (on GitHub: Settings, Notifications, Watching). `unwatch` does not
+unsubscribe the account on GitHub: to stop the emails for that repo, unwatch it on GitHub too. The check reads only
+each notification's repo name, never its title, and marks nothing read. `issue.py repos` shows `checks`: the
+setting, how many repos are watched, how many the last check read, and when the feed was last read.
 
 ## When it needs you
 

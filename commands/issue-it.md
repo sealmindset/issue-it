@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.14.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.15.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -80,11 +80,16 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue being worked and its stage in plain words, and whether the background check is on.
   In the `repos` output, `sessions` is not a repo: it holds how many sessions run at once, the most allowed,
   and which repos wait for a free one. Say which repos wait, if any; nothing is needed from the owner.
+  `checks` is not a repo either: the `reads_per_poll` setting, how many repos are watched, how many the last
+  check read (it can be more than the setting; the rule is in the README, "Thousands of repos from one sign-in"),
+  and when GitHub's notifications feed was last read (null until every host's feed has been read).
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
   - Exit 0: say it is watching, the permission its last line names, and the main things that wake
     one from now on: a new issue from a trusted person, a comment from one on an issue or pull request a trusted
     person opened, and a failed scheduled run on the default branch. Nothing from before the watch is replayed.
+    Say too that GitHub will now email the account for every issue, comment and pull request on the repo unless
+    email is turned off in its notification settings (on GitHub: Settings, Notifications, Watching).
     The full list is the "What wakes it" row of `docs/DESIGN.md` in this skill's repo. On a restricted repo, offer
     `set ... test_commands` so a session can run the tests.
   - Exit 1 with "is not yours": show the names it printed and its sentence "These people will be able to set an
@@ -104,8 +109,9 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
     GitHub. Show what changed. Only if the owner says it is expected, run `watch` again.
 - **poll notices**: a line with "notice" names a new organisation owner who is not trusted yet. Pass it on; running
   `watch` again trusts them.
-- **unwatch**, **trust**: run it and say the result in one line. For `trust list`, show each name with why: you,
-  owner, or added.
+- **unwatch**, **trust**: run it and say the result in one line; for `unwatch`, add: `unwatch` does not unsubscribe
+  the account on GitHub: to stop the emails for that repo, unwatch it on GitHub too. For `trust list`, show each
+  name with why: you, owner, or added.
 - **set test_commands**: run it with each command quoted whole. On a restricted repo, pass on what it prints: with a test
   command set, a session there can run any code it writes. On a full repo, say the commands set in one line.
 - **set test_checks**: run it with each check name quoted whole. Say to name only checks that run the tests: a
