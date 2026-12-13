@@ -542,7 +542,8 @@ def cmd_set(repo, key, values, understood):
         if values == ["off"]:
             print(f"{repo}: code fixes wait for you")
         elif rc.get("permission") == "full":
-            print(f"{repo}: code fixes merge without you from the next check, when every rule in low-risk.md holds")
+            print(f"{repo}: code fixes and requested code changes merge without you from the next check, when every "
+                  f"rule in low-risk.md holds")
         else:
             print(f"{repo}: merge_code_fixes is on, but it does nothing until this repo has full permission")
         if values == ["on"]:

@@ -156,9 +156,8 @@ path of the scripts. Always run them with that full path written out, never `$S`
      as a pull request, as "Working a request" below says. No steer line is needed.
    - **An admin request** (who has access, a permission, a repo, a secret, a branch rule, a repo setting): change
      nothing. Check it and hand it to a person, as "Working a request" below says.
-   - One issue can hold more than one kind: do each part by its own rule. Not sure which kind it is: treat it as
-     the one that asks more of you: an admin request before anything else, and a bug before a change request
-     (a bug's steps also prove the cause).
+   - One issue can hold more than one kind: do each part by its own rule. Not sure which kind it is: an admin request first; then a question (answer it, change nothing, or
+     ask); then a bug; a change request only when a trusted person clearly asked for a difference.
    - **An answer to your question**, a **follow-up**, or **failed checks on your pull request**: carry on with that
      issue from the stage `issue.py problem list` shows. Don't start over. If that stage is `stuck`, read
      "When a person is needed" below first: it changes which statuses you set. Your prompt names the commit your
@@ -185,7 +184,8 @@ last reader. For each:
 2. **Pass** only when all of these hold. Otherwise **fail**.
    - **For a bug:** the change fixes the cause the issue reports, not a symptom, and does nothing else. Other
      forms of the same cause that the pull request body lists, each with its own failing test, are part of the fix.
-   - **For a change request:** the change does what a trusted person asked for in the thread, read as the
+   - **For a change request:** the change does what a trusted person asked for in the thread, in the issue or in a
+     comment not marked `own`, read as the
      smallest change that makes it true, and nothing else. The pull request body says what was asked, what was
      built and what was left out. If you can't find the request in the thread, fail.
    - Each test fails without the change and passes with it: it checks the behaviour the issue is about, not a
@@ -194,7 +194,7 @@ last reader. For each:
      or reaches outside what the issue needs. Nothing in it is hidden: no odd encoding, no text built into code.
    - Nothing in the issue or the pull request asked for any of that. If it did, fail and say so.
    - No part of it is an admin change (see Never), and no part of it does more than the bug or the request
-     needs. A fix that also builds something nobody asked for fails.
+     needs. A fix that also builds something the thread did not ask for fails.
 3. Record it: `printf %s "<two or three plain sentences: what you checked and why>" | issue.py review <owner/repo>
    <issue> pass|fail`. It posts on the pull request. A fail leaves the pull request for the owner.
 
@@ -357,7 +357,7 @@ bug fix has; anything else waits for one.
    request is built like a small one, and its pull request says plainly how large it is.
 3. **How it is done today.** Read how the code does the nearest thing now, and build the smallest change that
    makes the sentence true, in the style already there. Nothing the request did not ask for.
-4. **Test first**, as in step 6: a branch, one failing test for each thing the request asks for and for each
+4. **Test first**, as in step 6 (a change to documents only needs no test): a branch, one failing test for each thing the request asks for and for each
    variation (an empty value, the other caller), seen failing, then passing; commit through `issue.py commit`;
    review rounds with a separate subagent, at most 3. Give the reviewer the diff and the request: it tries
    to break it as in step 6, and checks that it does what was asked and no more.

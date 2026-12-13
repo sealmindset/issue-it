@@ -8,7 +8,8 @@ merges one.
 - In full permission, a session marks a change request ready (`issue.py ready`) after its review passes, as it
   does a bug fix. The background check then merges it with no person reading it when the same rules hold.
 - What can now merge with no person reading it: a document change someone asked for, where low-risk merges are
-  on (`merge_low_risk`, on for a newly watched repo); and a small, tested code change someone asked for, where
+  on (`merge_low_risk`, on for a newly watched repo), checked only by the session's own reviewer, with no
+  separate review session; and a small, tested code change someone asked for, where
   code merges are on (`merge_code_fixes`), its named test checks are green and a separate review session passes
   it.
 - A repo that already had `merge_code_fixes` on now merges those changes too. No new question is asked. The
