@@ -110,7 +110,7 @@ tightened as follows. `support/references/permissions.md` is the full account of
   it. It still has the owner's `gh` sign-in, SSH agent and home folder.
 - **Permissions.** Per repo: `full` or `restricted`. A newly watched repo starts in full permission; setting
   it either way is one command with no extra step (`issue.py set <owner/repo> permission restricted`, or
-  `full`). A repo watched before 0.13.0 keeps the permission it had. A member's session and a review session
+  `full`). A repo watched before 0.13.0 keeps the permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session
   always run restricted. Restricted runs Claude Code with `--restricted`, `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
   written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in

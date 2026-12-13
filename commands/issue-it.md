@@ -80,7 +80,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue being worked and its stage in plain words, and whether the background check is on.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
-  - Exit 0: say it is watching, that sessions there run in full permission, and the main things that wake
+  - Exit 0: say it is watching, the permission its last line names, and the main things that wake
     one from now on: a new issue from a trusted person, a comment from one on an issue or pull request a trusted
     person opened, and a failed scheduled run on the default branch. Nothing from before the watch is replayed.
     The full list is the "What wakes it" row of `docs/DESIGN.md` in this skill's repo. Offer `set ... test_commands`
@@ -104,8 +104,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   `watch` again trusts them.
 - **unwatch**, **trust**: run it and say the result in one line. For `trust list`, show each name with why: you,
   owner, or added.
-- **set test_commands**: run it with each command quoted whole. Pass on what it prints: with a test command set,
-  a session can run any code it writes.
+- **set test_commands**: run it with each command quoted whole. On a restricted repo, pass on what it prints: with a test
+  command set, a session there can run any code it writes.
 - **set test_checks**: run it with each check name quoted whole. Say to name only checks that run the tests: a
   code fix merges on their green, and a secret scan or a lint check proves nothing about the tests. They must also
   run on pushes to the default branch, where a merged fix is watched, and are best made required in its branch
@@ -371,9 +371,11 @@ in someone else's comment does not count, and neither does the person who asked.
 an admin request that is `done`, with a line saying what the person decided. You still change nothing.
 Any brief with a pull request link also says that the pull request is not kept up to date while this waits.
 
-**Tests.** Your prompt lists the only test commands you may run, exactly as they must be typed. Run the new test
-before the fix to see it fail, and after to see it pass. With none listed, say plainly that the tests were not
-run.
+**Tests.** Run the new test before the fix to see it fail, and after to see it pass. In restricted permission
+your prompt lists the only test commands you may run, exactly as they must be typed; with none listed, say
+plainly that the tests were not run. In full permission, run the commands your prompt lists; with none listed,
+use the repo's own test command (its README, its package or build file, or its CI file says which), and say in
+the pull request which command you ran. If you can find none, say plainly that the tests were not run.
 
 **Limits.** You work on this repo and the issues in your batch only; the scripts refuse anything else. You can
 post at most 12 questions and results in one session (status changes don't count).

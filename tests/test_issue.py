@@ -3147,6 +3147,24 @@ class FullByDefault(Base):
             self.assertEqual(self.rc()["permission"], permission)
             self.assertTrue(r.stdout.strip().endswith(f"permission: {permission}"), r.stdout)
 
+    def test_watching_again_with_no_permission_recorded_stays_restricted(self):
+        self.config({"rob/app": {}})
+        cfg = json.loads((self.home / "config.json").read_text())
+        del cfg["repos"]["rob/app"]["permission"]
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        r = self.run_it("watch", "rob/app", str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("permission", self.rc())
+        self.assertTrue(r.stdout.strip().endswith("permission: restricted"), r.stdout)
+
+    def test_unwatching_forgets_the_permission_and_the_docs_say_so(self):
+        self.config({"rob/app": {"permission": "restricted"}})
+        watch_fresh(self)
+        self.assertEqual(self.rc()["permission"], "full")
+        said = "Unwatching forgets a repo's settings: watching it again is a new watch and starts in full."
+        for doc in ("README.md", "docs/DESIGN.md", "support/references/permissions.md", "CHANGELOG.md"):
+            self.assertIn(said, " ".join((ROOT / doc).read_text().split()), doc)
+
     def test_a_repo_with_no_permission_recorded_is_still_restricted(self):
         self.config({"rob/app": {}})
         cfg = json.loads((self.home / "config.json").read_text())
@@ -3179,8 +3197,10 @@ class FullByDefaultInWords(unittest.TestCase):
         flat = " ".join(text.split())
         self.assertIn("| `/issue-it set <owner/repo> permission restricted\\|full` | How much a session may do there "
                       "(a newly watched repo starts in full) |", text)
-        for said in ("Exit 0: say it is watching, that sessions there run in full permission, and the main things "
-                     "that wake",
+        for said in ("Exit 0: say it is watching, the permission its last line names, and the main things that wake",
+                     "In full permission, run the commands your prompt lists; with none listed, use the repo's own "
+                     "test command",
+                     "On a restricted repo, pass on what it prints",
                      "**set permission**: run `issue.py set <repo> permission full|restricted` and say the result in "
                      "one line. What each means is in `permissions.md`."):
             self.assertIn(said, flat, said)

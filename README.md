@@ -128,7 +128,7 @@ branches.
 
 A newly watched repo starts in full permission (below). Setting it either way is one command with no extra
 step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watched before 0.13.0 keeps the
-permission it had. A member's session and a review session always run restricted.
+permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
 
 **Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
 change files in that copy, use a short list of git commands, post and open one pull request through its own

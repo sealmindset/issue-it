@@ -12,7 +12,7 @@ A newly watched repo starts in full permission.
 - With the default `merge_low_risk`, a document change someone asked for can merge with no person reading it,
   from the first issue.
 - Repos you already watch are untouched, and watching one again keeps the permission it has. Upgrading changes
-  no repo's permission. A repo with no permission recorded is still read as restricted.
+  no repo's permission. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A repo with no permission recorded is still read as restricted.
 - A member's session and a review session still always run restricted.
 
 ## 0.12.0 -- 2026-12-12

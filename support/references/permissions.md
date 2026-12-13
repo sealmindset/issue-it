@@ -3,7 +3,7 @@
 Each watched repo has a `permission` setting: `full` or `restricted`. A newly watched repo starts in full
 permission. Setting it either way is one command with no extra step: `issue.py set <owner/repo> permission
 restricted`, or `full`. A repo watched before 0.13.0 keeps the permission it had, and upgrading changes no repo's
-permission. A member's session and a review session always run restricted, whatever the repo's permission.
+permission. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted, whatever the repo's permission.
 With `merge_low_risk`, on for a new watch, a document change someone asked for can merge with no person reading it,
 from the first issue. Choose restricted for any repo where you don't want sessions loose on this computer. Read
 the last section before you set a test command or keep `full`.
@@ -187,7 +187,8 @@ is a rule, not a wall: a fixing session runs with no limits and could write the 
 
 The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list (a session for a member's
 issue or a review session never does). A session there has no walls: every trusted person, and anyone whose words
-they paste, can run anything on this computer with your GitHub sign-in. With `merge_low_risk` on, the background
+they paste, can run anything on this computer with your GitHub sign-in. It also loads your own Claude setup, as
+any session you start does: your settings, hooks, installed skills and connectors. With `merge_low_risk` on, the background
 check also merges low-risk pull requests on this repo with no person reading them. A new watch starts here;
 `issue.py set <owner/repo> permission restricted` leaves it, and `issue.py set <owner/repo> permission full` comes
 back.

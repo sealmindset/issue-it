@@ -6,7 +6,7 @@ status: in-progress
 category: workflow
 priority: P1
 created: 2026-12-12
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 ## Goal -- the outcome we want
@@ -52,3 +52,5 @@ Its cards are done.
 - `issue.py pr` opens the pull request and then writes its number: a crash between the two leaves a pull request not tied to its issue, so its failed checks would wake an ordinary session (support/scripts/issue.py, cmd_pr) · found 2026-12-12 in "Any org member can open a request (E02-S4)"
 - Label names in `thread` output are text anyone with triage rights can set (support/scripts/issue.py, cmd_thread) · found 2026-12-12 in "Any org member can open a request (E02-S4)"
 - `thread` prints an issue's labels with no trust check, so someone with triage rights can put up to 50 characters in front of a session (support/scripts/issue.py, cmd_thread) · found 2026-12-12 in "Any org member can open a request (E02-S4)"
+- A hand-edited permission with a typo (such as "Full") runs restricted, which is safe, but `watch` and the session prompt echo the odd value as written (support/scripts/issue.py) · found 2026-12-13 in "A newly watched repo starts in full permission (E02-S8)"
+- DESIGN says merging needs "the repo opted in", which is loose for merge_low_risk, on by default (docs/DESIGN.md) · found 2026-12-13 in "A newly watched repo starts in full permission (E02-S8)"
