@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.9.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.10.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -18,6 +18,13 @@ For each new problem reported on a repo you watch, it:
 
 Where `/resolve-it` is installed and the repo has full permission, it runs it (and `/debug-it` through it).
 Everywhere else it follows the same method from its own playbook.
+
+Not every issue is a bug. A question, or a request for plain information, gets a short answer from what the repo
+holds: never a guess, never a secret. A change request (something new, or a change to how something works or to a
+document) is built the same way, test-first, up to a pull request that always waits for you to merge it. An admin
+request (who has access, a permission, a repo, a secret, a branch rule, a setting, or this skill's own settings)
+changes nothing: it checks what it can and hands the issue to you with a brief (who asks, exactly what would
+change, the reason, what it checked, anything unusual, your choices).
 
 It learns from what you accept and reject, and keeps those lessons on your computer.
 
@@ -69,7 +76,7 @@ branch. Its instructions say never to deploy, release or run a data
 operation, whatever a project's own rules allow. In restricted mode (below) it also has no command that could;
 with full access, those instructions are all that stops it.
 
-The background check merges low-risk pull requests by itself: a newly watched repo allows it
+The background check merges low-risk fixes by itself (a change someone asked for always waits for you): a newly watched repo allows it
 (`merge_low_risk`; `issue.py set <owner/repo> merge_low_risk off` keeps every merge for yourself). Low-risk means documents only (`.md`,
 `.markdown`, `.rst`), and never a file that instructs an agent, such as `CLAUDE.md`. It also needs the repo
 switched to full access (below), a passed independent review, the branch current with main, every check green,

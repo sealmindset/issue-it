@@ -76,7 +76,7 @@ ACTIONS_BOT = "github-actions[bot]"
 STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothing-wrong", "stuck")
 OPEN_STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "stuck")
 STAGE_WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an answer to the question below.",
-               "cause-found": "Found the cause. Working on a fix.", "fix-ready": "A fix is ready and waiting for review.",
+               "cause-found": "Found the cause. Working on a fix.", "fix-ready": "A change is ready and waiting for review.",
                "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong."}
 NEEDS_HUMAN = "needs-human"     # on while the issue is stuck; stuck's status words are written by escalate()
 TEAMS_TRIES = 12                # failed sends of one Teams message before the poll gives up on it
@@ -1617,7 +1617,7 @@ def escalate(repo, n, note="", brief=None):
         who.append(f"Assigning {', '.join(missed)} failed" if failed else f"Could not assign {', '.join(missed)}")
     said = who + (["A message about it is on its way to Teams"] if on_way
                   else [] if assigned else ["This waits for the owner to look at it"])
-    set_status(repo, n, "stuck", status_body(" ".join(["Stuck."] + [s + "." for s in said]), note))
+    set_status(repo, n, "stuck", status_body(" ".join(["This needs a person."] + [s + "." for s in said]), note))
     if queue:      # only once the stage says stuck: the poll drops a message for an issue that is not
         escalations(repo, lambda q: q.update({str(n): {"at": time.time(), "tries": 0, "sent": False}}))
     log("escalate", repo, n)

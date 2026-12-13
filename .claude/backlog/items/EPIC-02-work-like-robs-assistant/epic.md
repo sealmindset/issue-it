@@ -33,3 +33,15 @@ Its cards are done.
 - Pattern read from `~/.claude/skills/text-brian/PLAYBOOK.md` and `scripts/handoff.py`: a watcher, a session, a one-page rulebook, the whole `/resolve-it` on a card, stop at the open pull request, tell the owner.
 - Owner's picks: per-repo intake; any org member may open a request (restricted, report only); the method written into the playbook so restricted sessions follow it too; any Bot account counts as the pipeline; always send the fix to a person's failing pull request branch; escalate by label and assignment on GitHub plus a Teams channel message; admin requests prepared for approval; merge stays per repo.
 - Order: S1, S3, S2, S4, S5, S6 (escalation before wider intake).
+
+## Running list: workflow
+- A comment that fails to post still uses one of a session's 12 (support/scripts/issue.py, count_comment) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
+- The Teams send goes to whatever address the config file holds, a hand-edited one included (support/scripts/issue.py, send_teams) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
+- The 200-character cut on a title in the Teams message can fall inside a backticked name (support/scripts/issue.py, teams_message) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
+- Clearing the Teams address while a message waits drops that message with one line and no second notice (support/scripts/issue.py, send_teams) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
+- A stuck issue closed and reopened by hand, with no stage change, gets no second Teams message (support/scripts/issue.py, escalate) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
+- An older allow-list test looks for "gh " with a space, so it would miss a bare Bash(gh) entry (tests/test_issue.py) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
+- The publish guard refuses a CODEOWNERS file only under .github/, not one at the repo root or in docs/ (support/scripts/issue.py, push) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
+- A session can still move an issue out of stuck while a person's decision is open (a status, a question): the playbook forbids it, the script does not (support/scripts/issue.py, swap_stage) · found 2026-12-12 in "Look into more than bugs (E02-S2)"; owner chose the playbook rule
+- The Teams message carries the issue title with no secret check, so a title that holds a secret would be sent (support/scripts/issue.py, teams_message) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
+- A stuck issue a person closes without a comment keeps needs-human and stays in the problem list (support/scripts/issue.py) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
