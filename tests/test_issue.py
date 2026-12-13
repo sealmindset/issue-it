@@ -2300,7 +2300,25 @@ class Requests(unittest.TestCase):
         told = [m.start() for m in re.finditer(r"`ready` again|run it again", whole)]
         self.assertEqual(len(told), 3)       # the conflict redo, a follow-up, a wake that changed nothing
         self.assertIn("(never for a change request)", whole[told[0]:told[0] + 90])
-        self.assertIn("Never for a change request, on any wake", whole[told[2]:told[2] + 80])
+        self.assertIn("Never for a pull request that holds any part of a change request, on any wake",
+                      whole[told[2]:told[2] + 110])
+        self.assertIn("**Never run `issue.py ready` for a pull request that holds any part of a change request**, "
+                      "a steer line included", self.never)                 # a steer line works inside Never
+        self.assertIn("a bug and also builds something asked for", self.change)
+        review = " ".join(self.text.split("## When you are woken to review", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("If any part of the change builds something someone asked for, fail", review)
+        self.assertIn("Anything else that asks for a difference is a change request", self.sort)
+
+    def test_building_and_escalating_ends_stuck_so_the_person_is_still_told(self):
+        self.assertIn("open the pull request first and escalate last, with the link in the brief: the issue ends "
+                      "at `stuck`, not `fix-ready`", self.change)
+        self.assertIn("escalate the admin part last, with the link in the brief. The issue ends at `stuck`",
+                      self.admin)
+        self.assertIn("Three parts of step 5 still hold", self.change)
+        self.assertIn("a `CODEOWNERS` file, wherever it is", self.admin)
+        self.assertIn("a `CODEOWNERS` file", self.never)
+        routes = " ".join(self.text.split("## The routes", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("Sort it as step 2 of \"When you are woken\" says", routes)
         self.assertIn("a secret, a branch rule, a repo setting)", self.sort)
 
     def test_the_sorting_names_each_kind_and_a_change_needs_no_steer_line(self):
@@ -2330,7 +2348,7 @@ class Requests(unittest.TestCase):
                      "an admin change (below)", "A request to remove a guard is the owner's call: escalate it with a brief",
                      "give the plain answer saying why not", "There is no size limit",
                      "Never run `issue.py ready` for a change request", "whatever your permission and however small it is",
-                     "A document-only change is a change request too", "Skip steps 5, 8 and 10"):
+                     "A document-only change is a change request too", "Skip the cause-finding in step 5, and steps 8 and 10"):
             self.assertIn(rule, c, rule)
         self.assertEqual(c.count("issue.py ready"), 1)        # only to forbid it
         self.assertIn("fix-ready", c)
@@ -2351,7 +2369,7 @@ class Requests(unittest.TestCase):
                      "The stage stays `stuck` until a person acts"):
             self.assertIn(rule, a, rule)
         self.assertEqual(set(re.findall(r"`issue\.py ([a-z-]+)", a)), {"escalate"})    # nothing that changes a thing
-        self.assertIn("build the change, and escalate the admin part", a)
+        self.assertIn("build the change and open its pull request, then escalate the admin part last", a)
 
     def test_never_holds_no_admin_change(self):
         self.assertIn("**Never make an admin change**", self.never)

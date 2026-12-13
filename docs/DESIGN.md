@@ -124,7 +124,7 @@ network, and change this skill's own settings. So "a session cannot widen its ow
 its own repo and issues only" hold only for a restricted repo with no test command. In full mode every never-rule
 is prose. Also accepted: `/issue-it <issue>` typed by the owner runs in the current session and checkout.
 
-## Low-risk merging (off by default)
+## Low-risk merging
 
 `issue.py lowrisk <repo> <pr>` decides from the pull request's changed paths alone, so no model
 judges it. Deny wins: any path under workflows, infra, auth, migrations, schemas, secrets,

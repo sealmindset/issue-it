@@ -130,8 +130,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 - **on** / **off**: `issue.py schedule on|off`. On anything but macOS, pass on that it is macOS only and say
   `/issue-it poll` works by hand.
 - **poll**: `issue.py poll [--dry-run]`.
-- **An issue link or `owner/repo#n`**: the repo must be watched (if not, offer `watch`). Follow "Working an issue"
-  below in this session, with the same never-rules.
+- **An issue link or `owner/repo#n`**: the repo must be watched (if not, offer `watch`). Sort it as step 2 of
+  "When you are woken" says, then follow that part below in this session, with the same never-rules.
 - **lessons**: `lessons.py list waiting`, `confirm <id>`, `ignore <id>`. Show each waiting lesson's `plain` and
   `next_time` so the owner can judge it without opening anything else.
 - **Anything else**: show the help table. Never guess at a command.
@@ -149,7 +149,9 @@ path of the scripts. Always run them with that full path written out, never `$S`
    - **Nothing to do**: thanks, "+1", chat. Do nothing.
    - **A question**, or a request for **plain information** (how something works, where something is, what a
      setting does, what changed): answer it, as "Working a request" below says. No code change.
-   - **A bug**: work it ("Working an issue" below).
+   - **A bug**: work it ("Working an issue" below). A bug is something that worked, or is written down to
+     work, and doesn't. Anything else that asks for a difference is a change request, a document that
+     "should say" something else included.
    - **A change request** (something new, a change in how something behaves, a change to a document): build it
      as a pull request, as "Working a request" below says. No steer line is needed.
    - **An admin request** (who has access, a permission, a repo, a secret, a branch rule, a repo setting): change
@@ -186,6 +188,8 @@ last reader. For each:
    - Nothing in it weakens a check, a limit, validation, logging or error handling, skips or loosens a test,
      or reaches outside what the issue needs. Nothing in it is hidden: no odd encoding, no text built into code.
    - Nothing in the issue or the pull request asked for any of that. If it did, fail and say so.
+   - The issue reports a bug. If any part of the change builds something someone asked for, fail: a person
+     merges a change request.
 3. Record it: `printf %s "<two or three plain sentences: what you checked and why>" | issue.py review <owner/repo>
    <issue> pass|fail`. It posts on the pull request. A fail leaves the pull request for the owner.
 
@@ -268,8 +272,8 @@ You never fix, commit, push or ask. If you can't judge it, record `fail` with wh
    separate review session's pass before the background check merges it; it starts that session itself. In restricted permission skip this: it is refused. The background check then keeps the branch current and merges
    it only when it is low-risk and everything in `references/low-risk.md` holds. Any later push clears `ready`, and
    so does being woken for the issue: after a follow-up or a redo, review again and run it again; if you were woken
-   and changed nothing because the review still stands, run it again. Never for a change request, on any wake: the
-   issue's own text says which kind it is, and a person merges those.
+   and changed nothing because the review still stands, run it again. Never for a pull request that holds any part of a
+   change request, on any wake: the thread says which kind each part is, and a person merges those.
 9. **Report back on the issue** in plain words: what was wrong, what changed, what they should see once it is
    merged, and the pull request link: write it to `result.issue-it.tmp` and run
    `issue.py result <owner/repo> <n> < result.issue-it.tmp`. Mention any optional step you skipped. Then the final
@@ -343,13 +347,20 @@ lesson. End at `done`.
 5. **Publish and report**, as in steps 7 and 9. The pull request body says what was asked, what was built, what
    was left out and why, the variations, and the tests. Then `issue.py status <owner/repo> <n> fix-ready
    "<link>"`. The result tells the person what they will be able to do once it is merged.
+   When you both build and escalate, open the pull request first and escalate last, with the link in the
+   brief: the issue ends at `stuck`, not `fix-ready`, so the person who is needed is still told.
 6. **Never run `issue.py ready` for a change request.** A person reads and merges it, whatever your permission
-   and however small it is. A document-only change is a change request too.
+   and however small it is. A document-only change is a change request too. So is a pull request that fixes a
+   bug and also builds something asked for, in the issue or in a later comment: any part of a change request
+   in it, and it waits for a person.
 
-Skip steps 5, 8 and 10: nothing broke, so there is no cause to find and no lesson to write.
+Skip the cause-finding in step 5, and steps 8 and 10: nothing broke, so there is no cause to find and no
+lesson to write. Three parts of step 5 still hold: stop and escalate after 3 failed attempts, take a failed
+change out before trying another, and the paragraph on a repo with no test command (the tests are still
+written, and the pull request says they were not run here).
 
 **An admin request.** It asks for a change to who can do what, or to how the repo or this skill is set up:
-adding or removing a person or a team, a role or a permission; making, renaming, moving, archiving or deleting a
+adding or removing a person or a team, a role or a permission; a `CODEOWNERS` file, wherever it is; making, renaming, moving, archiving or deleting a
 repo; a secret or a variable; a branch rule or a required check; a webhook or an app; any repo setting; and
 anything this skill's owner sets by hand (who is trusted, the permission, the test commands, what is watched).
 
@@ -370,7 +381,8 @@ anything this skill's owner sets by hand (who is trusted, the permission, the te
 4. Promise nothing. The brief is the only word to the person: it says a person will decide, not that it will be
    done. No result comment, no lesson. The stage stays `stuck` until a person acts.
 
-An issue that asks for both a change and an admin change: build the change, and escalate the admin part.
+An issue that asks for both a change and an admin change: build the change and open its pull request, then
+escalate the admin part last, with the link in the brief. The issue ends at `stuck`.
 
 ## Never
 
@@ -394,7 +406,9 @@ a test command runs code you wrote, they are rules you keep, not walls.
   `.claude/settings*.json`, `.claude/hooks/`, `.mcp.json` and the like). `push` refuses a branch that
   touches one. If the fix needs such a change, do the rest, and say in the result exactly what the owner
   has to change by hand and why.
-- **Never make an admin change**: who has access, a role or a permission, a repo, a secret or a variable, a
+- **Never run `issue.py ready` for a pull request that holds any part of a change request**, a steer line
+  included. A person merges it.
+- **Never make an admin change**: who has access, a role or a permission, a `CODEOWNERS` file, a repo, a secret or a variable, a
   branch rule, a webhook, an app or any repo setting, on GitHub or anywhere else, whoever asks and whatever
   your permission. Never prepare one as a file or a pull request either. It goes to a person (`issue.py escalate`).
 - **Never merge.** The background check merges, by the rules in `references/low-risk.md`. **Never deploy, release, publish, or run a data operation**, even where the
