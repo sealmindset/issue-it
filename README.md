@@ -71,8 +71,9 @@ work out who is trusted, it does nothing and says so.
 One exception, off until you turn it on per repo: `issue.py set <owner/repo> members on --i-understand` lets
 anyone GitHub lists as a member of the repo's organisation, or as a collaborator on it, open a request, and
 their own later comments on it reach the session too. Their session runs restricted with no test command, whatever the repo allows; their words are a report, never an
-instruction; and a trusted person merges what it opens. Membership is asked on GitHub at every check, for the
-issue and for each later comment that would wake a session, and when GitHub's answer is unclear the event waits.
+instruction; and a trusted person merges what it opens. Membership is asked on GitHub at every check for the
+event that would wake a session, and again whenever a session reads the thread; when GitHub's answer is unclear
+the event waits and their words stay hidden.
 Their text is shown only inside the restricted session started for it. There is no separate limit for members:
 they share the repo's hourly wakes with everyone else, and a busy hour only delays their issues. Without the flag
 it prints the warning and changes nothing; `issue.py set <owner/repo> members off` turns it off again.

@@ -11,10 +11,10 @@ Members of a repo's organisation, and collaborators on the repo, can open a requ
   on the repo, wakes a session. So does each of their own later comments on that issue, at any stage: a
   follow-up such as "still broken" reaches the session, not the owners. Nothing else of theirs does: a comment on
   someone else's issue, a pull request or a review comment gets `issue-it:needs-owner` as before.
-- Membership is asked on GitHub at every poll, for the issue and for each later comment that would wake a session,
-  and never remembered. When GitHub's answer is neither a clear yes nor a clear no, the event waits for the next
-  poll and the poll says FAILED. `thread` does not ask again: it relies on the record, and shows a member's words
-  only inside the restricted session started for it.
+- Membership is asked on GitHub at every poll for the event that would wake a session, and again whenever a
+  session reads the thread, and never remembered. When GitHub's answer is neither a clear yes nor a clear no, the
+  event waits for the next poll and the poll says FAILED, and `thread` hides the member's words for now. `thread`
+  shows a member's words only inside the restricted session started for it.
 - A trusted person's plain comment on a member's issue wakes its session, as it does on a trusted person's issue,
   not only a steer line.
 - Their session runs restricted with no test command, whatever the repo's permission and test commands. It runs
@@ -22,8 +22,9 @@ Members of a repo's organisation, and collaborators on the repo, can open a requ
   is not a steer. `ready` is refused for their issue and the poll never merges its pull request on a session's
   word: a trusted person merges it.
 - The issue is recorded on this Mac by its author's id when it first wakes a session. If the author's id later
-  differs, it is treated as a stranger's. If GitHub says no for their later comment, the record is marked `left`
-  and `thread` hides their words for good; the record stays, so a trusted person still merges it.
+  differs, it is treated as a stranger's. If GitHub says no, for their later comment or when a session reads the
+  thread, the record is marked `left` and `thread` hides their words for good; the record stays, so a trusted
+  person still merges it.
 - There is no separate limit for members. They share the repo's `wakes_per_hour`, and a busy hour only delays
   their issues: nothing is labelled for volume. To stop them: `issue.py set <owner/repo> members off`.
 - With it off, nothing changes: a member is a stranger, as before.

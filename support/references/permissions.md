@@ -23,18 +23,19 @@ comments under your GitHub name, and publish a branch and open a pull request: t
 code it wrote, with whatever secrets those checks have, before anyone reads it." `issue.py set <owner/repo> members off`
 turns it off. A session can't change it. With it on:
 
-- **Who counts** is asked on GitHub, never remembered: asked at every poll, for the issue and for each later comment
-  that would wake a session. `orgs/<org>/members/<login>` for an organisation's repo, then
+- **Who counts** is asked on GitHub, never remembered: asked at every poll for the event that would wake a session,
+  and again whenever a session reads the thread. `orgs/<org>/members/<login>` for an organisation's repo, then
   `repos/<owner/repo>/collaborators/<login>`. A 204 from either is a yes, a 404 from both
-  is a no, and any other answer is neither: the event waits for the next poll and the poll says FAILED. A bot, a
-  pull request, a review comment, or a comment on someone else's issue is never a member's. `thread` does not ask
-  again: it relies on the record below, inside the session the poll started.
+  is a no, and any other answer is neither: the event waits for the next poll and the poll says FAILED, and in
+  `thread` their words are hidden for now. A bot, a pull request, a review comment, or a comment on someone
+  else's issue is never a member's.
 - **The record.** When a member's issue first wakes a session, this Mac records it in that repo's `members.json`
   (the login and the numeric id). From then on it is a member's issue, `members` on or off. If its author's
   id on GitHub ever differs from the recorded one, it is treated as a stranger's, and the poll says so. When
-  GitHub says no for the member's later comment, the record is marked `left` and `thread` hides their words, even
-  in their session; the record stays, so merging stays a trusted person's. It is not undone if GitHub lists them
-  again: you work the issue by hand, or they open a new one.
+  GitHub says no, at a poll for the member's later comment or when a session reads the thread, the record is
+  marked `left` and `thread` hides their words, even in their session; the record stays, so merging stays a
+  trusted person's. It is not undone if GitHub lists them again: you work it on GitHub yourself, or they open a
+  new one.
 - **What wakes it**: the new issue, and the member's own later comments on it, at any stage (a follow-up, an
   answer, "still broken"), each a report and never a steer. Their comment on anyone else's issue or on a pull
   request is labelled like a stranger's, and so is anyone else's non-trusted comment on their issue. A trusted

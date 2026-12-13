@@ -1538,7 +1538,7 @@ def cmd_thread(repo, n):
     cfg = config()
     rc = watched(cfg, repo)
     login = me()
-    _, trusted = resolve(repo, rc, login)
+    info, trusted = resolve(repo, rc, login)
     issue = gh(f"repos/{repo}/issues/{n}")
     owner, name = repo.split("/")
     item = gh("graphql", "POST", fields=(("query", EDITS_QUERY), ("o", owner), ("n", name), ("num", n)))
@@ -1549,13 +1549,21 @@ def cmd_thread(repo, n):
     author = issue.get("user")
     # A member's issue, with the switch on: its author's own words are shown as a report, and only inside the
     # restricted session the poll started for it (ISSUE_IT_MEMBER: no restricted allow entry can set it). Only while
-    # the author is still the member it was recorded for (by id); otherwise it is a stranger's. Membership is not
-    # asked again here: the poll asked it for the event that woke this session, and marks the record `left` once
-    # GitHub says no for their comment (never undone here).
+    # the author is still the member it was recorded for (by id); otherwise it is a stranger's. Membership is asked
+    # again here, once per run, whatever woke the session: a clean no marks the record `left` (never undone here),
+    # anything unclear hides their words and writes nothing.
     rec = read_json(members_file(repo), {}).get(str(n)) if rc.get("members") is True and not is_pr else None
     by_rec = rec and author and author.get("type") != "Bot" and author.get("id") == rec["id"]
-    left = by_rec and rec.get("left") is True
-    member = author["login"].lower() if by_rec and not left and os.environ.get("ISSUE_IT_MEMBER") == "1" else None
+    left, unclear, member = by_rec and rec.get("left") is True, False, None
+    if by_rec and not left and os.environ.get("ISSUE_IT_MEMBER") == "1":
+        try:
+            if is_member(info, repo, author):
+                member = author["login"].lower()
+            else:
+                left = True
+                record_members(repo, {str(n): dict(rec, left=True)})
+        except GhError:
+            unclear = True
 
     def edit_ok(ed, raw, also=None):
         """Unedited, or last edited by someone trusted (or also, the member). An edit we cannot read is untrusted."""
@@ -1595,6 +1603,9 @@ def cmd_thread(repo, n):
             out["note"] += f"; {hidden_title}"
     elif left:
         out.update(author=None, note="opened by someone who is no longer a member or collaborator: its text is hidden")
+    elif unclear:
+        out.update(author=None, note="GitHub could not say whether its author is still a member: its text is hidden "
+                                     "for now")
     elif by_rec and not member:
         out.update(author=None, note="opened by a member, not a trusted person: its text is shown only inside the "
                                      "restricted session the background check starts for it")
