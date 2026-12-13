@@ -10,7 +10,7 @@ _done 1_
 _in-progress 1 · backlog 2 · done 5_
 
 ### in-progress (1)
-- E02-S8 · A newly watched repo starts in full permission  _[trust] P2_ [S]
+- E02-S8 · A newly watched repo starts in full permission — **Fix ready**  _[trust] P2_ [S]
 
 ### backlog (2)
 - ⚠️E02-S5 · Work the pipeline's pull requests  _[trust] P2_ [L]

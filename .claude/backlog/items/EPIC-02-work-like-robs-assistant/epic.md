@@ -54,3 +54,4 @@ Its cards are done.
 - `thread` prints an issue's labels with no trust check, so someone with triage rights can put up to 50 characters in front of a session (support/scripts/issue.py, cmd_thread) · found 2026-12-12 in "Any org member can open a request (E02-S4)"
 - A hand-edited permission with a typo (such as "Full") runs restricted, which is safe, but `watch` and the session prompt echo the odd value as written (support/scripts/issue.py) · found 2026-12-13 in "A newly watched repo starts in full permission (E02-S8)"
 - DESIGN says merging needs "the repo opted in", which is loose for merge_low_risk, on by default (docs/DESIGN.md) · found 2026-12-13 in "A newly watched repo starts in full permission (E02-S8)"
+- The usage text calls test_commands "commands a restricted session may run", but a full session is handed them too and code merges need them (support/scripts/issue.py) · found 2026-12-13 in "A newly watched repo starts in full permission (E02-S8)"

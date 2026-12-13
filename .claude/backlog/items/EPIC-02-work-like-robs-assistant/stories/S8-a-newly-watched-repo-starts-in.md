@@ -10,6 +10,7 @@ parent: E02
 files: [support/scripts/issue.py, commands/issue-it.md, tests/test_issue.py, support/references/permissions.md, README.md, docs/DESIGN.md]
 created: 2026-12-13
 updated: 2026-12-13
+stage: Fix ready
 ---
 
 ## Goal -- the outcome we want
