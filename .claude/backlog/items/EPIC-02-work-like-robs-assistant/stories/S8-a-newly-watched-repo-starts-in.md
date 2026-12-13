@@ -2,7 +2,7 @@
 id: E02-S8
 title: A newly watched repo starts in full permission
 type: story
-status: in-progress
+status: done
 category: trust
 priority: P2
 size: S
@@ -11,6 +11,7 @@ files: [support/scripts/issue.py, commands/issue-it.md, tests/test_issue.py, sup
 created: 2026-12-13
 updated: 2026-12-13
 stage: Fix ready
+pr: [23]
 ---
 
 ## Goal -- the outcome we want
