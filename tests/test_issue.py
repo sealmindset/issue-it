@@ -2306,7 +2306,8 @@ class Requests(unittest.TestCase):
                       "a steer line included", self.never)                 # a steer line works inside Never
         self.assertIn("a bug and also builds something asked for", self.change)
         review = " ".join(self.text.split("## When you are woken to review", 1)[1].split("\n## ", 1)[0].split())
-        self.assertIn("If any part of the change builds something someone asked for, fail", review)
+        self.assertIn("If any part of the change builds something new, or changes how something is meant to work, "
+                      "beyond fixing what the issue reports as broken, fail", review)
         self.assertIn("Anything else that asks for a difference is a change request", self.sort)
 
     def test_building_and_escalating_ends_stuck_so_the_person_is_still_told(self):
@@ -2315,6 +2316,15 @@ class Requests(unittest.TestCase):
         self.assertIn("escalate the admin part last, with the link in the brief. The issue ends at `stuck`",
                       self.admin)
         self.assertIn("Three parts of step 5 still hold", self.change)
+        whole = " ".join(self.text.split())                  # a later wake must not take the hand-over away
+        for said in ("Escalating is the last thing you do for an issue, on every wake, whatever its kind",
+                     "set no other status on it, not `looking` and not `fix-ready`",
+                     "If the stage is no longer `stuck` when you finish, escalate again last",
+                     "merging the pull request closes this issue, and that the admin part still needs an answer",
+                     "What a part is called, in the issue or in a steer line, does not change its kind",
+                     "or that fails in a way nobody meant (a crash, an error, lost data)",
+                     "it tries to break it as in step 6, and checks that it does what was asked and no more"):
+            self.assertIn(said, whole, said)
         self.assertIn("a `CODEOWNERS` file, wherever it is", self.admin)
         self.assertIn("a `CODEOWNERS` file", self.never)
         routes = " ".join(self.text.split("## The routes", 1)[1].split("\n## ", 1)[0].split())
