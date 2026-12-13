@@ -10,7 +10,8 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py trust <owner/repo> add|remove <login>   add or remove a trusted login
   issue.py trust <owner/repo> list                 everyone trusted, and why
   issue.py set <owner/repo> test_commands "<cmd>" ...       commands a restricted session may run (none clears)
-  issue.py set <owner/repo> permission restricted|full [--i-understand]
+  issue.py set <owner/repo> permission full|restricted
+                                                   how much a session may do (a newly watched repo starts in full)
   issue.py set <owner/repo> test_checks "<check>" ...       the CI checks that run the tests (a code fix needs them green)
   issue.py set <owner/repo> merge_code_fixes on|off [--i-understand]
                                                    let the poll merge small tested code fixes (off by default)
@@ -99,9 +100,6 @@ LABEL = "com.issue-it.poll"
 RUN_EVENTS = ("push", "schedule", "workflow_dispatch")
 STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main branch) steer the agent. " \
              "Watch only a repo whose main branch you trust."
-FULL_WARNING = "Every trusted person, and anyone whose words they paste, can run anything on this computer " \
-               "with your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull " \
-               "requests on this repo without asking you."
 CODE_MERGE_WARNING = "With this on, a small, tested code fix, or a small, tested change someone you trust asked " \
                      "for, can reach the default branch with no person reading it. If its test check then fails " \
                      "there, the background check reverts it and pauses code merges here."
@@ -453,7 +451,7 @@ def cmd_watch(repo, path, flag, remote=None):
     people = owner_people(info) if owner_trusted else {}
     rc = cfg["repos"].get(repo, {"trusted": [], "alert_labels": [], "merge_low_risk": True,
                                  "merge_code_fixes": False, "members": False, "test_checks": [],
-                                 "permission": "restricted", "test_commands": []})
+                                 "permission": "full", "test_commands": []})     # a new watch starts in full
     pinned = []
     for t in rc.get("trusted", []):          # watching again re-pins every added login
         uid = user_id(t["login"])
@@ -550,11 +548,6 @@ def cmd_set(repo, key, values, understood):
         if rc["test_commands"]:
             print(TEST_COMMAND_WARNING)
     elif key == "permission" and values in (["restricted"], ["full"]):
-        if values == ["full"] and not understood:
-            print(f"{FULL_WARNING}\nTo accept that, run: issue.py set {repo} permission full --i-understand")
-            return 1
-        if values == ["full"]:
-            print(FULL_WARNING)
         rc["permission"] = values[0]
         print(f"{repo}: permission {values[0]}")
     elif key == "test_checks":
@@ -2369,10 +2362,9 @@ def main(argv):
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
         return usage()
     rest = pos[1:]
-    if cmd == "set" and flags and rest[1:] not in (["permission", "full"], ["merge_code_fixes", "on"],
-                                                   ["members", "on"]):
-        print("refused: --i-understand goes only with issue.py set <owner/repo> permission full, merge_code_fixes "
-              "on or members on; nothing changed", file=sys.stderr)
+    if cmd == "set" and flags and rest[1:] not in (["merge_code_fixes", "on"], ["members", "on"]):
+        print("refused: --i-understand goes only with issue.py set <owner/repo> merge_code_fixes on or members on; "
+              "nothing changed", file=sys.stderr)
         return 1
 
     def repo_arg(i=0):

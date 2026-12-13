@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.0 -- 2026-12-13
+
+A newly watched repo starts in full permission.
+
+- This changes the default for new watches only. Full means a session there has no walls: every trusted person,
+  and anyone whose words they paste, can run anything on this computer with your GitHub sign-in.
+- Setting the permission either way is one command with no extra step: `issue.py set <owner/repo> permission
+  restricted`, or `full`. Each prints one plain line, and `watch` prints what it always did (its last line names
+  the permission).
+- With the default `merge_low_risk`, a document change someone asked for can merge with no person reading it,
+  from the first issue.
+- Repos you already watch are untouched, and watching one again keeps the permission it has. Upgrading changes
+  no repo's permission. A repo with no permission recorded is still read as restricted.
+- A member's session and a review session still always run restricted.
+
 ## 0.12.0 -- 2026-12-12
 
 Members of a repo's organisation, and collaborators on the repo, can open a request, where the owner turns it on.

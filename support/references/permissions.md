@@ -1,7 +1,12 @@
 # What a woken session may do
 
-Each watched repo has a `permission` setting: `restricted` (the default) or `full`. Read the last section before
-you set a test command or turn on `full`.
+Each watched repo has a `permission` setting: `full` or `restricted`. A newly watched repo starts in full
+permission. Setting it either way is one command with no extra step: `issue.py set <owner/repo> permission
+restricted`, or `full`. A repo watched before 0.13.0 keeps the permission it had, and upgrading changes no repo's
+permission. A member's session and a review session always run restricted, whatever the repo's permission.
+With `merge_low_risk`, on for a new watch, a document change someone asked for can merge with no person reading it,
+from the first issue. Choose restricted for any repo where you don't want sessions loose on this computer. Read
+the last section before you set a test command or keep `full`.
 
 ## Who reaches a session
 
@@ -181,13 +186,11 @@ is a rule, not a wall: a fixing session runs with no limits and could write the 
 ## full
 
 The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list (a session for a member's
-issue never does). It is set only by
-
-    issue.py set <owner/repo> permission full --i-understand
-
-which prints: "Every trusted person, and anyone whose words they paste, can run anything on this computer with
-your GitHub sign-in. With merge_low_risk on, the background check also merges low-risk pull requests on this repo
-without asking you." To go back: `issue.py set <owner/repo> permission restricted`.
+issue or a review session never does). A session there has no walls: every trusted person, and anyone whose words
+they paste, can run anything on this computer with your GitHub sign-in. With `merge_low_risk` on, the background
+check also merges low-risk pull requests on this repo with no person reading them. A new watch starts here;
+`issue.py set <owner/repo> permission restricted` leaves it, and `issue.py set <owner/repo> permission full` comes
+back.
 
 ## What the limits are worth
 

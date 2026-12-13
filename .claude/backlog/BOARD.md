@@ -7,7 +7,10 @@ _done 1_
 - E01-S1 · Let watch use a named remote of the checkout instead of only origin  _[watch] P3_ [M]
 
 ## E02 · Work like Rob's Assistant, for a repo  _[in-progress]_
-_backlog 2 · done 5_
+_in-progress 1 · backlog 2 · done 5_
+
+### in-progress (1)
+- E02-S8 · A newly watched repo starts in full permission  _[trust] P2_ [S]
 
 ### backlog (2)
 - ⚠️E02-S5 · Work the pipeline's pull requests  _[trust] P2_ [L]

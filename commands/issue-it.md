@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.12.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.13.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -42,7 +42,7 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it trust <owner/repo> add\|remove <login>` | Trust someone on that repo, or stop trusting them |
 | `/issue-it trust <owner/repo> list` | Everyone trusted on that repo, and why |
 | `/issue-it set <owner/repo> test_commands "<cmd>" ...` | The test commands a session may run there (for example `"npm test"`) |
-| `/issue-it set <owner/repo> permission restricted\|full` | How much a session may do there (restricted is the default) |
+| `/issue-it set <owner/repo> permission restricted\|full` | How much a session may do there (a newly watched repo starts in full) |
 | `/issue-it set <owner/repo> test_checks "<check>" ...` | The CI checks that run the tests there. A code fix merges only when each is green |
 | `/issue-it set <owner/repo> merge_code_fixes on\|off` | Let the background check merge small, tested code fixes, and small, tested changes someone asked for, there (off by default). Turning it on asks you first |
 | `/issue-it set <owner/repo> merge_low_risk on\|off` | Let the background check merge low-risk documents there, in full permission only (on for a newly watched repo) |
@@ -80,7 +80,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue being worked and its stage in plain words, and whether the background check is on.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
-  - Exit 0: say it is watching, that sessions run in a restricted mode by default, and the main things that wake
+  - Exit 0: say it is watching, that sessions there run in full permission, and the main things that wake
     one from now on: a new issue from a trusted person, a comment from one on an issue or pull request a trusted
     person opened, and a failed scheduled run on the default branch. Nothing from before the watch is replayed.
     The full list is the "What wakes it" row of `docs/DESIGN.md` in this skill's repo. Offer `set ... test_commands`
@@ -120,7 +120,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   revert; say so when there was one. `off` needs no question and no flag.
 - **set merge_low_risk on|off**: run it and pass on the line it prints. `off` keeps every merge for the owner.
   `on` says whether low-risk documents merge from the next check or nothing happens until the repo has full
-  permission, which has its own warning.
+  permission.
 - **set members on**: run `issue.py set <repo> members on`. It changes nothing and prints a warning. Show it, and
   say what it allows, in plain words: anyone GitHub lists as a member of the repo's organisation, or as a
   collaborator on it, can wake a session by opening an issue (no separate limit: they share the repo's
@@ -132,9 +132,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 - **set teams_webhook**: run it with the address, or `none`, and pass on the line it prints. Say the address is a
   secret that stays on this Mac: never printed, logged or posted. Only the background check sends to it, the
   issue's title and link only, up to one check after an issue gets stuck. Never repeat the address back.
-- **set permission full**: show the warning `issue.py set <repo> permission full` prints, and what it means
-  (`permissions.md`). Ask with one select: **Keep restricted** or **Allow full**. Only on **Allow full** run it
-  again with `--i-understand`. Never add that flag yourself.
+- **set permission**: run `issue.py set <repo> permission full|restricted` and say the result in one line.
+  What each means is in `permissions.md`.
 - **on** / **off**: `issue.py schedule on|off`. On anything but macOS, pass on that it is macOS only and say
   `/issue-it poll` works by hand.
 - **poll**: `issue.py poll [--dry-run]`.
