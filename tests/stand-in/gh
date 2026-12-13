@@ -5,7 +5,9 @@ way GitHub does (since, state, branch, status, created, role, per_page, page; --
 page). A route {"__fail__": "..."} fails the way gh does (stderr, exit 1); {"__kill_parent__": true} kills the
 calling process, a real crash. A GET with no route is a 404; `graphql` with no route answers "never edited".
 `gh auth status --hostname H` succeeds when the route "AUTH H" exists. Writes succeed and change the routes the way GitHub would for comments and labels; an assignees POST
-with no route answers that every login was assigned."""
+with no route answers that every login was assigned. `orgs/O/members/L` and `repos/R/collaborators/L` with no route
+answer as GitHub does (204, no body) when L is in the list route "GET orgs/O/members" or "GET repos/R/collaborators",
+and 404 otherwise. A route {"__raw__": "..."} prints that text as it is (an answer that is not JSON)."""
 import json
 import os
 import signal
@@ -62,7 +64,16 @@ if isinstance(hit, dict) and hit.get("__kill_parent__"):
     sys.exit(1)
 if isinstance(hit, dict) and "__fail__" in hit:
     sys.exit(f"gh: {hit['__fail__']}")
+if isinstance(hit, dict) and "__raw__" in hit:
+    print(hit["__raw__"])
+    sys.exit(0)
 parts = base.split("/")
+if method == "GET" and hit is None and (len(parts) == 4 and parts[0] == "orgs" and parts[2] == "members"
+                                        or len(parts) == 5 and parts[0] == "repos" and parts[3] == "collaborators"):
+    listed = routes.get(f"GET {'/'.join(parts[:-1])}")
+    if not any(x.get("login") == parts[-1] for x in (listed if isinstance(listed, list) else [])):
+        sys.exit("gh: Not Found (HTTP 404)")
+    sys.exit(0)                     # 204: listed, and no body
 me = (routes.get(f"{host} GET user") or routes.get("GET user") or {}).get("login", "me")
 
 

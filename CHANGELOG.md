@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.12.0 -- 2026-12-12
+
+Members of a repo's organisation, and collaborators on the repo, can open a request, where the owner turns it on.
+
+- New: `issue.py set <owner/repo> members on --i-understand`. Off for every repo until you run it. Without the flag
+  it prints its warning and changes nothing. A session can't change it. `repos` shows it, as `false` for a repo
+  watched before this version.
+- With it on, an issue opened by anyone GitHub lists as a member of the repo's organisation, or as a collaborator
+  on the repo, wakes a session. So does each of their own later comments on that issue, at any stage: a
+  follow-up such as "still broken" reaches the session, not the owners. Nothing else of theirs does: a comment on
+  someone else's issue, a pull request or a review comment gets `issue-it:needs-owner` as before.
+- Membership is asked on GitHub at every poll for the event that would wake a session, and again whenever a
+  session reads the thread, and never remembered. When GitHub's answer is neither a clear yes nor a clear no, the
+  event waits for the next poll and the poll says FAILED, and `thread` hides the member's words for now. `thread`
+  shows a member's words only inside the restricted session started for it.
+- A trusted person's plain comment on a member's issue wakes its session, as it does on a trusted person's issue,
+  not only a steer line.
+- Their session runs restricted with no test command, whatever the repo's permission and test commands. It runs
+  alone: other events in the same poll go first. Their text is a report; a line of theirs that starts `issue-it:`
+  is not a steer. `ready` is refused for their issue and the poll never merges its pull request on a session's
+  word: a trusted person merges it.
+- The issue is recorded on this Mac by its author's id when it first wakes a session. If the author's id later
+  differs, it is treated as a stranger's. If GitHub says no, for their later comment or when a session reads the
+  thread, the record is marked `left` and `thread` hides their words for good; the record stays, so a trusted
+  person still merges it.
+- There is no separate limit for members. They share the repo's `wakes_per_hour`, and a busy hour only delays
+  their issues: nothing is labelled for volume. To stop them: `issue.py set <owner/repo> members off`.
+- With it off, nothing changes: a member is a stranger, as before.
+- A session with several issues finds their causes side by side and changes files one issue at a time, using
+  `/dispatch-it` and `/subagent-it` in full permission where they are installed. No new command, setting or
+  permission.
+
 ## 0.11.0 -- 2026-12-12
 
 A change request now merges under the rules a bug fix has. This reverses the 0.10.0 rule that a person always

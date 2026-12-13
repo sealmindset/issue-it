@@ -3,6 +3,66 @@
 Each watched repo has a `permission` setting: `restricted` (the default) or `full`. Read the last section before
 you set a test command or turn on `full`.
 
+## Who reaches a session
+
+Trusted logins always: you (the login signed in to `gh`), the repo's owner or its organisation's admins when you
+accepted them at `watch`, and the logins you added with `trust`. And, with `members` on for a repo, also anyone
+GitHub lists as a member of the repo's organisation or as a collaborator on the repo, for an issue they open and for
+their own later comments on it. Nobody else: their issue, pull request or comment gets the
+`issue-it:needs-owner` label and nothing more, and the model never reads their text.
+
+`members` is off for every repo until you run
+
+    issue.py set <owner/repo> members on --i-understand
+
+which prints: "With this on, anyone GitHub lists as a member of this repo's organisation, or as a collaborator on
+this repo, can set a session to work on this computer by opening an issue. That session runs restricted, runs no
+test command and can never mark a pull request ready, and their text is treated as a report, not an instruction.
+Their later comments on that issue wake it again. It can still read every file in its copy of the repo, post
+comments under your GitHub name, and publish a branch and open a pull request: the repo's own checks then run the
+code it wrote, with whatever secrets those checks have, before anyone reads it." `issue.py set <owner/repo> members off`
+turns it off. A session can't change it. With it on:
+
+- **Who counts** is asked on GitHub, never remembered: asked at every poll for the event that would wake a session,
+  and again whenever a session reads the thread. `orgs/<org>/members/<login>` for an organisation's repo, then
+  `repos/<owner/repo>/collaborators/<login>`. A 204 from either is a yes, a 404 from both
+  is a no, and any other answer is neither: the event waits for the next poll and the poll says FAILED, and in
+  `thread` their words are hidden for now. A bot, a pull request, a review comment, or a comment on someone
+  else's issue is never a member's.
+- **The record.** When a member's issue first wakes a session, this Mac records it in that repo's `members.json`
+  (the login and the numeric id). From then on it is a member's issue, `members` on or off. If its author's
+  id on GitHub ever differs from the recorded one, it is treated as a stranger's, and the poll says so. When
+  GitHub says no, at a poll for the member's later comment or when a session reads the thread, the record is
+  marked `left` and `thread` hides their words, even in their session; the record stays, so merging stays a
+  trusted person's. It is not undone if GitHub lists them again: you work it on GitHub yourself, or they open a
+  new one.
+- **What wakes it**: the new issue, and the member's own later comments on it, at any stage (a follow-up, an
+  answer, "still broken"), each a report and never a steer. Their comment on anyone else's issue or on a pull
+  request is labelled like a stranger's, and so is anyone else's non-trusted comment on their issue. A trusted
+  person's comment or steer line on it, and events on its pull request, wake it too, in the same restricted
+  session.
+- **Its session runs alone**, restricted with no test command, whatever the repo's permission and test commands:
+  the `restricted` allow list below, with no test command on it, `ISSUE_IT_MEMBER=1` in its environment, and a line
+  in its prompt naming the issue. Events for other issues in the same poll go first; the member's wait for the next
+  poll.
+- **Their text is a report.** While `members` is on, `thread` shows the issue and its author's own comments, each
+  marked `member` and never `steer`, only inside the restricted session the background check starts for it
+  (`ISSUE_IT_MEMBER=1`, which nothing on the restricted allow list can set). Anywhere else, your own shell
+  included, it is hidden. An edit or a rename by anyone but a trusted person or that member hides it, as for
+  everyone. With `members` off
+  again, it is hidden again.
+- **There is no separate limit for members: they share the repo's `wakes_per_hour`, and a busy hour only delays
+  their issues.** A member's session is an ordinary wake: it counts toward that cap, and when the cap is reached
+  their events wait for the next poll like anyone's. Nothing is labelled for volume and nobody is asked. Several
+  member issues waiting on one repo can share one member's session. To stop members, run
+  `issue.py set <owner/repo> members off`.
+- **Merging stays a trusted person's.** `ready` refuses a member's issue in any permission, and the poll never
+  merges its pull request on a session's word, whatever the record says.
+- **What it can still do**: read every file in its copy of the repo, post comments under your GitHub name,
+  and publish a branch and open a pull request. The repo's own checks then run the code it wrote, with
+  whatever secrets those checks have, before anyone reads it: "runs no test command" is true on this
+  computer only.
+
 ## Either way
 
 - **A fresh copy.** Each wake clones the repo's default branch from GitHub into `~/.local/share/issue-it/work/`, using
@@ -17,7 +77,7 @@ you set a test command or turn on `full`.
   commits are not in it, and nothing done in it can move or delete your branches. The session starts in that copy, detached.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
-  `ISSUE_IT_NUMBERS`, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
+  `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
   - `issue.py` refuses watch, unwatch, trust add and remove, set, schedule and poll, and `lessons.py` refuses
@@ -101,7 +161,8 @@ Allowed:
   `ask <repo> ...`, `result <repo> ...`, `escalate <repo> ...`, `commit <repo>`, `push <repo> ...`,
   `pr <repo> ...`, `lowrisk <repo> ...`, and `check-text` and `problem list`;
 - `lessons.py search ...` and `lessons.py add`;
-- the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments.
+- the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments (none
+  for a member's issue).
 
 Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git remote`, every `git push` and
 `git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
@@ -119,7 +180,8 @@ is a rule, not a wall: a fixing session runs with no limits and could write the 
 
 ## full
 
-The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list. It is set only by
+The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list (a session for a member's
+issue never does). It is set only by
 
     issue.py set <owner/repo> permission full --i-understand
 
