@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.12.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.13.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -91,8 +91,8 @@ with full access, those instructions are all that stops it.
 The background check merges low-risk fixes by itself (a document change someone asked for too): a newly watched repo allows it
 (`merge_low_risk`; `issue.py set <owner/repo> merge_low_risk off` keeps every merge for yourself). Low-risk means documents only (`.md`,
 `.markdown`, `.rst`), and never a file that instructs an agent, such as `CLAUDE.md`. It also needs the repo
-switched to full access (below), a passed independent review, the branch current with main, every check green,
-and every branch protection rule met; see [low-risk.md](support/references/low-risk.md).
+in full access (below; a new watch starts there), a passed independent review, the branch current with main,
+every check green, and every branch protection rule met; see [low-risk.md](support/references/low-risk.md).
 
 A small code fix, or a small code change someone asked for, can merge on its own too, on a repo where you turn it on:
 `issue.py set <owner/repo> merge_code_fixes on --i-understand`. Without the flag it says what that allows and
@@ -126,20 +126,25 @@ Each job runs in a fresh copy of the repo's main branch, cloned from GitHub, nev
 Your local branches, stashes and unpushed work are not in the copy, and nothing done there can change your
 branches.
 
-By default it runs **restricted**. It can read and change files in that copy, use a short list of git
-commands, post and open one pull request through its own script, and run the test commands you list for the
-repo (`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it
-is stuck and what it needed. It works only on that repo and the issues that woke it, and it can't change its own
-settings or who it listens to.
+A newly watched repo starts in full permission (below). Setting it either way is one command with no extra
+step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watched before 0.13.0 keeps the
+permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
+
+**Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
+change files in that copy, use a short list of git commands, post and open one pull request through its own
+script, and run the test commands you list for the repo (`/issue-it set <owner/repo> test_commands
+"<command>"`). Anything else is refused, and it reports that it is stuck and what it needed. It works only on
+that repo and the issues that woke it, and it can't change its own settings or who it listens to.
 
 **Test commands change that.** With a test command set, it can run any code it writes, as you: that code can read
 your home folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change
 this skill's own settings. The limits above then hold only as far as the agent keeps its instructions. Set a test
 command only for a repo where you accept that.
 
-**Full access** is an opt-in per repo. It removes the limits, so every trusted person, and anyone whose words
-they paste into an issue, can run anything on this computer with your GitHub sign-in. Every rule is then only an
-instruction. Turn it on only for a repo where you accept that.
+**Full access** is where a new watch starts. It removes the limits, so every trusted person, and anyone whose
+words they paste into an issue, can run anything on this computer with your GitHub sign-in. Every rule is then
+only an instruction. With `merge_low_risk`, on for a new watch, a document change someone asked for can merge
+with no person reading it, from the first issue. Keep full only for a repo where you accept that.
 
 Your own git hooks don't run in the copy. Before it publishes anything, it checks the change for things that look
 like passwords or keys and refuses binary files; that check is a net for known formats, not a guarantee. The repo's

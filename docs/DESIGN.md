@@ -108,12 +108,14 @@ tightened as follows. `support/references/permissions.md` is the full account of
 - **A short environment.** The session's environment is an allow list (PATH, HOME, locale, the SSH agent and a
   few more, plus the variables that name its repo and issues), so a token set in the owner's shell never reaches
   it. It still has the owner's `gh` sign-in, SSH agent and home folder.
-- **Permissions.** Per repo: `restricted` (default) or `full`. Restricted runs Claude Code with `--restricted`,
-  `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
+- **Permissions.** Per repo: `full` or `restricted`. A newly watched repo starts in full permission; setting
+  it either way is one command with no extra step (`issue.py set <owner/repo> permission restricted`, or
+  `full`). A repo watched before 0.13.0 keeps the permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session
+  always run restricted. Restricted runs Claude Code with `--restricted`, `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
   written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
-  restricted mode, so the session follows the playbook's own steps. `full` is `bypassPermissions` and needs
-  `--i-understand`, and so does `merge_code_fixes on`.
+  restricted mode, so the session follows the playbook's own steps. `full` is `bypassPermissions`: a session
+  there has no walls. `merge_code_fixes on` needs `--i-understand`.
 - **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`,
   `push` and `pr`, inside a copy, with git hooks off. A branch is `issue-it/<n>-<words>`, never forced: new, or the
   one this skill already pushed for that issue, as a fast-forward. `push` refuses merge commits, binary files and

@@ -90,8 +90,8 @@ reads each one from GitHub or this Mac; no model judges any of them at merge tim
    already watched keeps the value it had. For **code-fix**: `merge_code_fixes` is on, which it is for no repo
    until you run `issue.py set <repo> merge_code_fixes on --i-understand` (without the flag it prints what that
    allows and changes nothing); and code merges are not paused after a revert (below).
-2. The repo's permission is `full`. Turning `full` on is the only other yes this takes: the warning
-   `set ... permission full` prints says so.
+2. The repo's permission is `full`. A newly watched repo starts there, so from its first issue nothing else is
+   asked; on a restricted repo, `issue.py set <repo> permission full` is the only other step this takes.
 3. It is a pull request this skill opened, from its own branch in the same repo, against the default branch, not
    a draft, and the branch is still at the commit this skill published (or GitHub's rebase of it). Its issue is
    not `stuck`.
