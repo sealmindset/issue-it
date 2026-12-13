@@ -17,28 +17,39 @@ their own later comments on it. Nobody else: their issue, pull request or commen
 
 which prints: "With this on, anyone GitHub lists as a member of this repo's organisation, or as a collaborator on
 this repo, can set a session to work on this computer by opening an issue. That session runs restricted, runs no
-test command and can never mark a pull request ready, and their text is treated as a report, not an instruction. It
-can still read every file in its copy of the repo and open a pull request." `issue.py set <owner/repo> members off`
+test command and can never mark a pull request ready, and their text is treated as a report, not an instruction.
+Their later comments on that issue wake it again. It can still read every file in its copy of the repo, post
+comments under your GitHub name, and publish a branch and open a pull request: the repo's own checks then run the
+code it wrote, with whatever secrets those checks have, before anyone reads it." `issue.py set <owner/repo> members off`
 turns it off. A session can't change it. With it on:
 
-- **Who counts** is checked on GitHub at every poll and never remembered: `orgs/<org>/members/<login>` for an
-  organisation's repo, then `repos/<owner/repo>/collaborators/<login>`. A 204 from either is a yes, a 404 from both
+- **Who counts** is asked on GitHub, never remembered: asked at every poll, for the issue and for each later comment
+  that would wake a session. `orgs/<org>/members/<login>` for an organisation's repo, then
+  `repos/<owner/repo>/collaborators/<login>`. A 204 from either is a yes, a 404 from both
   is a no, and any other answer is neither: the event waits for the next poll and the poll says FAILED. A bot, a
-  pull request, a review comment, or a comment on someone else's issue is never a member's.
+  pull request, a review comment, or a comment on someone else's issue is never a member's. `thread` does not ask
+  again: it relies on the record below, inside the session the poll started.
 - **The record.** When a member's issue first wakes a session, this Mac records it in that repo's `members.json`
   (the login and the numeric id). From then on it is a member's issue, `members` on or off. If its author's
-  id on GitHub ever differs from the recorded one, it is treated as a stranger's, and the poll says so.
+  id on GitHub ever differs from the recorded one, it is treated as a stranger's, and the poll says so. When
+  GitHub says no for the member's later comment, the record is marked `left` and `thread` hides their words, even
+  in their session; the record stays, so merging stays a trusted person's. It is not undone if GitHub lists them
+  again: you work the issue by hand, or they open a new one.
 - **What wakes it**: the new issue, and the member's own later comments on it, at any stage (a follow-up, an
   answer, "still broken"), each a report and never a steer. Their comment on anyone else's issue or on a pull
   request is labelled like a stranger's, and so is anyone else's non-trusted comment on their issue. A trusted
-  person's comment or steer line, and events on its pull request, wake it as they do for any issue.
+  person's comment or steer line on it, and events on its pull request, wake it too, in the same restricted
+  session.
 - **Its session runs alone**, restricted with no test command, whatever the repo's permission and test commands:
   the `restricted` allow list below, with no test command on it, `ISSUE_IT_MEMBER=1` in its environment, and a line
   in its prompt naming the issue. Events for other issues in the same poll go first; the member's wait for the next
   poll.
 - **Their text is a report.** While `members` is on, `thread` shows the issue and its author's own comments, each
-  marked `member` and never `steer`. An edit or a rename by anyone but a trusted person or that member hides it, as
-  for everyone. With `members` off again, it is hidden again.
+  marked `member` and never `steer`, only inside the restricted session the background check starts for it
+  (`ISSUE_IT_MEMBER=1`, which nothing on the restricted allow list can set). Anywhere else, your own shell
+  included, it is hidden. An edit or a rename by anyone but a trusted person or that member hides it, as for
+  everyone. With `members` off
+  again, it is hidden again.
 - **There is no separate limit for members: they share the repo's `wakes_per_hour`, and a busy hour only delays
   their issues.** A member's session is an ordinary wake: it counts toward that cap, and when the cap is reached
   their events wait for the next poll like anyone's. Nothing is labelled for volume and nobody is asked. Several
@@ -46,7 +57,10 @@ turns it off. A session can't change it. With it on:
   `issue.py set <owner/repo> members off`.
 - **Merging stays a trusted person's.** `ready` refuses a member's issue in any permission, and the poll never
   merges its pull request on a session's word, whatever the record says.
-- **What it can still do**: read every file in its copy of the repo, and open a pull request.
+- **What it can still do**: read every file in its copy of the repo, post comments under your GitHub name,
+  and publish a branch and open a pull request. The repo's own checks then run the code it wrote, with
+  whatever secrets those checks have, before anyone reads it: "runs no test command" is true on this
+  computer only.
 
 ## Either way
 

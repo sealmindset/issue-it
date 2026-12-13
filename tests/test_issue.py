@@ -3343,8 +3343,11 @@ MEMBER_LINE = ("Issue #{n} was opened by a member of the organisation or a colla
 MEMBERS_WARNING = ("With this on, anyone GitHub lists as a member of this repo's organisation, or as a collaborator on "
                    "this repo, can set a session to work on this computer by opening an issue. That session runs "
                    "restricted, runs no test command and can never mark a pull request ready, and their text is "
-                   "treated as a report, not an instruction. It can still read every file in its copy of the repo and "
-                   "open a pull request.")
+                   "treated as a report, not an instruction. Their later comments on that issue wake it again. It "
+                   "can still read every file in its copy of the repo, post comments under your GitHub name, and "
+                   "publish a branch and open a pull request: the repo's own checks then run the code it wrote, with "
+                   "whatever secrets those checks have, before anyone reads it.")
+MEMBER_ENV = re.compile(r"Bash\((env\b|[A-Za-z_][A-Za-z0-9_]*=)")     # an allow entry that would set a variable
 
 
 class Members(Base):
@@ -3392,6 +3395,7 @@ class Members(Base):
         allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
         self.assertTrue([a for a in allow if a.startswith("Bash(git")])
         self.assertFalse([a for a in allow if "npm test" in a])
+        self.assertFalse([a for a in allow if MEMBER_ENV.match(a) or "ISSUE_IT_MEMBER" in a])
         self.assertIn("ISSUE_IT_MEMBER", call["env"])
         prompt = self.prompt(call)
         self.assertIn("Permission: restricted.", prompt)
@@ -3432,6 +3436,9 @@ class Members(Base):
         self.assertEqual(self.run_it("set", "acme/app", "members", "off").returncode, 0)
         self.assertIs(self.rc()["members"], False)
         self.assertIn('"members": false', self.run_it("repos").stdout)
+        self.config({"acme/app": {}})                                 # watched before 0.12.0: no key at all
+        self.assertNotIn("members", self.rc())
+        self.assertIs(json.loads(self.run_it("repos").stdout)["acme/app"]["members"], False)
         for bad in (["maybe"], [], ["on", "off"]):
             self.assertEqual(self.run_it("set", "acme/app", "members", *bad).returncode, 1, bad)
         (self.home / "config.json").unlink()
@@ -3560,6 +3567,57 @@ class Members(Base):
         self.run_it("poll")                                  # the same comment never wakes twice
         self.assertEqual(len(self.batches()), 1)
 
+    def test_a_follow_up_from_someone_no_longer_a_member_is_a_strangers_and_is_asked_every_time(self):
+        self.on()
+        self.recorded({"5": self.mem()})
+        self.routes["GET repos/acme/app/issues/5"] = issue(5, "mem")
+        self.routes["GET orgs/acme/members"] = [{"login": "boss", "id": 5, "role": "admin"}]     # mem has left
+        self.routes["GET repos/acme/app/issues/comments"] = [comment(82, 5, "mem", "still broken", "acme/app")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(len(self.label_posts(5)), 1)        # treated as a stranger's
+        self.assertEqual(self.member_calls(), ["orgs/acme/members/mem", "repos/acme/app/collaborators/mem"])
+        self.assertEqual(self.recorded(), {"5": dict(self.mem(), left=True)})     # the record stays, marked
+        self.set_route("GET repos/acme/app/issues/5", issue(5, "mem", body="MEMBER-BODY"))
+        self.set_route("GET repos/acme/app/issues/5/comments", [comment(82, 5, "mem", "MEMBER-SAYS")])
+        self.edits()
+        out = self.thread()                                  # even inside a member's session: hidden
+        self.assertNotIn("MEMBER-", json.dumps(out))
+        self.assertEqual((out["author"], out["hidden"]), (None, 1))
+        self.assertEqual(out["note"], "opened by someone who is no longer a member or collaborator: its text is hidden")
+        (self.sd / "prs.json").write_text(json.dumps({"5": {"pr": 9, "branch": "issue-it/5-fix", "sha": "abc"}}))
+        r = self.run_it("ready", "acme/app", "5", env=self.sess(5, repo="acme/app"))
+        self.assertEqual((r.returncode, "was opened by a member" in r.stderr), (1, True))
+        self.recorded({"5": self.mem()})
+        self.cursor_back("acme/app")
+        self.set_route("GET repos/acme/app/issues/comments", [comment(83, 5, "mem", "and again", "acme/app")])
+        self.set_route("GET orgs/acme/members/mem", {"__fail__": "Server Error (HTTP 502)"})
+        r = self.run_it("poll")                              # an unclear answer: nothing handled, seen again
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED to read whether mem is a member", r.stdout)
+        self.assertNotIn("comment:83", self.cursor("acme/app")["handled"])
+        self.assertEqual((self.cursor("acme/app")["since"], self.batches()), (OLD, []))
+        self.assertEqual(self.recorded(), {"5": self.mem()})                    # and writes nothing
+
+    def test_a_trusted_plain_comment_on_a_members_issue_wakes_a_members_session(self):
+        self.config({"acme/app": {"permission": "full", "test_commands": ["npm test"]}})     # off: as before
+        self.recorded({"5": self.mem()})
+        self.routes["GET repos/acme/app/issues/5"] = issue(5, "mem")
+        self.routes["GET repos/acme/app/issues/6"] = issue(6, "stranger")
+        self.routes["GET repos/acme/app/issues/comments"] = [comment(89, 5, "rob", "the answer is yes", "acme/app")]
+        self.run_it("poll")
+        self.assertEqual((self.batches(), self.label_posts(5)), ([], []))
+        self.on(permission="full", test_commands=["npm test"])
+        self.set_route("GET repos/acme/app/issues/comments", [comment(90, 5, "rob", "the answer is yes", "acme/app"),
+                                                              comment(91, 6, "rob", "the answer is yes", "acme/app")])
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        self.assert_members_session(call, 5)
+        self.assertEqual(self.batch_numbers(), [5])          # on a stranger's issue it still wakes nothing
+        self.assertIn("comment:91", self.cursor("acme/app")["handled"])
+        self.assertEqual(self.member_calls(), [])           # a trusted person's comment asks GitHub nothing
+
     def test_an_answer_waits_under_the_hourly_wake_cap(self):
         self.on(settings={"wakes_per_hour": 1})
         self.recorded({"5": self.mem()})
@@ -3642,6 +3700,20 @@ class Members(Base):
         self.assertEqual((len(self.batches()), list(self.recorded())), (2, ["5"]))
         self.assertNotEqual(self.cursor("acme/app")["since"], OLD)
 
+    def test_a_members_issue_is_recorded_before_it_counts_as_handled(self):
+        self.on()
+        self.routes["GET repos/acme/app/issues"] = [issue(5, "mem")]
+        (self.sd / "members.json.tmp").mkdir(parents=True)        # the record can't be written: a crash between
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAILED", r.stdout)
+        self.assertNotIn("issue:5", self.cursor("acme/app")["handled"])
+        self.assertEqual((self.batches(), self.recorded()), ([], {}))
+        (self.sd / "members.json.tmp").rmdir()
+        self.run_it("poll")
+        self.assert_members_session(self.wait_claude()[0], 5)
+        self.assertEqual(list(self.recorded()), ["5"])
+
     # --- thread
 
     def edits(self, issue_editor=None, comments=(), renames=()):
@@ -3652,10 +3724,33 @@ class Members(Base):
                 "timelineItems": {"filteredCount": len(renames), "nodes": [{"actor": {"login": x}} for x in renames]}}
         self.set_route("POST graphql", {"data": {"repository": {"issueOrPullRequest": item}}})
 
-    def thread(self):
-        r = self.run_it("thread", "acme/app", "5")
+    def thread(self, env=None):
+        """thread as the member's own session reads it (ISSUE_IT_MEMBER=1), unless env is given."""
+        r = self.run_it("thread", "acme/app", "5", env=env or dict(self.sess(5, repo="acme/app"), ISSUE_IT_MEMBER="1"))
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
+
+    def test_thread_shows_a_members_text_only_inside_the_session_started_for_it(self):
+        self.on()
+        self.recorded({"5": self.mem()})
+        self.routes["GET repos/acme/app/issues/5"] = issue(5, "mem", body="MEMBER-BODY")
+        self.routes["GET repos/acme/app/issues/5/comments"] = [comment(1, 5, "mem", "MEMBER-SAYS")]
+        self.write_routes()
+        self.edits()
+        self.assertEqual(self.thread()["body"], "MEMBER-BODY")
+        for env in (self.sess(5, repo="acme/app"), dict(self.sess(5, repo="acme/app"), ISSUE_IT_MEMBER="yes"),
+                    self.env):                               # another session, or the owner's shell
+            out = self.thread(env)
+            self.assertNotIn("MEMBER-", json.dumps(out))
+            self.assertEqual((out["author"], out["hidden"]), (None, 1))
+            self.assertEqual(out["note"], "opened by a member, not a trusted person: its text is shown only inside "
+                                          "the restricted session the background check starts for it")
+        mod = load_issue_py("issue_member_env")             # and no session can set the variable for itself
+        for argv in (mod.claude_cmd("p", {}, {"permission": "restricted", "test_commands": []}, "acme/app"),
+                     mod.claude_cmd("p", {}, {"permission": "restricted"}, "acme/app", review=True)):
+            allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+            self.assertTrue(allow)
+            self.assertFalse([a for a in allow if MEMBER_ENV.match(a) or "ISSUE_IT_MEMBER" in a])
 
     def test_thread_shows_a_members_issue_and_their_own_comments_as_a_report(self):
         self.on()
@@ -3746,7 +3841,7 @@ class Members(Base):
 
     # --- with the switch off, or for a trusted person, nothing changes
 
-    def test_classify_is_unchanged_with_the_switch_off_and_for_anyone_trusted(self):
+    def test_classify_is_unchanged_with_the_switch_off_and_widens_only_where_designed(self):
         mod = load_issue_py("issue_members")
         trusted, alert, me = {"rob": "you"}, ["alert"], "rob"
         events = []
@@ -3768,18 +3863,26 @@ class Members(Base):
                    {"kind": "conflict", "number": 7, "system": True}]
         nobody = {"listed": False, "record": None}
         everyone = {"listed": True, "record": self.mem()}
-        became = []
+        left = {"listed": False, "record": self.mem()}       # recorded, but GitHub no longer lists its author
+        became, trusted_wakes = [], []
         for e in events:
             off = mod.classify(e, trusted, alert, me)
             self.assertIn(off, ("wake", "stranger", "skip"))
             self.assertEqual(mod.classify(e, trusted, alert, me, None), off, e)
             self.assertEqual(mod.classify(e, trusted, alert, me, nobody), off, e)     # on, and GitHub lists nobody
-            on = mod.classify(e, trusted, alert, me, everyone)
-            if on != off:
-                self.assertEqual((off, on), ("stranger", "member"), e)               # only a stranger can change
-                became.append((e["kind"], e["user"]["login"], (e.get("parent") or {}).get("user", {}).get("login")))
+            parent = (e.get("parent") or {}).get("user") or {}
+            who = (e["kind"], (e.get("user") or {}).get("login"), parent.get("login"))
+            for facts in (everyone, left):
+                on = mod.classify(e, trusted, alert, me, facts)
+                if on != off and off == "skip":                  # a trusted comment on a recorded member's issue
+                    self.assertEqual((on, who, e["parent"]["is_pr"]), ("wake", ("comment", "rob", "mem"), False), e)
+                    trusted_wakes.append(who)
+                elif on != off:
+                    self.assertEqual((off, on, facts), ("stranger", "member", everyone), e)     # listed, or nothing
+                    became.append(who)
         self.assertEqual(sorted(became), [("comment", "mem", "mem")] * 2 + [("issue", "mem", None)] * 2
                          + [("issue", "stranger", None)] * 2)
+        self.assertEqual(trusted_wakes, [("comment", "rob", "mem")] * 2)     # a plain one, listed or not
 
 
 class MembersInWords(unittest.TestCase):
@@ -3819,6 +3922,9 @@ class MembersInWords(unittest.TestCase):
                      "**Keep members out** or **Let members in**", "Only on **Let members in** run it again with "
                      "`--i-understand`", "Never add that flag yourself", "`off` needs no question and no flag"):
             self.assertIn(said, route, said)
+        self.assertIn("An issue a member opened shows no text here: `issue.py thread` prints a member's words only "
+                      "inside the restricted session the background check starts for it. Say so, and that the "
+                      "background check works it.", routes)
         self.assertIn("| `/issue-it set <owner/repo> members on\\|off` |", self.text)
         self.assertIn("merge_low_risk|members|escalate_to", self.text.split("argument-hint:", 1)[1].split("\n", 1)[0])
 
@@ -3826,11 +3932,21 @@ class MembersInWords(unittest.TestCase):
         flat = lambda p: " ".join((ROOT / p).read_text().split())  # noqa: E731
         perms, design = flat("support/references/permissions.md"), flat("docs/DESIGN.md")
         self.assertIn(f'which prints: "{MEMBERS_WARNING}"', perms)
+        for said in ("It is not undone if GitHub lists them again",
+                     "A trusted person's comment or steer line on it, and events on its pull request, wake it too, in "
+                     "the same restricted session.",
+                     "**What it can still do**: read every file in its copy of the repo, post comments under your "
+                     "GitHub name, and publish a branch and open a pull request. The repo's own checks then run the "
+                     "code it wrote, with whatever secrets those checks have, before anyone reads it: \"runs no test "
+                     "command\" is true on this computer only.",
+                     "only inside the restricted session the background check starts for it"):
+            self.assertIn(said, perms, said)
         for doc in (perms, design):
             for said in ("Trusted logins always", "with `members` on for a repo, also anyone GitHub lists as a member "
                          "of the repo's organisation or as a collaborator on the repo, for an issue they open and for "
                          "their own later comments on it",
-                         "checked on GitHub at every poll and never remembered",
+                         "asked at every poll, for the issue and for each later comment that would wake a session",
+                         "`thread` does not ask again: it relies on the record",
                          "any other answer is neither: the event waits for the next poll and the poll says FAILED",
                          "restricted with no test command, whatever the repo's permission and test commands",
                          "There is no separate limit for members: they share the repo's `wakes_per_hour`, and a "
@@ -3855,7 +3971,10 @@ class ManyIssuesInWords(unittest.TestCase):
                      "**Changing files is one issue at a time.**", "you never make a git worktree",
                      "if `/subagent-it` is installed, use it for a request that breaks into several ordered tasks",
                      "**In restricted permission installed skills don't load:**", "Only you run `issue.py`",
-                     "A helper keeps every rule under Never", "this playbook wins"):
+                     "A helper keeps every rule under Never", "this playbook wins",
+                     "a fresh helper that does the cause, test and fix steps of \"Working an issue\" (5 and 6)",
+                     "Whatever those skills say about commits, worktrees, cards, pull requests, merging or asking the "
+                     "user, this playbook wins: nobody is there to answer, so a question goes through `issue.py ask`."):
             self.assertIn(said, self.item, said)
 
     def test_it_adds_no_command_or_permission(self):

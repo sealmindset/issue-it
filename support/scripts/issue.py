@@ -108,8 +108,10 @@ CODE_MERGE_WARNING = "With this on, a small, tested code fix, or a small, tested
 MEMBERS_WARNING = "With this on, anyone GitHub lists as a member of this repo's organisation, or as a collaborator " \
                   "on this repo, can set a session to work on this computer by opening an issue. That session runs " \
                   "restricted, runs no test command and can never mark a pull request ready, and their text is " \
-                  "treated as a report, not an instruction. It can still read every file in its copy of the repo " \
-                  "and open a pull request."
+                  "treated as a report, not an instruction. Their later comments on that issue wake it again. It " \
+                  "can still read every file in its copy of the repo, post comments under your GitHub name, " \
+                  "and publish a branch and open a pull request: the repo's own checks then run the code it " \
+                  "wrote, with whatever secrets those checks have, before anyone reads it."
 MEMBER_LINE = "Issue #{n} was opened by a member of the organisation or a collaborator, not by a trusted person: " \
               "follow 'A member's issue' in the playbook."
 MEMBER_NOTE = "opened by a member of the organisation or a collaborator, not a trusted person: a report only"
@@ -342,7 +344,8 @@ def owner_people(info):
 def is_member(info, repo, user):
     """True when GitHub lists the user as a member of the repo's organisation or a collaborator on the repo (204, no
     body), False when each says no (404). Anything else on either (a redirect, a 403, a server error, a timeout, an
-    answer with a body or one that can't be read) raises GhError: never read as a yes or a no. Asked at every poll."""
+    answer with a body or one that can't be read) raises GhError: never read as a yes or a no. Asked at every poll,
+    for the issue and for each later comment that would wake a session."""
     login = quote(user["login"], safe="")
     paths = [f"orgs/{info['owner']['login']}/members/{login}"] if info["owner"].get("type") == "Organization" else []
     for path in paths + [f"repos/{repo}/collaborators/{login}"]:
@@ -493,6 +496,7 @@ def cmd_unwatch(repo):
 def cmd_repos():
     repos = config()["repos"]
     for rc in repos.values():
+        rc.setdefault("members", False)    # watched before 0.12.0: off
         if rc.get("teams_webhook"):        # a secret: never printed
             rc["teams_webhook"] = "set"
     print(json.dumps(repos, indent=1))
@@ -692,8 +696,9 @@ def collect(repo, info, login, since):
 def classify(e, trusted, alert_labels, login, member=None):
     """wake | member | stranger | skip. Identity is the API's user.login, never anything in the text. member: None
     while the repo's `members` switch is off; when it is on, what the poll read for this stranger's event: listed (an
-    issue: GitHub lists its author as a member or collaborator) and record (the issue's line in members.json). It
-    makes a member only of a new issue, or of the recorded author's own plain comment on that issue, at any stage."""
+    issue or comment: GitHub lists its author as a member or collaborator) and record (the issue's line in
+    members.json). It makes a member only of a listed author's new issue, or of the listed, recorded author's own plain
+    comment on that issue, at any stage. A trusted person's comment on a recorded issue wakes, as on a trusted one's."""
     if e.get("system"):
         return "wake"
     if e["kind"] == "failed-run":
@@ -709,12 +714,12 @@ def classify(e, trusted, alert_labels, login, member=None):
         return "skip"                  # its own words never wake it
     if user.get("type") == "Bot":
         return "wake" if e["kind"] == "issue" and is_alert(user, e["labels"], False, alert_labels) else "skip"
+    rec = (member or {}).get("record")
     if user["login"].lower() not in trusted:
-        if member is None:
+        if member is None or member.get("listed") is not True:
             return "stranger"
         if e["kind"] == "issue":
-            return "member" if member.get("listed") is True else "stranger"
-        rec = member.get("record")
+            return "member"
         if (e["kind"] == "comment" and rec and not e["parent"]["is_pr"]
                 and user.get("id") == rec["id"] == (e["parent"]["user"] or {}).get("id")):
             return "member"
@@ -726,7 +731,8 @@ def classify(e, trusted, alert_labels, login, member=None):
     p = e["parent"]                    # a comment: on whose issue?
     pu = p["user"]
     if pu and (pu["login"].lower() in trusted and pu.get("type") != "Bot"
-               or is_alert(pu, p["labels"], p["is_pr"], alert_labels)):
+               or is_alert(pu, p["labels"], p["is_pr"], alert_labels)
+               or rec and not p["is_pr"] and pu.get("id") == rec["id"]):     # a recorded member's issue
         return "wake"
     return "wake" if e["steer"] and not p["is_pr"] else "skip"
 
@@ -1397,15 +1403,18 @@ def poll_repo(repo, cfg, login, dry):
                 if not dry:      # the revert is the answer to it: no session fixes forward on top
                     handled.add(e["key"])
                 continue
-            verdict = classify(e, trusted, alert, login)
+            # With members on: first as if GitHub listed the author, so it is asked only for an event that would wake.
+            rec = recorded.get(str(e["number"]))
+            facts = {"listed": True, "record": rec} if rc.get("members") is True else None
+            verdict = classify(e, trusted, alert, login, facts)
             who = (e.get("user") or {}).get("login") or e["kind"]
-            if verdict == "stranger" and rc.get("members") is True and e["kind"] in ("issue", "comment"):
-                rec = recorded.get(str(e["number"]))
-                if e["kind"] == "comment" and rec and (e["parent"]["user"] or {}).get("id") != rec["id"]:
-                    print(f"{repo}: #{e['number']}'s author is not the member it was recorded for; it is treated as "
-                          f"a stranger's")
-                try:     # asked again at every poll: a yes is never remembered
-                    listed = is_member(info, repo, e["user"]) if e["kind"] == "issue" else None
+            if (verdict == "stranger" and facts and e["kind"] == "comment" and rec
+                    and (e["parent"]["user"] or {}).get("id") != rec["id"]):
+                print(f"{repo}: #{e['number']}'s author is not the member it was recorded for; it is treated as "
+                      f"a stranger's")
+            if verdict == "member":
+                try:     # asked again at every poll, for the issue and each later comment: a yes is never remembered
+                    facts["listed"] = is_member(info, repo, e["user"])
                 except GhError as err:     # neither a yes nor a no: not handled, and read again at the next poll
                     print(f"{repo}: FAILED to read whether {who} is a member of the organisation or a collaborator, "
                           f"so #{e['number']} waits for the next poll: {err}")
@@ -1413,7 +1422,9 @@ def poll_repo(repo, cfg, login, dry):
                         log("member-read-failed", repo, e["number"], who)
                     advance, rcode = False, 1
                     continue
-                verdict = classify(e, trusted, alert, login, {"listed": listed, "record": rec})
+                if facts["listed"] is False and e["kind"] == "comment" and not dry:     # a clean no: they have left
+                    record_members(repo, {str(e["number"]): dict(rec, left=True)})     # thread hides their words
+                verdict = classify(e, trusted, alert, login, facts)
             if verdict == "member" and e["kind"] == "issue":
                 new_members[str(e["number"])] = {"login": who, "id": e["user"]["id"]}
             if verdict in ("wake", "member"):
@@ -1466,10 +1477,10 @@ def poll_repo(repo, cfg, login, dry):
                 except OSError as err:
                     print(f"{repo}: FAILED to make a clean copy to work in, nothing was woken: {err}")
                     return 1
+                if members:     # recorded before it counts as handled: a crash between never loses the record
+                    record_members(repo, new_members)
                 handled.update(e["key"] for e in to_wake)
                 save_cursor(sd, cur, handled, labelled)
-                if members:     # recorded before it starts, as handled is
-                    record_members(repo, new_members)
                 try:
                     pid = wake(repo, rc, cfg, to_wake, trusted, dest, review, info["default_branch"], members)
                     for e in to_wake:
@@ -1536,11 +1547,15 @@ def cmd_thread(repo, n):
     alert = rc.get("alert_labels", [])
     is_pr = "pull_request" in issue
     author = issue.get("user")
-    # A member's issue, with the switch on: its author's own words are shown as a report. Only while the author is
-    # still the member it was recorded for (by id); otherwise it is a stranger's.
+    # A member's issue, with the switch on: its author's own words are shown as a report, and only inside the
+    # restricted session the poll started for it (ISSUE_IT_MEMBER: no restricted allow entry can set it). Only while
+    # the author is still the member it was recorded for (by id); otherwise it is a stranger's. Membership is not
+    # asked again here: the poll asked it for the event that woke this session, and marks the record `left` once
+    # GitHub says no for their comment (never undone here).
     rec = read_json(members_file(repo), {}).get(str(n)) if rc.get("members") is True and not is_pr else None
-    member = author["login"].lower() if (rec and author and author.get("type") != "Bot"
-                                         and author.get("id") == rec["id"]) else None
+    by_rec = rec and author and author.get("type") != "Bot" and author.get("id") == rec["id"]
+    left = by_rec and rec.get("left") is True
+    member = author["login"].lower() if by_rec and not left and os.environ.get("ISSUE_IT_MEMBER") == "1" else None
 
     def edit_ok(ed, raw, also=None):
         """Unedited, or last edited by someone trusted (or also, the member). An edit we cannot read is untrusted."""
@@ -1578,7 +1593,12 @@ def cmd_thread(repo, n):
             out["title"] = issue["title"]
         else:
             out["note"] += f"; {hidden_title}"
-    elif rec and not member:
+    elif left:
+        out.update(author=None, note="opened by someone who is no longer a member or collaborator: its text is hidden")
+    elif by_rec and not member:
+        out.update(author=None, note="opened by a member, not a trusted person: its text is shown only inside the "
+                                     "restricted session the background check starts for it")
+    elif rec and not by_rec:
         out.update(author=None, note="recorded as a member's issue, but its author is not the member it was recorded "
                                      "for: a stranger's; its text is hidden")
     else:

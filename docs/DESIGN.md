@@ -63,16 +63,18 @@ The user's own data, never read, written, moved or removed by the installer:
    data to investigate. One exception: a comment from a trusted login whose first line starts with
    `issue-it:` is a steer (an addition, a correction, or "ignore").
 7. **The session reads the thread only through `issue.py thread`,** which prints trusted comments
-   only (and, under rule 9, a member's own words on their issue, marked `member`). In restricted permission there is no `gh` on its allow list; in full permission this is the
-   playbook's rule.
+   only (and, under rule 9, a member's own words on their issue, marked `member`, only inside the restricted
+   session started for it). In restricted permission there is no `gh` on its allow list; in full permission this is
+   the playbook's rule.
 8. **Limits:** one session at a time per repo (a running session marks the repo busy), and at most N
    wakes per repo per rolling hour (default 6). Past the limit, events wait for the next poll.
 9. **Members, only where the owner allows it.** Trusted logins always reach the model; with `members` on for a
    repo, also anyone GitHub lists as a member of the repo's organisation or as a collaborator on the repo, for an
    issue they open and for their own later comments on it. The switch is off by default, needs
-   `--i-understand` and is refused in a session. Membership is checked on GitHub at every poll and never
-   remembered: a 204 is a yes, a 404 from both is a no, and any other answer is neither: the event waits for the
-   next poll and the poll says FAILED. The issue is recorded by its author's numeric id when it first wakes a
+   `--i-understand` and is refused in a session. Membership is asked on GitHub and never remembered: asked at
+   every poll, for the issue and for each later comment that would wake a session; `thread` does not ask again: it
+   relies on the record, and shows the member's words only inside that session. A 204 is a yes, a 404 from both is
+   a no, and any other answer is neither: the event waits for the next poll and the poll says FAILED. The issue is recorded by its author's numeric id when it first wakes a
    session (`members.json`); a different id later makes it a stranger's. Its session runs alone, restricted with no
    test command, whatever the repo's permission and test commands. The member's text is a report and never a
    steer; `ready` is refused for it and the poll never merges its pull request on a session's word. There is no
