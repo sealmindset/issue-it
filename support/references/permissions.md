@@ -151,8 +151,9 @@ turns it off. A session can't change it. With it on:
   and half this Mac's processor cores; a whole number of 1 or more in the config's `settings` wins. A review
   session counts. At the limit a repo's events wait, unhandled, for a free session; nothing is labelled or sent.
   Waiting repos go first: a trusted person's event before members' only, oldest wait first, then the rest in
-  alphabetical order. A repo's own `wakes_per_hour` cap still applies. A session can't raise the limit: nothing on
-  the restricted allow list writes the config.
+  alphabetical order. A repo's own `wakes_per_hour` cap still applies. A restricted session with no test command can't raise the limit: nothing on
+  its allow list writes the config. One that can run code (full permission, or a test command) could edit
+  `config.json`, like everything else in your home folder.
 
 ## restricted
 

@@ -1848,6 +1848,31 @@ class CodeFix(Base):
         self.assertIn("--restricted", call["argv"])
         self.assertNotIn("bypassPermissions", call["argv"])
 
+    def test_a_review_held_by_the_session_limit_is_raised_again_and_nothing_merges_without_it(self):
+        self.add_repo("rob/two", "rob", "User", 101)
+        self.write_routes()
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["settings"]["max_sessions"] = 1
+        cfg["repos"]["rob/two"] = dict(cfg["repos"]["rob/app"], repo_id=101, merge_code_fixes=False)
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        (self.home / "state" / "rob__two").mkdir()
+        (self.home / "state" / "rob__two" / "cursor.json").write_text(json.dumps({"since": OLD, "handled": [],
+                                                                                 "labelled": []}))
+        busy = live_session(self, "rob/two")
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        for _ in range(2):
+            r = self.run_it("poll")
+            self.assertIn("rob/app: 1 sessions are running, the most allowed at once; 1 event(s) wait for a free one",
+                          r.stdout.splitlines())
+            self.assertEqual((self.merges(), self.batches()), ([], []))
+        busy.kill()
+        busy.wait()
+        self.run_it("poll")
+        [b] = self.batches()
+        self.assertEqual([e["kind"] for e in json.loads(b.read_text())["events"]], ["review"])
+        self.assertIn("ISSUE_IT_REVIEW", self.wait_claude()[0]["env"])
+        self.assertEqual(self.merges(), [])
+
     def test_a_ready_green_code_fix_without_a_review_wakes_a_read_only_review_session(self):
         self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
         self.run_it("poll")
@@ -3241,6 +3266,18 @@ class FullByDefaultInWords(unittest.TestCase):
         self.assertNotRegex(newest, r"(?i)warning|--i-understand")
 
 
+def live_session(t, repo, **extra):
+    """A session that is running right now in repo, the way wake() records one."""
+    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    t.addCleanup(lambda: (p.kill(), p.wait()))
+    start = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+    sd = t.home / "state" / repo.replace("/", "__")
+    sd.mkdir(parents=True, exist_ok=True)
+    (sd / "session.json").write_text(json.dumps({"pid": p.pid, "proc_start": start, "started": time.time(),
+                                                 "copy": "c", **extra}))
+    return p
+
+
 class SessionLimit(Base):
     """A limit on sessions running at once across all repos (E02-S9): it only delays, never labels or drops."""
 
@@ -3269,13 +3306,7 @@ class SessionLimit(Base):
         return self.home / "state" / repo.replace("/", "__")
 
     def live(self, repo, **extra):
-        """A session that is running right now, the way wake() records one."""
-        p = subprocess.Popen(["sleep", "60"], start_new_session=True)
-        self.addCleanup(lambda: (p.kill(), p.wait()))
-        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
-        (self.sd(repo) / "session.json").write_text(json.dumps({"pid": p.pid, "proc_start": start,
-                                                                 "started": time.time(), "copy": "c", **extra}))
-        return p
+        return live_session(self, repo, **extra)
 
     def waiting(self, repo, data=None):
         f = self.sd(repo) / "waiting.json"
@@ -3430,11 +3461,97 @@ class SessionLimit(Base):
         flat = lambda p: " ".join((ROOT / p).read_text().split())  # noqa: E731
         self.assertIn("A line ending \"wait for a free one\" is normal: those events start at a later check; nothing "
                       "is needed from you.", flat("commands/issue-it.md"))
+        self.assertIn("In the `repos` output, `sessions` is not a repo: it holds how many sessions run at once, the "
+                      "most allowed, and which repos wait for a free one. Say which repos wait, if any; nothing is "
+                      "needed from the owner.", flat("commands/issue-it.md"))
+        self.assertIn("A restricted session with no test command can't raise the limit: nothing on its allow list "
+                      "writes the config. One that can run code (full permission, or a test command) could edit "
+                      "`config.json`, like everything else in your home folder.",
+                      flat("support/references/permissions.md"))
+        for p in ("README.md", "docs/DESIGN.md", "CHANGELOG.md"):
+            self.assertNotIn("session can't raise the limit", flat(p), p)
         for p in ("README.md", "support/references/permissions.md", "docs/DESIGN.md", "CHANGELOG.md"):
             for said in ("`max_sessions`", "the larger of 4 and half", "`wakes_per_hour`"):
                 self.assertIn(said, flat(p), (p, said))
 
-    def test_no_session_can_raise_the_limit(self):
+    def test_a_damaged_session_record_stops_only_its_own_repo(self):
+        for damage in ("{not json", '{"proc_start": "x"}'):
+            with self.subTest(damage=damage):
+                for f in (self.home / "state" / "log.jsonl", self.claude_calls):
+                    f.unlink(missing_ok=True)
+                if not (self.home / "config.json").exists():
+                    self.watch_all(("rob/aaa", "rob/app", "rob/two"), max_sessions=4)
+                for r in ("rob/aaa", "rob/app"):
+                    self.cursor_back(r)
+                    c = self.cursor(r)
+                    c["handled"] = []
+                    (self.sd(r) / "cursor.json").write_text(json.dumps(c))
+                (self.sd("rob/two") / "session.json").write_text(damage)
+                r = self.run_it("poll")
+                self.assertEqual(self.woken(), ["rob/aaa", "rob/app"], r.stdout)
+                self.assertEqual([x.split(":")[0] for x in r.stdout.splitlines() if "FAILED" in x], ["rob/two"],
+                                 r.stdout)
+                self.assertEqual(self.run_it("repos").returncode, 0)
+                (self.sd("rob/two") / "session.json").unlink()     # wait_claude and tearDown read every record
+                self.wait_claude(2)
+
+    def test_a_damaged_waiting_record_counts_as_not_waiting(self):
+        self.watch_all(("rob/aaa", "rob/app"), max_sessions=1)
+        (self.sd("rob/app") / "waiting.json").mkdir()
+        self.waiting("rob/aaa", {"since": 1e400, "trusted": True})     # JSON reads it as infinity
+        r = self.run_it("repos")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["sessions"]["waiting"]), (0, {}), r.stderr)
+        r = self.run_it("poll")
+        self.assertEqual(self.woken(), ["rob/aaa"], r.stdout)          # alphabetical, as if nobody waited
+        self.assertIn(self.line("rob/app", 1, 1), r.stdout.splitlines())
+        self.assertNotIn("FAILED", r.stdout)
+        self.wait_claude()
+
+    def test_a_dry_run_counts_what_it_would_wake(self):
+        self.watch_all(("rob/aaa", "rob/app", "rob/two"), max_sessions=1)
+        r = self.run_it("poll", "--dry-run")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len([x for x in lines if "would wake a session" in x]), 1, r.stdout)
+        self.assertEqual(len([x for x in lines if x.endswith("would wait for a free one")]), 2, r.stdout)
+        self.assertEqual((self.batches(), [self.waiting(x) for x in ("rob/aaa", "rob/app", "rob/two")]),
+                         ([], [None] * 3))
+
+    def test_no_repo_jumps_the_line_inside_a_pass(self):
+        self.watch_all(("rob/app", "rob/two", "rob/zed"), max_sessions=1)
+        self.routes["GET repos/rob/app/issues"] = []
+        self.write_routes()
+        self.waiting("rob/zed", {"since": 50, "trusted": True})
+        old = self.live("rob/app")
+        sf = self.sd("rob/app") / "session.json"
+        sf.write_text(json.dumps(dict(json.loads(sf.read_text()), started=time.time() - 3601)))     # past its time
+        r = self.run_it("poll")      # zed is held; app's own poll then stops its session; two must not jump ahead
+        self.assertIn(self.line("rob/zed", 1, 1), r.stdout.splitlines())
+        self.assertIsNotNone(old.wait(timeout=5))
+        self.assertIn("rob/two: a repo ahead of it waits for a free session; 1 event(s) wait for a free one",
+                      r.stdout.splitlines())
+        self.assertEqual((self.log("wake"), self.waiting("rob/two")["trusted"]), ([], True))
+        r = self.run_it("poll")
+        self.assertEqual(self.woken(), ["rob/zed"], r.stdout)
+        self.wait_claude()
+
+    def test_a_strangers_event_in_a_held_batch_is_labelled_once_and_the_rest_wake_later(self):
+        self.watch_all(("rob/aaa", "rob/app"), max_sessions=1)
+        self.routes["GET repos/rob/app/issues"] = []
+        self.routes["GET repos/rob/aaa/issues"] = [issue(5, "rob"), issue(6, "stranger")]
+        self.write_routes()
+        busy = self.live("rob/app")
+        for _ in range(2):
+            r = self.run_it("poll")
+            self.assertIn(self.line("rob/aaa", 1, 1), r.stdout.splitlines())
+            self.assertEqual((len(self.label_posts(6)), self.label_posts(5)), (1, []))
+            self.assertEqual(self.cursor("rob/aaa")["handled"], ["issue:6"])
+        busy.kill()
+        busy.wait()
+        self.run_it("poll")
+        self.assertEqual((self.woken(), self.batch_numbers(), len(self.label_posts(6))), (["rob/aaa"], [5], 1))
+        self.wait_claude()
+
+    def test_a_restricted_session_with_no_test_command_cannot_raise_the_limit(self):
         self.watch_all(("rob/app",), max_sessions=2)
         before = (self.home / "config.json").read_bytes()
         mod = load_issue_py("issue_limit")

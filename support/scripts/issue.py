@@ -210,18 +210,35 @@ def session_limit(cfg):
 
 def sessions_running(cfg, woken=()):
     """Sessions alive right now in every watched repo, by the poll's own busy test (ours()), and the repos woken
-    earlier in this poll. A review session counts; a dead record does not, and is left for its repo's poll."""
-    return sum(r in woken or bool((sess := read_json(STATE / slug(r) / "session.json", None)) and ours(sess))
-               for r in cfg["repos"])
+    earlier in this poll. A review session counts; a dead record does not, and is left for its repo's poll. So is
+    a record that can't be read: it counts as not running, and that repo's own poll reports it."""
+    def alive(r):
+        try:
+            sess = read_json(STATE / slug(r) / "session.json", None)
+            return bool(sess and ours(sess))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return False
+    return sum(r in woken or alive(r) for r in cfg["repos"])
 
 
 def waiting_since(repo):
     """{since, trusted} while the repo waits for a free session, else None (an unreadable record counts as none)."""
     try:
         w = read_json(STATE / slug(repo) / "waiting.json", None)
-        return w if w is None or (isinstance(w["since"], (int, float)) and isinstance(w["trusted"], bool)) else None
-    except (ValueError, TypeError, KeyError):
-        return None
+        if w is not None and type(w["trusted"]) is bool and type(w["since"]) in (int, float):
+            datetime.fromtimestamp(w["since"], timezone.utc)     # a time it can show: not infinity, not past year 9999
+            return w
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        pass
+    return None
+
+
+def unwait(sd):
+    """The repo no longer waits for a free session. A record that can't be removed only loses its place in line."""
+    try:
+        (sd / "waiting.json").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def slug(repo):
@@ -1488,24 +1505,34 @@ def poll_repo(repo, cfg, login, dry, slots=None):
         if held and not members:
             print(f"{repo}: {len(held)} event(s) on a member's issue wait for their own session at the next poll")
             advance = False
-        wait_file = sd / "waiting.json"
         if to_wake:
             cap = setting(cfg, "wakes_per_hour")
             running = sessions_running(cfg, slots["woken"]) if slots else 0
-            full = f"{repo}: {running} sessions are running, the most allowed at once; {len(to_wake)} event(s)"
+            # Once a repo is held in this pass, every later one is too: a session ending meanwhile is not a way past it.
+            held_by = (f"{repo}: a repo ahead of it waits for a free session;" if slots and slots["held"] else
+                       f"{repo}: {running} sessions are running, the most allowed at once;"
+                       if slots and running >= slots["limit"] else None)
             if dry:
-                keys = ", ".join(e["key"] for e in to_wake)
-                print(f"{full} would wait for a free one" if slots and running >= slots["limit"] else
-                      f"{repo}: would wake a session for {len(to_wake)} event(s): {keys}")
+                if held_by:
+                    print(f"{held_by} {len(to_wake)} event(s) would wait for a free one")
+                    slots["held"] = True
+                else:
+                    if slots:     # counted for the rest of the pass, as a real wake is
+                        slots["woken"].add(repo)
+                    print(f"{repo}: would wake a session for {len(to_wake)} event(s): "
+                          + ", ".join(e["key"] for e in to_wake))
             elif len(wakes_last_hour(sd)) >= cap:     # first: a repo waiting on its own hour holds no place in line
                 print(f"{repo}: {cap} wakes in the last hour; {len(to_wake)} event(s) wait for the next poll")
                 advance = False
-                wait_file.unlink(missing_ok=True)
-            elif slots and running >= slots["limit"]:     # only delays: nothing handled, labelled or sent
-                print(f"{full} wait for a free one")
-                advance = False
-                write_json(wait_file, {"since": (waiting_since(repo) or {}).get("since", time.time()),
-                                       "trusted": not members})
+                unwait(sd)
+            elif held_by:     # only delays: nothing handled, labelled or sent
+                print(f"{held_by} {len(to_wake)} event(s) wait for a free one")
+                advance, slots["held"] = False, True
+                try:
+                    write_json(sd / "waiting.json", {"since": (waiting_since(repo) or {}).get("since", time.time()),
+                                                     "trusted": not members})
+                except OSError:     # it still waits; it only loses its place in line
+                    pass
             elif not Path(rc["path"]).is_dir():
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
                 advance, rcode = False, 1
@@ -1519,7 +1546,7 @@ def poll_repo(repo, cfg, login, dry, slots=None):
                     record_members(repo, new_members)
                 handled.update(e["key"] for e in to_wake)
                 save_cursor(sd, cur, handled, labelled)
-                wait_file.unlink(missing_ok=True)
+                unwait(sd)
                 try:
                     pid = wake(repo, rc, cfg, to_wake, trusted, dest, review, info["default_branch"], members)
                     if slots:
@@ -1532,7 +1559,7 @@ def poll_repo(repo, cfg, login, dry, slots=None):
                     log("wake-failed", repo)
                     rcode = 1
         elif not dry:
-            wait_file.unlink(missing_ok=True)     # nothing left to wake
+            unwait(sd)     # nothing left to wake
         if not dry:
             if advance:
                 cur["since"] = iso(start - timedelta(seconds=OVERLAP))
@@ -1552,7 +1579,7 @@ def cmd_poll(dry):
     limit, bad = session_limit(cfg)
     if bad:
         print(bad)
-    slots = {"limit": limit, "woken": set()}
+    slots = {"limit": limit, "woken": set(), "held": False}
     # Repos waiting for a free session go first: a trusted person's event before members' only, oldest wait first;
     # then the rest in alphabetical order.
     order = {r: (0 if w["trusted"] else 1, w["since"]) if (w := waiting_since(r)) else (2, 0) for r in cfg["repos"]}

@@ -78,6 +78,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
 
 - **Nothing typed**: `issue.py problem list`, `issue.py repos` and `issue.py schedule status`. Show, per repo, each
   issue being worked and its stage in plain words, and whether the background check is on.
+  In the `repos` output, `sessions` is not a repo: it holds how many sessions run at once, the most allowed,
+  and which repos wait for a free one. Say which repos wait, if any; nothing is needed from the owner.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
   - Exit 0: say it is watching, the permission its last line names, and the main things that wake
