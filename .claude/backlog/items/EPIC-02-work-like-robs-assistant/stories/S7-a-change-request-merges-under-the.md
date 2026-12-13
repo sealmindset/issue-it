@@ -2,7 +2,7 @@
 id: E02-S7
 title: A change request merges under the rules a bug fix has
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P2
 size: S
@@ -10,6 +10,7 @@ parent: E02
 files: [commands/issue-it.md, support/scripts/issue.py, support/references/low-risk.md, tests/test_issue.py]
 created: 2026-12-12
 updated: 2026-12-12
+pr: [21]
 ---
 
 ## Goal -- the outcome we want
