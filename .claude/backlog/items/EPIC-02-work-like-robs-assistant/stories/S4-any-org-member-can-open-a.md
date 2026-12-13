@@ -2,7 +2,7 @@
 id: E02-S4
 title: Any org member can open a request
 type: story
-status: in-progress
+status: done
 category: trust
 priority: P2
 size: L
@@ -12,6 +12,7 @@ dependsOn: [E02-S1, E02-S3]
 files: [support/scripts/issue.py, commands/issue-it.md, tests/test_issue.py, support/references/permissions.md, docs/DESIGN.md]
 created: 2026-12-12
 updated: 2026-12-12
+pr: [22]
 ---
 
 ## Goal -- the outcome we want
