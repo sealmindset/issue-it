@@ -3234,12 +3234,217 @@ class FullByDefaultInWords(unittest.TestCase):
         usage = load_issue_py("issue_usage").__doc__
         self.assertIn("a newly watched repo starts in full", usage)
         self.assertNotIn("permission restricted|full [--i-understand]", usage)
-        newest = (ROOT / "CHANGELOG.md").read_text().split("\n## ", 2)[1]
-        self.assertTrue(newest.startswith("0.13.0 -- "))
+        newest = (ROOT / "CHANGELOG.md").read_text().split("\n## 0.13.0 -- ", 1)[1].split("\n## ", 1)[0]     # its entry
         for said in ("for new watches only", "Upgrading changes no repo's permission", "is one command",
                      "from the first issue", "always run restricted"):
             self.assertIn(said, " ".join(newest.split()), said)
         self.assertNotRegex(newest, r"(?i)warning|--i-understand")
+
+
+class SessionLimit(Base):
+    """A limit on sessions running at once across all repos (E02-S9): it only delays, never labels or drops."""
+
+    REPOS = ("rob/aaa", "rob/app", "rob/two", "rob/zed")
+
+    def setUp(self):
+        super().setUp()
+        with open(self.gitcfg, "a") as f:
+            for r in ("rob/aaa", "rob/zed"):
+                f.write(f'[url "{self.t / "origin.git"}"]\n\tinsteadOf = https://github.com/{r}.git\n')
+        for i, r in enumerate(("rob/aaa", "rob/two", "rob/zed")):
+            self.add_repo(r, "rob", "User", 101 + i)
+
+    def watch_all(self, repos=REPOS, **settings):
+        self.config({r: {} for r in repos}, **settings)
+        for r in repos:
+            self.routes[f"GET repos/{r}/issues"] = [issue(5, "rob")]
+        self.write_routes()
+
+    def settings(self, **kv):
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["settings"].update(kv)
+        (self.home / "config.json").write_text(json.dumps(cfg))
+
+    def sd(self, repo):
+        return self.home / "state" / repo.replace("/", "__")
+
+    def live(self, repo, **extra):
+        """A session that is running right now, the way wake() records one."""
+        p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+        (self.sd(repo) / "session.json").write_text(json.dumps({"pid": p.pid, "proc_start": start,
+                                                                 "started": time.time(), "copy": "c", **extra}))
+        return p
+
+    def waiting(self, repo, data=None):
+        f = self.sd(repo) / "waiting.json"
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return json.loads(f.read_text()) if f.exists() else None
+
+    def woken(self):
+        return sorted({x["repo"] for x in self.log("wake")})
+
+    def sessions(self):
+        r = self.run_it("repos")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["sessions"]
+
+    def line(self, repo, n, k):
+        return f"{repo}: {n} sessions are running, the most allowed at once; {k} event(s) wait for a free one"
+
+    def test_the_default_is_four_or_half_the_cores_and_a_number_in_the_settings_wins(self):
+        self.watch_all(("rob/app",))
+        self.assertEqual(self.sessions()["limit"], max(4, (os.cpu_count() or 0) // 2))
+        self.settings(max_sessions=7)
+        self.assertEqual(self.sessions()["limit"], 7)
+
+    def test_a_bad_value_falls_back_to_the_default_with_one_line_per_poll(self):
+        default = max(4, (os.cpu_count() or 0) // 2)
+        self.watch_all(("rob/app", "rob/two"))
+        for bad in ("two", 0, -1, 2.5, True, None):
+            with self.subTest(bad=bad):
+                self.settings(max_sessions=bad)
+                r = self.run_it("poll", "--dry-run")
+                lines = [x for x in r.stdout.splitlines() if "max_sessions" in x]
+                self.assertEqual(lines, [f"max_sessions in the settings is {json.dumps(bad)}, not a whole number of 1 "
+                                         f"or more; the limit is {default}"], r.stdout)
+                self.assertEqual(self.sessions()["limit"], default)
+
+    def test_at_the_limit_an_issue_waits_unhandled_and_wakes_once_a_session_ends(self):
+        self.watch_all(("rob/aaa", "rob/app", "rob/two"), max_sessions=2)
+        self.routes["GET repos/rob/app/issues"] = self.routes["GET repos/rob/two/issues"] = []
+        self.write_routes()
+        first = self.live("rob/app")
+        self.live("rob/two")
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(self.line("rob/aaa", 2, 1), r.stdout.splitlines())
+        self.assertEqual((self.batches(), self.log("wake"), self.cursor("rob/aaa")["since"]), ([], [], OLD))
+        self.assertNotIn("issue:5", self.cursor("rob/aaa")["handled"])
+        self.assertEqual([c for c in self.calls() if c["method"] != "GET"], [])     # nothing labelled or posted
+        self.assertEqual(self.waiting("rob/aaa")["trusted"], True)
+        first.kill()
+        first.wait()
+        r = self.run_it("poll")
+        self.assertEqual(self.woken(), ["rob/aaa"], r.stdout)
+        self.assertEqual(self.batch_numbers(), [5])
+        self.assertIsNone(self.waiting("rob/aaa"))                     # cleared by the wake
+        self.assertNotEqual(self.cursor("rob/aaa")["since"], OLD)
+
+    def test_a_dead_record_holds_no_slot(self):
+        self.watch_all(("rob/aaa", "rob/two"), max_sessions=1)
+        self.routes["GET repos/rob/two/issues"] = []
+        self.write_routes()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        (self.sd("rob/two") / "session.json").write_text(json.dumps({"pid": gone.pid, "proc_start": "x",
+                                                                     "started": time.time(), "copy": "c"}))
+        self.run_it("poll")
+        self.assertEqual(self.woken(), ["rob/aaa"])
+        self.wait_claude()
+
+    def test_a_review_session_holds_a_slot(self):
+        self.watch_all(("rob/aaa", "rob/two"), max_sessions=1)
+        self.routes["GET repos/rob/two/issues"] = []
+        self.write_routes()
+        self.live("rob/two", review=True, sid="t1", review_shas={})
+        r = self.run_it("poll")
+        self.assertIn(self.line("rob/aaa", 1, 1), r.stdout.splitlines())
+        self.assertEqual(self.log("wake"), [])
+
+    def test_sessions_woken_earlier_in_the_same_poll_count(self):
+        self.watch_all(("rob/aaa", "rob/app", "rob/two"), max_sessions=2)
+        r = self.run_it("poll")
+        self.assertEqual(self.woken(), ["rob/aaa", "rob/app"], r.stdout)
+        self.assertIn(self.line("rob/two", 2, 1), r.stdout.splitlines())
+        self.assertNotIn("issue:5", self.cursor("rob/two")["handled"])
+        self.wait_claude(2)
+
+    def test_waiting_repos_go_first_trusted_before_members_oldest_first_then_alphabetical(self):
+        self.watch_all(max_sessions=1)
+        self.waiting("rob/zed", {"since": 50, "trusted": True})          # last in the alphabet, waited longest
+        self.waiting("rob/two", {"since": 200, "trusted": True})
+        self.waiting("rob/app", {"since": 10, "trusted": False})         # only members' events: after the trusted
+        r = self.run_it("poll")
+        order = list(dict.fromkeys(x.split(":")[0] for x in r.stdout.splitlines() if x.startswith("rob/")))
+        self.assertEqual(order, ["rob/zed", "rob/two", "rob/app", "rob/aaa"], r.stdout)
+        self.assertEqual(self.woken(), ["rob/zed"])
+        self.assertIsNone(self.waiting("rob/zed"))
+        self.assertEqual((self.waiting("rob/two"), self.waiting("rob/app")["since"]),
+                         ({"since": 200, "trusted": True}, 10))           # still waiting: since kept
+        self.assertEqual(self.waiting("rob/app")["trusted"], True)       # what it holds now is a trusted event
+        self.assertIsNotNone(self.waiting("rob/aaa"))
+        self.wait_claude()
+
+    def test_a_member_only_wait_is_recorded_as_such(self):
+        self.config({"rob/aaa": {}, "rob/app": {"members": True}}, max_sessions=1)
+        (self.sd("rob/app") / "members.json").write_text(json.dumps({"5": {"login": "mem", "id": 7}}))
+        self.routes["GET repos/rob/app/issues/5"] = issue(5, "mem")
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(90, 5, "rob", "the answer", "rob/app")]
+        self.write_routes()
+        self.live("rob/aaa")
+        r = self.run_it("poll")
+        self.assertIn(self.line("rob/app", 1, 1), r.stdout.splitlines())
+        self.assertIs(self.waiting("rob/app")["trusted"], False)
+
+    def test_a_repo_at_its_hourly_cap_keeps_no_waiting_record(self):
+        self.watch_all(("rob/aaa",), max_sessions=1, wakes_per_hour=1)
+        self.waiting("rob/aaa", {"since": 50, "trusted": True})
+        (self.sd("rob/aaa") / "wakes.json").write_text(json.dumps([time.time()]))
+        r = self.run_it("poll")
+        self.assertIn("rob/aaa: 1 wakes in the last hour; 1 event(s) wait for the next poll", r.stdout)
+        self.assertIsNone(self.waiting("rob/aaa"))
+        self.assertEqual(self.cursor("rob/aaa")["since"], OLD)
+
+    def test_nothing_left_to_wake_clears_the_record(self):
+        self.watch_all(("rob/aaa",))
+        self.routes["GET repos/rob/aaa/issues"] = []
+        self.write_routes()
+        self.waiting("rob/aaa", {"since": 50, "trusted": True})
+        self.run_it("poll")
+        self.assertIsNone(self.waiting("rob/aaa"))
+
+    def test_a_dry_run_says_what_would_wait_and_changes_nothing(self):
+        self.watch_all(("rob/aaa", "rob/app"), max_sessions=1)
+        self.routes["GET repos/rob/app/issues"] = []
+        self.write_routes()
+        self.live("rob/app")
+        before = {f: f.read_bytes() for f in (self.home / "state").rglob("*") if f.is_file()}
+        r = self.run_it("poll", "--dry-run")
+        self.assertIn("rob/aaa: 1 sessions are running, the most allowed at once; 1 event(s) would wait for a free one",
+                      r.stdout.splitlines())
+        self.assertEqual({f: f.read_bytes() for f in before}, before)     # the locks it takes are new, and empty
+        self.assertEqual([f for f in (self.home / "state").rglob("*") if f.is_file() and f not in before
+                          and f.name not in ("lock", "problems.lock")], [])
+
+    def test_repos_shows_the_limit_what_runs_and_who_waits(self):
+        self.watch_all(("rob/aaa", "rob/app", "rob/two"), max_sessions=3)
+        self.live("rob/app")
+        self.waiting("rob/two", {"since": 1765584000, "trusted": True})
+        self.assertEqual(self.sessions(), {"limit": 3, "running": 1, "waiting": {"rob/two": "2025-12-13T00:00:00Z"}})
+        self.assertEqual(json.loads(self.run_it("repos").stdout)["rob/aaa"]["path"], str(self.checkout))
+
+    def test_the_docs_and_the_playbook_say_it(self):
+        flat = lambda p: " ".join((ROOT / p).read_text().split())  # noqa: E731
+        self.assertIn("A line ending \"wait for a free one\" is normal: those events start at a later check; nothing "
+                      "is needed from you.", flat("commands/issue-it.md"))
+        for p in ("README.md", "support/references/permissions.md", "docs/DESIGN.md", "CHANGELOG.md"):
+            for said in ("`max_sessions`", "the larger of 4 and half", "`wakes_per_hour`"):
+                self.assertIn(said, flat(p), (p, said))
+
+    def test_no_session_can_raise_the_limit(self):
+        self.watch_all(("rob/app",), max_sessions=2)
+        before = (self.home / "config.json").read_bytes()
+        mod = load_issue_py("issue_limit")
+        argv = mod.claude_cmd("p", {}, {"permission": "restricted", "test_commands": []}, "rob/app")
+        allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+        self.assertFalse([a for a in allow if re.search(r"issue\.py (set|watch|trust|unwatch)|config", a)], allow)
+        for env in (self.env, self.sess(5)):
+            r = self.run_it("set", "rob/app", "max_sessions", "9", env=env)
+            self.assertEqual(r.returncode, 1)
+        self.assertEqual((self.home / "config.json").read_bytes(), before)
 
 
 class NamedRemote(Base):

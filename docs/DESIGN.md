@@ -66,8 +66,15 @@ The user's own data, never read, written, moved or removed by the installer:
    only (and, under rule 9, a member's own words on their issue, marked `member`, only inside the restricted
    session started for it). In restricted permission there is no `gh` on its allow list; in full permission this is
    the playbook's rule.
-8. **Limits:** one session at a time per repo (a running session marks the repo busy), and at most N
-   wakes per repo per rolling hour (default 6). Past the limit, events wait for the next poll.
+8. **Limits:** one session at a time per repo (a running session marks the repo busy), at most N
+   wakes per repo per rolling hour (`wakes_per_hour`, default 6), and at most `max_sessions` running at once
+   across all repos (default: the larger of 4 and half the processor cores; a whole number of 1 or more in the
+   settings wins). The hourly cap keeps one repo from starting session after session; `max_sessions` keeps one
+   Mac from running too many at once. Past a limit, events wait for a later poll, unhandled: no limit labels,
+   drops or hands anything to a person. The hourly cap is checked first, so a repo waiting on its own hour never
+   holds a place in line. A repo held by `max_sessions` records when it started waiting and whether a trusted
+   person's event is among those held; the next poll visits those repos first (trusted before members' only,
+   oldest first), then the rest alphabetically.
 9. **Members, only where the owner allows it.** Trusted logins always reach the model; with `members` on for a
    repo, also anyone GitHub lists as a member of the repo's organisation or as a collaborator on the repo, for an
    issue they open and for their own later comments on it. The switch is off by default, needs

@@ -196,6 +196,34 @@ def setting(cfg, key):
     return cfg.get("settings", {}).get(key, DEFAULTS[key])
 
 
+def session_limit(cfg):
+    """(the most sessions running at once across all repos, a line saying a configured value was ignored, or None).
+    The default is worked out: the larger of 4 and half this Mac's processor cores. A whole number of 1 or more in
+    the settings wins."""
+    default = max(4, (os.cpu_count() or 0) // 2)
+    v = cfg.get("settings", {}).get("max_sessions", default)
+    if type(v) is int and v >= 1:
+        return v, None
+    return default, (f"max_sessions in the settings is {json.dumps(v)}, not a whole number of 1 or more; the limit "
+                     f"is {default}")
+
+
+def sessions_running(cfg, woken=()):
+    """Sessions alive right now in every watched repo, by the poll's own busy test (ours()), and the repos woken
+    earlier in this poll. A review session counts; a dead record does not, and is left for its repo's poll."""
+    return sum(r in woken or bool((sess := read_json(STATE / slug(r) / "session.json", None)) and ours(sess))
+               for r in cfg["repos"])
+
+
+def waiting_since(repo):
+    """{since, trusted} while the repo waits for a free session, else None (an unreadable record counts as none)."""
+    try:
+        w = read_json(STATE / slug(repo) / "waiting.json", None)
+        return w if w is None or (isinstance(w["since"], (int, float)) and isinstance(w["trusted"], bool)) else None
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
 def slug(repo):
     return repo.replace("/", "__")
 
@@ -493,12 +521,16 @@ def cmd_unwatch(repo):
 
 
 def cmd_repos():
-    repos = config()["repos"]
+    cfg = config()
+    repos = cfg["repos"]
     for rc in repos.values():
         rc.setdefault("members", False)    # watched before 0.12.0: off
         if rc.get("teams_webhook"):        # a secret: never printed
             rc["teams_webhook"] = "set"
-    print(json.dumps(repos, indent=1))
+    waiting = {r: iso(datetime.fromtimestamp(w["since"], timezone.utc)) for r in sorted(repos)
+               if (w := waiting_since(r))}
+    sessions = {"limit": session_limit(cfg)[0], "running": sessions_running(cfg), "waiting": waiting}
+    print(json.dumps(repos | {"sessions": sessions}, indent=1))     # not a repo: a repo's name has a slash
     return 0
 
 
@@ -1302,8 +1334,9 @@ def send_teams(repo, rc, dry):
     return rcode
 
 
-def poll_repo(repo, cfg, login, dry):
-    """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess."""
+def poll_repo(repo, cfg, login, dry, slots=None):
+    """One repo. Returns 0, or 1 when something failed (printed). Never acts on a guess. slots: the session limit
+    across all repos ({limit, woken}), None for no limit."""
     rc = cfg["repos"][repo]
     sd = repo_state(repo)
     lock_fd = os.open(sd / "lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -1455,13 +1488,24 @@ def poll_repo(repo, cfg, login, dry):
         if held and not members:
             print(f"{repo}: {len(held)} event(s) on a member's issue wait for their own session at the next poll")
             advance = False
+        wait_file = sd / "waiting.json"
         if to_wake:
             cap = setting(cfg, "wakes_per_hour")
+            running = sessions_running(cfg, slots["woken"]) if slots else 0
+            full = f"{repo}: {running} sessions are running, the most allowed at once; {len(to_wake)} event(s)"
             if dry:
-                print(f"{repo}: would wake a session for {len(to_wake)} event(s): " + ", ".join(e["key"] for e in to_wake))
-            elif len(wakes_last_hour(sd)) >= cap:
+                keys = ", ".join(e["key"] for e in to_wake)
+                print(f"{full} would wait for a free one" if slots and running >= slots["limit"] else
+                      f"{repo}: would wake a session for {len(to_wake)} event(s): {keys}")
+            elif len(wakes_last_hour(sd)) >= cap:     # first: a repo waiting on its own hour holds no place in line
                 print(f"{repo}: {cap} wakes in the last hour; {len(to_wake)} event(s) wait for the next poll")
                 advance = False
+                wait_file.unlink(missing_ok=True)
+            elif slots and running >= slots["limit"]:     # only delays: nothing handled, labelled or sent
+                print(f"{full} wait for a free one")
+                advance = False
+                write_json(wait_file, {"since": (waiting_since(repo) or {}).get("since", time.time()),
+                                       "trusted": not members})
             elif not Path(rc["path"]).is_dir():
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
                 advance, rcode = False, 1
@@ -1475,8 +1519,11 @@ def poll_repo(repo, cfg, login, dry):
                     record_members(repo, new_members)
                 handled.update(e["key"] for e in to_wake)
                 save_cursor(sd, cur, handled, labelled)
+                wait_file.unlink(missing_ok=True)
                 try:
                     pid = wake(repo, rc, cfg, to_wake, trusted, dest, review, info["default_branch"], members)
+                    if slots:
+                        slots["woken"].add(repo)
                     for e in to_wake:
                         log("wake", repo, e["number"], (e.get("user") or {}).get("login") or e.get("actor") or e["kind"])
                     print(f"{repo}: woke a session (pid {pid}) for {len(to_wake)} event(s)")
@@ -1484,6 +1531,8 @@ def poll_repo(repo, cfg, login, dry):
                     print(f"{repo}: FAILED to start the session: {err}")
                     log("wake-failed", repo)
                     rcode = 1
+        elif not dry:
+            wait_file.unlink(missing_ok=True)     # nothing left to wake
         if not dry:
             if advance:
                 cur["since"] = iso(start - timedelta(seconds=OVERLAP))
@@ -1500,7 +1549,14 @@ def cmd_poll(dry):
         print("no repos watched")
         return 0
     rcode, logins = 0, {}
-    for repo in sorted(cfg["repos"]):
+    limit, bad = session_limit(cfg)
+    if bad:
+        print(bad)
+    slots = {"limit": limit, "woken": set()}
+    # Repos waiting for a free session go first: a trusted person's event before members' only, oldest wait first;
+    # then the rest in alphabetical order.
+    order = {r: (0 if w["trusted"] else 1, w["since"]) if (w := waiting_since(r)) else (2, 0) for r in cfg["repos"]}
+    for repo in sorted(cfg["repos"], key=lambda r: (*order[r], r)):
         host = use_host(cfg["repos"][repo])     # every repo sets its own host: one never leaks into the next
         try:
             if host not in logins:
@@ -1512,7 +1568,7 @@ def cmd_poll(dry):
             rcode = 1
             continue
         try:
-            rcode = max(rcode, poll_repo(repo, cfg, logins[host], dry))
+            rcode = max(rcode, poll_repo(repo, cfg, logins[host], dry, slots))
         except Exception as e:          # one repo's surprise must not stop the others
             print(f"{repo}: FAILED: {type(e).__name__}: {str(e)[:200]}")
             rcode = 1

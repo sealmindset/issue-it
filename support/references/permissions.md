@@ -147,6 +147,12 @@ turns it off. A session can't change it. With it on:
 - **Time.** The next poll stops a session that has run longer than `session_minutes` (default 60). It checks the
   process id and that process's start time, so it never stops another program that reuses the id. The copy is
   kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.
+- **Sessions at once.** At most `max_sessions` run at once across every watched repo: by default the larger of 4
+  and half this Mac's processor cores; a whole number of 1 or more in the config's `settings` wins. A review
+  session counts. At the limit a repo's events wait, unhandled, for a free session; nothing is labelled or sent.
+  Waiting repos go first: a trusted person's event before members' only, oldest wait first, then the rest in
+  alphabetical order. A repo's own `wakes_per_hour` cap still applies. A session can't raise the limit: nothing on
+  the restricted allow list writes the config.
 
 ## restricted
 
