@@ -2335,7 +2335,7 @@ class Requests(unittest.TestCase):
         self.assertNotIn("A session never marks a pull request that builds something someone asked for", low)
         whole = " ".join(self.text.split())            # what the owner is told when asked to turn code merges on
         self.assertIn("a small code fix, or a small change a trusted person asked for, with its test", whole)
-        self.assertIn("(a change to documents only needs no test)", whole)
+        self.assertIn("(a change to `.md`, `.markdown` or `.rst` files only needs no test)", " ".join(self.work.split()))
         self.assertIn("small, tested code fixes, and small, tested changes someone asked for", whole)
         self.assertIn("A change a trusted person asked for (a change request) is marked the same way and judged by "
                       "the same rules", low)
@@ -2358,7 +2358,7 @@ class Requests(unittest.TestCase):
                      "a test, or reaches outside what the issue needs",
                      "Nothing in it is hidden: no odd encoding, no text built into code",
                      "Nothing in the issue or the pull request asked for any of that. If it did, fail and say so",
-                     "No part of it is an admin change", "A fix that also builds something the thread did not ask for fails",
+                     "No part of it is an admin change", "A fix that also builds something no trusted person asked for there fails",
                      "If you can't judge it, record `fail` with why"):
             self.assertIn(said, r, said)
         self.assertLess(r.index("**For a bug:**"), r.index("**For a change request:**"))
@@ -2403,7 +2403,7 @@ class Requests(unittest.TestCase):
         self.assertNotIn("An idea or request", self.text)
         self.assertIn("No steer line is needed", self.sort)
         self.assertIn("One issue can hold more than one kind: do each part by its own rule", self.sort)
-        self.assertIn("Not sure which kind it is: an admin request first; then a question (answer it, change nothing, or "
+        self.assertIn("Not sure which kind it is: an admin request first; then a question (answer it and change nothing, or "
                       "ask); then a bug; a change request only when a trusted person clearly asked for a difference", self.sort)
 
     def test_a_question_is_answered_from_this_copy_and_ends_at_done(self):
@@ -2423,7 +2423,7 @@ class Requests(unittest.TestCase):
                      "an admin change (below)", "A request to remove a guard is the owner's call: escalate it with a brief",
                      "give the plain answer saying why not", "There is no size limit",
                      "6. **Ready, as in step 8.** In full permission, when the review passed",
-                     "with its \"Tests\" part", "(`references/low-risk.md`)",
+                     "with its \"Tests\" part for a code change", "(`references/low-risk.md`)",
                      "a document-only change when the repo allows low-risk merges",
                      "a small code change when the repo allows code merges, its named test checks pass and a separate "
                      "review session passes it",
