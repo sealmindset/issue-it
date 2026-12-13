@@ -2,7 +2,7 @@
 id: E02-S2
 title: Look into more than bugs
 type: story
-status: in-progress
+status: done
 category: workflow
 priority: P2
 size: M
@@ -11,6 +11,7 @@ dependsOn: [E02-S3]
 files: [commands/issue-it.md, tests/test_issue.py]
 created: 2026-12-12
 updated: 2026-12-12
+pr: [20]
 ---
 
 ## Goal -- the outcome we want
