@@ -159,7 +159,8 @@ path of the scripts. Always run them with that full path written out, never `$S`
    - One issue can hold more than one kind: do each part by its own rule. Not sure which kind it is: treat it as
      the one that lets you do less (an admin request before a change request, a change request before a bug).
    - **An answer to your question**, a **follow-up**, or **failed checks on your pull request**: carry on with that
-     issue from the stage `issue.py problem list` shows. Don't start over. Your prompt names the commit your
+     issue from the stage `issue.py problem list` shows. Don't start over. If that stage is `stuck`, read
+     "When a person is needed" below first: it changes which statuses you set. Your prompt names the commit your
      pull request's branch is at: build on it (`git switch -c <that branch> <that commit>`), so `push` moves it forward.
    - **A conflict on your pull request** (kind `conflict`): the default branch changed under your fix and GitHub
      can't rebase it cleanly. Redo the fix on this copy, which is the new default branch: read your old fix with
@@ -297,9 +298,12 @@ assigns the owner's people and sets the stage to `stuck`. For a one-line case,
 `issue.py status <owner/repo> <n> stuck "<one line>"` does the same without a brief.
 Escalating is the last thing you do for an issue, on every wake, whatever its kind: any other status set
 after it takes `needs-human` and the Teams message away. While an issue is `stuck` because a person must
-decide something, and that is still undecided, set no other status on it, not `looking` and not `fix-ready`:
+decide something, and that is still undecided, set no other status on it, not `looking` and not `fix-ready`.
+A question (`issue.py ask`) moves the stage too: after one, escalate again last, before you stop. Otherwise:
 do the work you were woken for, push, and say what changed in a result comment. If the stage is no longer
 `stuck` when you finish, escalate again last, with a one-line brief that says what still waits.
+It is decided when the owner, or a person it was assigned to, says so in the thread. Then carry on as usual;
+for an admin request that a person has settled, that is `done`.
 
 **Tests.** Your prompt lists the only test commands you may run, exactly as they must be typed. Run the new test
 before the fix to see it fail, and after to see it pass. With none listed, say plainly that the tests were not
@@ -386,9 +390,10 @@ anything this skill's owner sets by hand (who is trusted, the permission, the te
 4. Promise nothing. The brief is the only word to the person: it says a person will decide, not that it will be
    done. No result comment, no lesson. The stage stays `stuck` until a person acts.
 
-An issue that asks for both a change and an admin change: build the change and open its pull request, then
+An issue that asks for a change or a fix, and an admin change: build that part and open its pull request, then
 escalate the admin part last, with the link in the brief. The issue ends at `stuck`. The brief also says
-that merging the pull request closes this issue, and that the admin part still needs an answer.
+that merging the pull request closes this issue, that the admin part still needs an answer, and that the
+pull request is not kept up to date while this waits.
 
 ## Never
 

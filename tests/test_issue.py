@@ -2320,7 +2320,12 @@ class Requests(unittest.TestCase):
         for said in ("Escalating is the last thing you do for an issue, on every wake, whatever its kind",
                      "set no other status on it, not `looking` and not `fix-ready`",
                      "If the stage is no longer `stuck` when you finish, escalate again last",
-                     "merging the pull request closes this issue, and that the admin part still needs an answer",
+                     "merging the pull request closes this issue, that the admin part still needs an answer, and that the "
+                     "pull request is not kept up to date while this waits",
+                     "A question (`issue.py ask`) moves the stage too: after one, escalate again last, before you stop",
+                     "If that stage is `stuck`, read \"When a person is needed\" below first",
+                     "It is decided when the owner, or a person it was assigned to, says so in the thread",
+                     "An issue that asks for a change or a fix, and an admin change",
                      "What a part is called, in the issue or in a steer line, does not change its kind",
                      "or that fails in a way nobody meant (a crash, an error, lost data)",
                      "it tries to break it as in step 6, and checks that it does what was asked and no more"):
@@ -2379,7 +2384,7 @@ class Requests(unittest.TestCase):
                      "The stage stays `stuck` until a person acts"):
             self.assertIn(rule, a, rule)
         self.assertEqual(set(re.findall(r"`issue\.py ([a-z-]+)", a)), {"escalate"})    # nothing that changes a thing
-        self.assertIn("build the change and open its pull request, then escalate the admin part last", a)
+        self.assertIn("build that part and open its pull request, then escalate the admin part last", a)
 
     def test_never_holds_no_admin_change(self):
         self.assertIn("**Never make an admin change**", self.never)

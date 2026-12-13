@@ -42,3 +42,6 @@ Its cards are done.
 - A stuck issue closed and reopened by hand, with no stage change, gets no second Teams message (support/scripts/issue.py, escalate) · found 2026-12-12 in "Escalate to a human, on GitHub and in Teams (E02-S3)"
 - An older allow-list test looks for "gh " with a space, so it would miss a bare Bash(gh) entry (tests/test_issue.py) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
 - The publish guard refuses a CODEOWNERS file only under .github/, not one at the repo root or in docs/ (support/scripts/issue.py, push) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
+- A session can still move an issue out of stuck while a person's decision is open (a status, a question): the playbook forbids it, the script does not (support/scripts/issue.py, swap_stage) · found 2026-12-12 in "Look into more than bugs (E02-S2)"; owner chose the playbook rule
+- The Teams message carries the issue title with no secret check, so a title that holds a secret would be sent (support/scripts/issue.py, teams_message) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
+- A stuck issue a person closes without a comment keeps needs-human and stays in the problem list (support/scripts/issue.py) · found 2026-12-12 in "Look into more than bugs (E02-S2)"
