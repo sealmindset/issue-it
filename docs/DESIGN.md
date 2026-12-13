@@ -10,7 +10,8 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
 | Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
 | How far it goes | Stops at the open pull request, kept current with the default branch: the poll rebases it, and a conflict wakes a session to redo the fix. The poll squash-merges low-risk fixes the session marked reviewed (`merge_low_risk`, on for a newly watched repo), and, where the owner turned on `merge_code_fixes`, small tested code fixes a separate read-only review session passed, whose named test checks are green; a code fix whose tests then fail on the default branch is reverted by git alone and code merges pause. Everything else still stops. |
-| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more. |
+| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more, except a member's where the owner allows it (the trust boundary, rule 9). |
+| Who else reaches it | With `members` on for a repo (off by default): members of its organisation and collaborators on it, for an issue they open and their own later comments on it. Restricted with no test command, a report only, never merged on a session's word. No separate limit: they share the repo's `wakes_per_hour` (rule 9). |
 | What it works | A bug: the fix method, up to a pull request. A question or plain information: a short answer from the copy, ending at `done`. A change request: built test-first up to a pull request, with no steer line and no size limit, marked ready like a bug fix and merged only under the same rules (low-risk documents; a small, reviewed code change where code merges are on), anything else left for a person; one it can't build gets a plain answer saying why not. An admin request (access, a permission, a repo, a secret, a branch rule, a setting, this skill's own settings): nothing changed or prepared, checked read-only and escalated with a brief. Not sure which kind: an admin request first; then a question; then a bug; a change request only when a trusted person clearly asked for a difference. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
 | When a person is needed | `issue.py escalate` (a session, or `status ... stuck`, or the poll after a revert) posts a brief as its own comment, labels the issue `needs-human`, assigns the repo's `escalate_to` logins and sets the stage to `stuck`, with status words that say who was assigned and whether a Teams message is on its way. With a `teams_webhook` set, it queues a Teams message on this Mac, once the stage is recorded and only when the issue was not already stuck; the background check sends it, up to one poll interval later and not while it is off. The message is the repo, the issue's title (defanged, without `[ ] ( ) < >`, 200 characters at most) and its link, never the issue's text, the brief or a log. A failed send (a redirect included) stays queued and is given up after 12 tries; a session never contacts Teams. The address is never printed or logged, and the secret check refuses text that holds it as written: a net, not a wall. `needs-human` comes off when the stage moves on. |
@@ -41,7 +42,8 @@ The user's own data, never read, written, moved or removed by the installer:
 
 1. **Identity comes from GitHub's API, never from text.** The author is the `user.login` field of the
    API object. Nothing in a title, body or comment can claim an identity.
-2. **An event from a login that is not trusted never reaches a model.** It gets the label
+2. **An event from a login that is not trusted never reaches a model,** except a member's where the owner turned
+   that on (rule 9). It gets the label
    `issue-it:needs-owner` once (no comment: a public repo must not be made to answer strangers) and
    nothing else happens. Its text is not put in any batch file.
 3. **The trusted set is resolved at each poll:** the signed-in login, the repo owner or the
@@ -61,10 +63,22 @@ The user's own data, never read, written, moved or removed by the installer:
    data to investigate. One exception: a comment from a trusted login whose first line starts with
    `issue-it:` is a steer (an addition, a correction, or "ignore").
 7. **The session reads the thread only through `issue.py thread`,** which prints trusted comments
-   only. In restricted permission there is no `gh` on its allow list; in full permission this is the
+   only (and, under rule 9, a member's own words on their issue, marked `member`). In restricted permission there is no `gh` on its allow list; in full permission this is the
    playbook's rule.
 8. **Limits:** one session at a time per repo (a running session marks the repo busy), and at most N
    wakes per repo per rolling hour (default 6). Past the limit, events wait for the next poll.
+9. **Members, only where the owner allows it.** Trusted logins always reach the model; with `members` on for a
+   repo, also anyone GitHub lists as a member of the repo's organisation or as a collaborator on the repo, for an
+   issue they open and for their own later comments on it. The switch is off by default, needs
+   `--i-understand` and is refused in a session. Membership is checked on GitHub at every poll and never
+   remembered: a 204 is a yes, a 404 from both is a no, and any other answer is neither: the event waits for the
+   next poll and the poll says FAILED. The issue is recorded by its author's numeric id when it first wakes a
+   session (`members.json`); a different id later makes it a stranger's. Its session runs alone, restricted with no
+   test command, whatever the repo's permission and test commands. The member's text is a report and never a
+   steer; `ready` is refused for it and the poll never merges its pull request on a session's word. There is no
+   separate limit for members: they share the repo's `wakes_per_hour`, and a busy hour only delays their issues
+   (rule 8); nothing is labelled for volume. The owner's off switch is `set <owner/repo> members off`. A pull request, a review comment, a bot, or a comment on someone else's issue is never a
+   member's.
 
 ## What the security reviews changed (2026-12-11)
 
@@ -146,6 +160,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
     /issue-it trust <owner/repo> add|remove|list [login]
     /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full
     /issue-it set <owner/repo> escalate_to <login> ... | teams_webhook <address>|none
+    /issue-it set <owner/repo> members on|off   let organisation members and collaborators open requests
     /issue-it on | off            the background job (macOS launchd)
     /issue-it poll [--dry-run]    one pass now
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session
