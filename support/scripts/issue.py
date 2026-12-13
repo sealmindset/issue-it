@@ -345,7 +345,8 @@ def is_member(info, repo, user):
     """True when GitHub lists the user as a member of the repo's organisation or a collaborator on the repo (204, no
     body), False when each says no (404). Anything else on either (a redirect, a 403, a server error, a timeout, an
     answer with a body or one that can't be read) raises GhError: never read as a yes or a no. Asked at every poll,
-    for the issue and for each later comment that would wake a session."""
+    for the issue and for each later comment that would wake a session, and by `thread` each time it would show a
+    member's words."""
     login = quote(user["login"], safe="")
     paths = [f"orgs/{info['owner']['login']}/members/{login}"] if info["owner"].get("type") == "Organization" else []
     for path in paths + [f"repos/{repo}/collaborators/{login}"]:
