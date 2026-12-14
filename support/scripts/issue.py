@@ -1037,10 +1037,15 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
 
 
 def git_subcommand(args):
-    """The git subcommand: the first argument after any leading -C <dir> / -c <key=value> global options."""
+    """The git subcommand: the first argument that is not a leading global option. Every argument starting with
+    "-" is skipped (covers --no-pager, --git-dir=..., -ckey=value, ...); a bare -C or -c also takes its value as
+    a separate following argument, which is skipped too."""
     i = 0
-    while i < len(args) - 1 and args[i] in ("-C", "-c"):
-        i += 2
+    while i < len(args) and args[i].startswith("-"):
+        bare = args[i] in ("-C", "-c")
+        i += 1
+        if bare and i < len(args):
+            i += 1
     return args[i] if i < len(args) else None
 
 
@@ -1639,10 +1644,14 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         cur = read_json(sd / "cursor.json", None)
         start = now()
         if cur is None:
-            if not dry and not rehearsing():
-                write_json(sd / "cursor.json", {"since": iso(start), "handled": [], "labelled": []}
-                           | ({"host": rc["host"]} if "host" in rc else {}))
-            print(f"{repo}: first poll; starting from now, history is not replayed")
+            if rehearsing():
+                print(f"REHEARSAL: {repo}: would start from now on a first poll; "
+                      "the next real check is a first poll too")
+            else:
+                if not dry:
+                    write_json(sd / "cursor.json", {"since": iso(start), "handled": [], "labelled": []}
+                               | ({"host": rc["host"]} if "host" in rc else {}))
+                print(f"{repo}: first poll; starting from now, history is not replayed")
             return rcode
         try:
             events = collect(repo, info, login, cur["since"])
@@ -2176,7 +2185,9 @@ def cmd_status(repo, n, stage, note):
     if stage not in STAGES:
         raise Refused(f"stage is one of: {', '.join(STAGES)}")
     if stage == "stuck":
-        print(escalate(repo, n, note))
+        line = escalate(repo, n, note)
+        if not rehearsing():
+            print(line)
         return 0
     set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
     if not rehearsing():
