@@ -205,6 +205,16 @@ main branch you trust.
 
 The details: `~/.claude/issue-it-support/references/permissions.md`.
 
+## Rehearse before you turn something on
+
+`issue.py poll --rehearse` runs a real check: real sessions wake, exactly as they would at the next scheduled
+check. But nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request,
+merge, revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. Use
+it to see what a setting change would do (`merge_code_fixes on`, `merge_low_risk on`, a newly watched repo)
+before it can touch anything. A session woken this way is told it is rehearsing, and that the rule holds only
+for `issue.py`: it must not call `gh` or `git push` itself. The poll's own bookkeeping (what it has read, when it
+last woke a session) still happens as normal, so a rehearsed event is not worked again for real afterwards.
+
 ## Where your data lives
 
 On your computer, in `~/.claude/issue-it/`: your settings, its notes on what it is working on, and its lessons.

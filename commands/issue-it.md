@@ -1,7 +1,7 @@
 ---
 name: issue-it
 description: "Work GitHub issues on the repos you watch, from your own Mac. A background job checks GitHub every few minutes; when a trusted person opens an issue or comments on one, it wakes a Claude Code session in a fresh copy of that repo. The session asks a short question if it needs one, finds the cause, fixes it test-first, opens a pull request that says 'Fixes #n', and reports back on the issue in plain words. It stops at the open pull request. People you don't trust never reach the model, unless you let an organisation's members and a repo's collaborators in for that repo. Use when the user runs /issue-it, or asks to watch a repo's issues, to trust someone on a repo, to turn the issue watcher on or off, or to work one GitHub issue now."
-argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|test_checks|permission|merge_code_fixes|merge_low_risk|members|escalate_to|teams_webhook ... | on | off | poll [--dry-run] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
+argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|test_checks|permission|merge_code_fixes|merge_low_risk|members|escalate_to|teams_webhook ... | on | off | poll [--dry-run | --rehearse] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
 allowed-tools:
   - Read
   - Write
@@ -50,7 +50,7 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it set <owner/repo> escalate_to <login> ...` | Who a stuck issue there is assigned to (no logins: nobody) |
 | `/issue-it set <owner/repo> teams_webhook <address>\|none` | The Teams address the background check tells when an issue there is stuck. It stays on this Mac |
 | `/issue-it on` / `off` | Turn the background check on or off (macOS only) |
-| `/issue-it poll [--dry-run]` | Check GitHub once now. `--dry-run` says what it would do and does nothing |
+| `/issue-it poll [--dry-run \| --rehearse]` | Check GitHub once now. `--dry-run` says what it would do and does nothing; `--rehearse` wakes real sessions but nothing reaches GitHub, a git remote or Teams |
 | `/issue-it <issue link or owner/repo#n>` | Work one issue now, in this session |
 | `/issue-it lessons [list waiting \| confirm <id> \| ignore <id>]` | The lessons it has learned, for you to keep or drop |
 | `/issue-it update` | Update this skill and do nothing else |
@@ -144,7 +144,7 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   What each means is in `permissions.md`.
 - **on** / **off**: `issue.py schedule on|off`. On anything but macOS, pass on that it is macOS only and say
   `/issue-it poll` works by hand.
-- **poll**: `issue.py poll [--dry-run]`.
+- **poll**: `issue.py poll [--dry-run | --rehearse]`.
   A line ending "wait for a free one" is normal: those events start at a later check; nothing is needed from you.
 - **An issue link or `owner/repo#n`**: the repo must be watched (if not, offer `watch`). Sort it as step 2 of
   "When you are woken" says, then follow that part below in this session, with the same never-rules.
