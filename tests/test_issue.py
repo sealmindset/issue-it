@@ -5431,6 +5431,25 @@ class Rehearse(Base):
         self.quiet(r)
         self.assertRegex(r.stdout, r"(?m)^rob/app#3: stuck, labelled needs-human")
 
+    def test_escalate_says_only_what_it_would_do(self):
+        self.config({"rob/app": {"escalate_to": ["alice"],
+                                 "teams_webhook": f"http://127.0.0.1:9/workflows/{HOOK_SECRET}"}})
+        self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"),
+                            "GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        brief = "BRIEF: the cache is shared. Choices: clear it, or wait."
+        r = self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.reh(self.sess(3)))
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.said(r, r"\b3\b")                                          # escalate's REHEARSAL: would line(s)
+        self.assertEqual([x for x in out.splitlines() if x.strip() and not x.startswith(self.WOULD)], [], out)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("rob/app#3", self.stages())
+        self.assertFalse((self.home / "state" / "rob__app" / "escalations.json").exists())   # no Teams message queued
+        r = self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.sess(3))   # without rehearsal, as before
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.quiet(r)
+        self.assertRegex(r.stdout, r"(?m)^rob/app#3: stuck, labelled needs-human")
+
     def test_push_publishes_nothing_and_records_no_branch_while_commit_still_commits(self):
         cwd = self.woken_copy(3)
         env = self.reh(self.sess(3))
@@ -5855,6 +5874,52 @@ class Rehearse(Base):
             self.quiet(r)
         self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/3-e", "refs/heads/issue-it/3-g", "refs/heads/main"])
 
+    def test_git_refuses_push_after_an_option_whose_value_comes_apart_and_still_runs_the_rest(self):
+        self.maxDiff = None                                             # show every form that was not refused
+        d, gd = str(self.checkout), str(self.checkout / ".git")
+        head = self.head(self.checkout)
+        body = "import os\nos.chdir(sys.argv[2])\nprint('out', mod.git(*sys.argv[3:]).strip())\n"
+        to = lambda b: ["push", "--quiet", "origin", f"HEAD:refs/heads/issue-it/3-{b}"]   # noqa: E731
+        apart = {"--git-dir x push": ["--git-dir", gd, *to("i")],      # the value is the next argument
+                 "--work-tree x push": ["--work-tree", d, *to("j")],
+                 "-C w --namespace ns push": ["-C", d, "--namespace", "ns", *to("k")],
+                 "-C w --attr-source HEAD push": ["-C", d, "--attr-source", "HEAD", *to("l")],
+                 "--config-env k=ENV push": ["--config-env", "user.name=LC_ALL", *to("m")]}
+        joined = {"--git-dir=x push": [f"--git-dir={gd}", *to("n")],   # the value joined by '=': still parsed
+                  "--work-tree=x push": [f"--work-tree={d}", *to("o")],
+                  "--namespace=ns push": ["--namespace=ns", *to("p")],
+                  "--attr-source=HEAD push": ["--attr-source=HEAD", *to("q")],
+                  "--config-env=k=ENV push": ["--config-env=user.name=LC_ALL", *to("r")]}
+        got, runs = {}, []
+        for name, args in {**apart, **joined}.items():
+            refs = self.origin_refs()
+            r = self.in_script(body, d, *args)
+            lines = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("REHEARSAL")]
+            new = sorted(set(self.origin_refs()) - set(refs))
+            got[name] = "refused" if (r.returncode, len(lines), new) == (0, 1, []) else \
+                f"exit {r.returncode}, {len(lines)} REHEARSAL line(s), pushed {new}, " \
+                f"{(r.stderr.strip().splitlines() or [''])[-1][:160]}"
+            runs.append(r)
+        self.assertEqual(got, {name: "refused" for name in {**apart, **joined}})   # each, like git('push', ...)
+        for r in runs:
+            self.said(r, r"\bpush\b")
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        for args in (["--git-dir", gd, "rev-parse", "HEAD"], ["--work-tree", d, "rev-parse", "HEAD"],
+                     ["-C", d, "--namespace", "push", "rev-parse", "HEAD"],    # a namespace named push is a value
+                     ["-C", d, "--attr-source", "HEAD", "rev-parse", "HEAD"],
+                     ["--config-env", "user.name=LC_ALL", "rev-parse", "HEAD"]):   # not a push: it runs
+            r = self.in_script(body, d, *args)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.quiet(r)
+            self.assertIn(f"out {head}", r.stdout.splitlines(), args)
+        for args in apart.values():                                     # without rehearsal, each is a real push
+            r = self.in_script(body, d, *args, rehearse=False)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.quiet(r)
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/3-i", "refs/heads/issue-it/3-j",
+                                              "refs/heads/issue-it/3-l", "refs/heads/issue-it/3-m", "refs/heads/main",
+                                              "refs/namespaces/ns/refs/heads/issue-it/3-k"])
+
     # --- the documents ---
 
     def readme_part(self):
@@ -5920,6 +5985,40 @@ class Rehearse(Base):
             self.assertTrue(m, f"no step '{name}' after the check is turned off")
             at[name] = m.start()
         self.assertEqual(sorted(at, key=at.get), [name for name, _ in steps], at)
+
+    def test_the_readme_steps_wait_for_a_running_session_then_poll_until_a_poll_wakes_nothing(self):
+        part = self.readme_part()
+        off = part.find("/issue-it off")
+        self.assertNotEqual(off, -1, "the background check is not turned off first")
+        poll = re.compile(r"/issue-it poll\b(?!\s*--rehearse)").search(part, off)
+        on = re.compile(r"(?i)\bturn (?:the|that) setting on\b|\bturn on the setting\b").search(part, off)
+        self.assertTrue(poll and on and poll.start() < on.start(), "no real poll before the setting is turned on")
+        wait = re.compile(r"(?i)\bwait\b[^.;]*?\bsessions?\b[^.;]*?"
+                          r"(?:\bto (?:end|finish)\b|\b(?:ends|ended|finishes|finished)\b|\b(?:is|are) running\b)"
+                          ).search(part, off)
+        self.assertTrue(wait, "it does not say to wait for a running session to end")
+        self.assertLess(wait.start(), poll.start(),                     # the wait first, then the real poll
+                        f"the wait for a running session comes after the real poll: {part[off:on.start()]}")
+        step = part[poll.start():on.start()]                            # from the real poll to turning the setting on
+        self.assertRegex(step, r"(?i)\b(?:again|repeat)\b", "it does not say to run the real poll again")
+        self.assertRegex(step, r"(?i)\buntil\b[^.]*?\bwakes nothing\b", "it does not say: until a poll wakes nothing")
+        self.assertRegex(step, r"(?i)\b(?:unchanged|as it was)\b", "it does not say the setting stays as it was")
+
+    def test_the_readme_says_set_the_setting_back_before_any_real_poll_when_a_record_is_left(self):
+        part = self.readme_part()
+        left = r"left for the real check`?"
+        back = (r"\bsetting back\b[^.]*?\bbefore\b[^.]*?"
+                r"(?:\breal\b[^.]*?\b(?:poll|check)\b|/issue-it poll\b(?!\s*--rehearse))")
+        self.assertRegex(part, rf"(?i){left}[^.]*?{back}|{back}[^.]*?{left}",
+                         "it does not say: if a rehearsal prints '... left for the real check', set the setting back "
+                         "before you run any real poll")
+
+    def test_the_readme_says_a_skipped_repo_is_not_touched_and_nothing_reaches_github_for_the_rest(self):
+        part = self.readme_part()
+        self.assertNotRegex(part, r"(?i)\bfor every other repo\b")      # it seemed to leave the skipped repo out
+        self.assertRegex(part, r"(?i)\brepo\b[^.]*?\b(?:not touched|untouched)\b",
+                         "it does not say a skipped repo is not touched")
+        self.assertRegex(part, r"(?i)\bnothing\b[^.]*?\breaches GitHub, a git remote or Teams\b")
 
 
 if __name__ == "__main__":
