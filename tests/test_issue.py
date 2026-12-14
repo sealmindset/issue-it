@@ -4972,8 +4972,10 @@ class TheRuleIsSaidOnce(unittest.TestCase):
 
 class Rehearse(Base):
     """A rehearsal (ISSUE_IT_REHEARSE=1, or `poll --rehearse`): real sessions wake, and nothing reaches GitHub or
-    Teams. Each write is replaced by one printed line starting `REHEARSAL: would `; every refusal still applies first;
-    the poll's own bookkeeping runs as normal. The stand-in gh's call record is the proof."""
+    Teams. Each write is replaced by one printed line starting `REHEARSAL: would `; every refusal still applies first.
+    A rehearsal handles nothing: the cursor is left as it was, so the next real check works the same events; the
+    session's own records (session.json, wakes.json, the batch, its output) are still written. The stand-in gh's call
+    record is the proof."""
 
     WOULD = "REHEARSAL: would "
     CODE = {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
@@ -4983,9 +4985,23 @@ class Rehearse(Base):
         return dict(env or self.env, ISSUE_IT_REHEARSE="1")
 
     def writes(self):
-        """Every call that would change something on GitHub: any method but GET, except a graphql read."""
+        """Every call that would change something on GitHub: any method but GET, except a graphql read (a query
+        that starts 'query' and holds no 'mutation' anywhere)."""
         return [c for c in self.calls() if c["method"] != "GET"
-                and not (c["path"] == "graphql" and re.match(r"\s*query\b", c["fields"].get("query", "")))]
+                and not (c["path"] == "graphql" and re.match(r"\s*query\b", c["fields"].get("query", ""))
+                         and not re.search(r"\bmutation\b", c["fields"].get("query", "")))]
+
+    def in_script(self, body, *args, rehearse=True):
+        """Run body in a process of its own, with issue.py loaded as `mod` and a rehearsal on (or off) the way main()
+        sets it, so a guard no command reaches today can be held to the brief."""
+        code = ("import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('issue_rehearse', sys.argv[1])\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                f"mod.REHEARSE = {rehearse}\n"
+                f"assert mod.rehearsing() is {rehearse}, 'the rehearsal switch is not where main() sets it'\n" + body)
+        return subprocess.run(["python3", "-c", code, str(SCRIPT), *args], env=self.env, cwd=self.t,
+                              capture_output=True, text=True, timeout=60)
 
     def fresh_calls(self):
         (self.ghd / "calls.jsonl").unlink(missing_ok=True)
@@ -5103,23 +5119,26 @@ class Rehearse(Base):
 
     # --- the sessions a rehearsal wakes ---
 
-    def test_a_rehearsal_poll_wakes_a_real_session_that_is_told_and_its_event_is_not_worked_again(self):
+    def test_a_rehearsal_poll_wakes_a_real_session_that_is_told_and_a_real_poll_works_its_event_again(self):
         self.config({"rob/app": {}})
         self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        cursor = self.cursor()
         r = self.run_it("poll", "--rehearse")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         [call] = self.wait_claude()
         self.assertIn("ISSUE_IT_REHEARSE", call["env"])
         self.told_it_rehearses(call)
-        self.assertEqual(self.batch_numbers(), [3])
-        self.assertIn("issue:3", self.state("cursor.json", {})["handled"])     # its own bookkeeping, as normal
+        self.assertEqual(self.batch_numbers(), [3])                     # the session's own records are written
         self.assertEqual(len(self.state("wakes.json", [])), 1)
+        self.assertEqual(self.cursor(), cursor)                         # not since, not handled, not labelled
         self.assertEqual(self.writes(), [])
         self.set_route("GET repos/rob/app/issues", [issue(3, "rob"), issue(4, "rob")])
         r = self.run_it("poll")                                         # without rehearsal, nothing changes
         self.quiet(r)
         first, second = self.wait_claude(2)
-        self.assertEqual(self.batch_numbers(), [3, 4])                  # the rehearsed event is not worked again
+        self.assertEqual(second["numbers"], "3,4")                      # the rehearsed event is worked, for real
+        self.assertEqual(self.batch_numbers(), [3, 3, 4])
+        self.assertIn("issue:3", self.cursor()["handled"])
         self.assertIsNone(second["rehearse"])
         self.assertNotIn("ISSUE_IT_REHEARSE", second["env"])
         self.assertNotRegex(self.prompt(second), r"(?i)rehears")
@@ -5140,6 +5159,51 @@ class Rehearse(Base):
         self.told_it_rehearses(call)
         self.assertEqual(self.merges(), [])
         self.assertEqual(self.writes(), [])
+
+    def test_a_rehearsal_session_record_says_it_is_a_rehearsal(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.wait_claude()
+        self.assertIs(self.state("session.json", {}).get("rehearsal"), True)
+        self.set_route("GET repos/rob/app/issues", [issue(3, "rob"), issue(4, "rob")])
+        r = self.run_it("poll")                                         # without rehearsal, a real session's record
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.wait_claude(2)
+        self.assertFalse(self.state("session.json", {}).get("rehearsal"))
+
+    def test_a_rehearsal_session_counts_toward_wakes_per_hour(self):
+        self.config({"rob/app": {}}, wakes_per_hour=1)
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.wait_claude()
+        self.assertEqual(len(self.state("wakes.json", [])), 1)
+        r = self.run_it("poll")                                         # the next real check: its hour is used up,
+        self.assertIn("rob/app: 1 wakes in the last hour; 1 event(s) wait for the next poll", r.stdout)   # and #3 waits
+        self.assertEqual(len(self.batches()), 1)
+        self.assertEqual(len(self.state("wakes.json", [])), 1)
+
+    def test_a_rehearsed_review_that_ends_records_no_verdict_and_the_next_real_poll_asks_again(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        self.code_fix(rec)
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [call] = self.wait_claude()                                     # its rehearsed verdict recorded nothing
+        self.assertIn("ISSUE_IT_REVIEW", call["env"])
+        r = self.run_it("poll", "--rehearse")                           # a rehearsal finds that session ended
+        self.assertNotIn("FAILED", r.stdout + r.stderr)
+        self.assertEqual(self.recs(), {"3": rec})
+        self.wait_claude(2)
+        r = self.run_it("poll")                                         # the next real check finds one ended
+        self.assertNotIn("FAILED", r.stdout + r.stderr)
+        self.assertNotIn("without a verdict", r.stdout + r.stderr)
+        self.assertNotIn("review", self.recs()["3"])                    # no 'none' verdict for a rehearsal's session
+        calls = self.wait_claude(3)
+        self.assertIn("ISSUE_IT_REVIEW", calls[2]["env"])             # it asks for the review again, for real
+        self.assertIsNone(calls[2]["rehearse"])
+        self.assertEqual(self.merges(), [])
 
     # --- each command a session runs ---
 
@@ -5167,6 +5231,20 @@ class Rehearse(Base):
         routes = self.read_routes()
         self.assertEqual((routes["GET repos/rob/app/issues/5/comments"], routes["GET repos/rob/app/issues/5/labels"]),
                          ([], []))
+
+    def test_ask_and_result_say_only_what_they_would_do_never_posted(self):
+        self.config({"rob/app": {}})
+        self.routes.update({"GET repos/rob/app/issues/5": issue(5, "rob"),
+                            "GET repos/rob/app/issues/5/comments": [], "GET repos/rob/app/issues/5/labels": []})
+        for kind, text in (("ask", "Which export fails?"), ("result", "Fixed.")):
+            r = self.run_it(kind, "rob/app", "5", stdin=text, env=self.reh(self.sess(5)))
+            self.assertEqual(r.returncode, 0, (kind, r.stdout + r.stderr))
+            self.said(r, r"\b5\b")
+            self.assertEqual(self.untrue(r, "posted"), [], kind)
+        self.assertEqual(self.writes(), [])
+        r = self.run_it("result", "rob/app", "5", stdin="Fixed.", env=self.sess(5))   # without rehearsal, as before
+        self.quiet(r)
+        self.assertIn("rob/app#5: result posted", r.stdout)
 
     def test_escalate_and_status_stuck_post_label_assign_and_queue_nothing(self):
         self.config({"rob/app": {"escalate_to": ["alice"],
@@ -5276,17 +5354,45 @@ class Rehearse(Base):
 
     # --- each step of the poll ---
 
-    def test_labelling_a_stranger_is_rehearsed_and_the_event_counts_as_handled(self):
+    def test_labelling_a_stranger_is_rehearsed_and_the_next_real_poll_labels_them(self):
         self.config({"rob/app": {}})
         self.routes["GET repos/rob/app/issues"] = [issue(1, "stranger")]
+        cursor = self.cursor()
         r = self.run_it("poll", "--rehearse")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.said(r, r"\b1\b")
         self.assertEqual(self.label_posts(1), [])
         self.assertEqual(self.writes(), [])
-        self.assertIn("issue:1", self.state("cursor.json", {})["handled"])
+        self.assertEqual(self.cursor(), cursor)                         # not handled, not labelled, since unmoved
+        self.assertEqual(self.log("needs-owner"), [])
         self.assertEqual(self.batches(), [])
         self.assertFalse(self.claude_calls.exists())
+        r = self.run_it("poll")                                         # the next real check labels them, for real
+        self.quiet(r)
+        self.assertEqual(len(self.label_posts(1)), 1)
+        self.assertIn("issue:1", self.cursor()["handled"])
+        self.assertEqual(self.cursor()["labelled"], [1])
+        self.assertEqual(len(self.log("needs-owner")), 1)
+
+    def test_a_rehearsed_conflict_is_redone_by_the_next_real_poll(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}
+        self.own_pr(rec)
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 2, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": False}})
+        self.write_routes()
+        cursor = self.cursor()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        self.assertEqual(call["rehearse"], "1")
+        self.assertEqual(self.cursor(), cursor)                         # the conflict is not handled
+        self.assertEqual(self.recs(), {"3": rec})                       # and no redo is recorded
+        r = self.run_it("poll")                                         # the next real check redoes it, for real
+        self.quiet(r)
+        first, second = self.wait_claude(2)
+        self.assertIsNone(second["rehearse"])
+        self.assertEqual(second["numbers"], "3,7")
+        self.assertIs(self.recs()["3"]["redo"], True)
 
     def test_rebasing_is_rehearsed_and_the_record_keeps_its_commit(self):
         rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}
@@ -5361,6 +5467,21 @@ class Rehearse(Base):
         self.run_it("poll")                                             # without rehearsal, as before
         self.assertIn("refs/heads/issue-it/3-revert-7", self.origin_refs())
 
+    def test_a_merged_fix_whose_commit_cant_be_read_says_code_merges_would_pause(self):
+        self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"})
+        watching = [{"issue": "3", "pr": 7, "state": "watching"}]       # merged, but its commit was never read
+        (self.home / "state" / "rob__app" / "merged.json").write_text(json.dumps(watching))
+        paused = lambda: json.loads((self.home / "config.json").read_text())["repos"]["rob/app"].get(  # noqa: E731
+            "code_merge_paused")
+        r = self.run_it("poll", "--rehearse")
+        self.assertRegex(r.stdout + r.stderr, r"#7\b.*would pause")
+        self.assertEqual(self.untrue(r, "code merges are paused"), [])
+        self.assertEqual(self.merged(), watching)
+        self.assertFalse(paused())
+        r = self.run_it("poll")                                         # without rehearsal, as before
+        self.assertIn("code merges are paused", r.stdout)
+        self.assertIs(paused(), True)
+
     def test_merging_a_revert_is_rehearsed(self):
         self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"})
         reverting = [{"issue": "3", "pr": 7, "sha": "m9", "state": "reverting", "revert_pr": 11,
@@ -5420,6 +5541,38 @@ class Rehearse(Base):
         self.run_it("poll")                                             # without rehearsal, as before
         self.assertEqual([c["method"] for c in subs()], ["PUT"])
 
+    # --- the guards every later caller goes through ---
+
+    def test_a_graphql_call_holding_a_mutation_anywhere_is_a_write(self):
+        self.routes["POST graphql"] = {"data": {}}
+        self.write_routes()
+        send = "mod.gh('graphql', 'POST', fields=(('query', sys.argv[2]),))\n"
+        r = self.in_script(send, "query { viewer { login } }")
+        self.assertEqual(r.returncode, 0, r.stderr)                     # a read still goes
+        self.quiet(r)
+        self.assertEqual(len(self.calls()), 1)
+        for q in ('query { viewer { login } } mutation { addStar(input: {starrableId: "R_1"}) { clientMutationId } }',
+                  "query Q { viewer { login } }\n"
+                  "mutation M($id: ID!) { closeIssue(input: {issueId: $id}) { issue { id } } }"):
+            self.fresh_calls()
+            r = self.in_script(send, q)
+            self.assertEqual(r.returncode, 0, (q, r.stderr))
+            self.said(r)
+            self.assertEqual(self.calls(), [], q)
+
+    def test_git_itself_pushes_nothing_while_rehearsing(self):
+        push = ("print('head', mod.git('-C', sys.argv[2], 'rev-parse', 'HEAD').strip())\n"
+                "mod.git('-C', sys.argv[2], 'push', '--quiet', 'origin', 'HEAD:refs/heads/issue-it/3-revert-7')\n")
+        r = self.in_script(push, str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^head [0-9a-f]{40}$")          # a git command that only reads still runs
+        self.said(r, r"push")
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        r = self.in_script(push, str(self.checkout), rehearse=False)     # without rehearsal, as before
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.quiet(r)
+        self.assertIn("refs/heads/issue-it/3-revert-7", self.origin_refs())
+
     # --- the documents ---
 
     def test_the_readme_and_the_playbook_say_how_to_rehearse(self):
@@ -5432,6 +5585,21 @@ class Rehearse(Base):
         self.assertIn("--rehearse", row)
         [route] = [x for x in playbook if x.startswith("- **poll**")]
         self.assertIn("--rehearse", route)
+
+    def test_the_readme_says_turn_the_check_off_first_and_that_a_rehearsal_handles_nothing(self):
+        readme = (ROOT / "README.md").read_text()
+        m = re.search(r"(?mi)^#+ Rehearse before you turn something on\s*$", readme)
+        self.assertTrue(m, "README.md has no part 'Rehearse before you turn something on'")
+        part = " ".join(readme[m.end():].split("\n## ", 1)[0].split())
+        self.assertIn("/issue-it off", part, "the background check is not turned off first")
+        rehearse = part.find("poll --rehearse", part.index("/issue-it off"))
+        self.assertNotEqual(rehearse, -1, "no rehearsal after the check is turned off")
+        self.assertIn("/issue-it on", part[rehearse:], "the check is not turned back on afterwards")
+        self.assertIn("session-*.out", part)                            # where to read the session's output
+        self.assertRegex(part, r"(?i)\bhandles nothing\b")
+        self.assertIn("same events", part)                              # the next real check works them for real
+        self.assertIn("wakes_per_hour", part)
+        self.assertNotIn("not worked again", part)                      # the old rule is gone
 
 
 if __name__ == "__main__":
