@@ -4970,5 +4970,469 @@ class TheRuleIsSaidOnce(unittest.TestCase):
             self.assertNotIn("the most repos a check reads", flat, name)
 
 
+class Rehearse(Base):
+    """A rehearsal (ISSUE_IT_REHEARSE=1, or `poll --rehearse`): real sessions wake, and nothing reaches GitHub or
+    Teams. Each write is replaced by one printed line starting `REHEARSAL: would `; every refusal still applies first;
+    the poll's own bookkeeping runs as normal. The stand-in gh's call record is the proof."""
+
+    WOULD = "REHEARSAL: would "
+    CODE = {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
+            "test_commands": ["python3 -m unittest"], "test_checks": ["tests"]}
+
+    def reh(self, env=None):
+        return dict(env or self.env, ISSUE_IT_REHEARSE="1")
+
+    def writes(self):
+        """Every call that would change something on GitHub: any method but GET, except a graphql read."""
+        return [c for c in self.calls() if c["method"] != "GET"
+                and not (c["path"] == "graphql" and re.match(r"\s*query\b", c["fields"].get("query", "")))]
+
+    def fresh_calls(self):
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+
+    def said(self, r, target=None):
+        """The run's REHEARSAL lines: one at least, each starting `REHEARSAL: would `, none holding the token or the
+        Teams address, and one naming the target (a pattern) when one is given."""
+        out = r.stdout + r.stderr
+        lines = [x for x in out.splitlines() if x.startswith("REHEARSAL")]
+        self.assertTrue(lines, out)
+        for x in lines:
+            self.assertTrue(x.startswith(self.WOULD), x)
+            self.assertNotIn(self.env["GH_TOKEN"], x)
+            self.assertNotIn(HOOK_SECRET, x)
+        if target:
+            self.assertTrue([x for x in lines if re.search(target, x)], (target, lines))
+        return lines
+
+    def quiet(self, r):
+        self.assertNotIn("REHEARSAL", r.stdout + r.stderr)
+
+    def untrue(self, r, words):
+        """Lines that say something was done, outside the REHEARSAL lines."""
+        return [x for x in (r.stdout + r.stderr).splitlines() if words in x and not x.startswith("REHEARSAL")]
+
+    def prompt(self, call):
+        return call["argv"][call["argv"].index("-p") + 1]
+
+    def told_it_rehearses(self, call):
+        """The session has ISSUE_IT_REHEARSE=1, and its prompt says it is a rehearsal that holds only for issue.py:
+        it must not call gh or git push itself."""
+        self.assertEqual(call["rehearse"], "1")
+        p = self.prompt(call)
+        self.assertRegex(p, r"(?i)rehears")
+        self.assertRegex(p, r"\bgh\b")
+        self.assertIn("git push", p)
+        self.assertIn("issue.py", p)
+
+    def state(self, name, default):
+        f = self.home / "state" / "rob__app" / name
+        return json.loads(f.read_text()) if f.exists() else default
+
+    def recs(self, data=None):
+        if data is not None:
+            (self.home / "state" / "rob__app" / "prs.json").write_text(json.dumps(data))
+        return self.state("prs.json", {})
+
+    def merged(self):
+        return self.state("merged.json", [])
+
+    def stages(self):
+        f = self.home / "state" / "problems.json"
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def merges(self):
+        return [c for c in self.calls() if c["method"] == "PUT" and c["path"].endswith("/merge")]
+
+    def rebases(self):
+        return [c for c in self.calls() if c["path"] == "graphql" and "updatePullRequestBranch" in c["fields"]["query"]]
+
+    def pr7(self):
+        return {"number": 7, "node_id": "PR_7", "user": user("rob"), "body": f"Fixes #3\n\n{MARK}", "state": "open",
+                "head": {"sha": "abc", "ref": "issue-it/3-fix", "repo": {"full_name": "rob/app"}},
+                "base": {"ref": "main"}, "html_url": "https://github.com/rob/app/pull/7"}
+
+    def own_pr(self, rec, **extra):
+        """Its own pull request #7 for issue #3: current with main, a document change, every check green."""
+        self.config({"rob/app": extra})
+        self.recs({"3": rec})
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr7()], "GET repos/rob/app/pulls/comments": [],
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}},
+            "GET repos/rob/app/pulls/7/files": [{"filename": "docs/guide.md", "status": "modified", "patch": "@@"}],
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
+            "GET repos/rob/app/issues/3/labels": [], "GET repos/rob/app/issues/3/comments": []})
+        self.write_routes()
+
+    def code_fix(self, rec):
+        """The same pull request as a small, tested code fix, in a repo that merges those."""
+        self.own_pr(rec, **self.CODE)
+        self.routes.update({"GET repos/rob/app/pulls/7/files": FIX,
+                            "PUT repos/rob/app/pulls/7/merge": {"merged": True, "sha": "merged1"},
+                            "GET repos/rob/app/commits/merged1/check-runs": {"check_runs": []}})
+        self.write_routes()
+
+    def main_commit(self):
+        """A real commit on the origin's main, as the poll's squash-merge would leave it."""
+        (self.checkout / "app.py").write_text("total = 2\n")
+        sh("git", "add", "app.py", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix (#7)", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        return subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+
+    # --- the flag ---
+
+    def test_rehearse_is_a_flag_of_poll_alone_never_beside_dry_run_and_never_in_a_session(self):
+        self.config({"rob/app": {}})
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.fresh_calls()
+        for args in (["poll", "--rehearse", "--dry-run"], ["poll", "--dry-run", "--rehearse"], ["repos", "--rehearse"],
+                     ["status", "rob/app", "5", "looking", "--rehearse"], ["thread", "rob/app", "5", "--rehearse"],
+                     ["watch", "rob/app", str(self.checkout), "--rehearse"], ["problem", "list", "--rehearse"]):
+            self.assertEqual(self.run_it(*args).returncode, 1, args)
+        r = self.run_it("poll", "--rehearse", env=self.sess(3))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("woken session", r.stderr)                        # refused inside a session, like poll
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.claude_calls.exists())
+        self.assertEqual(self.batches(), [])
+
+    # --- the sessions a rehearsal wakes ---
+
+    def test_a_rehearsal_poll_wakes_a_real_session_that_is_told_and_its_event_is_not_worked_again(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        self.assertIn("ISSUE_IT_REHEARSE", call["env"])
+        self.told_it_rehearses(call)
+        self.assertEqual(self.batch_numbers(), [3])
+        self.assertIn("issue:3", self.state("cursor.json", {})["handled"])     # its own bookkeeping, as normal
+        self.assertEqual(len(self.state("wakes.json", [])), 1)
+        self.assertEqual(self.writes(), [])
+        self.set_route("GET repos/rob/app/issues", [issue(3, "rob"), issue(4, "rob")])
+        r = self.run_it("poll")                                         # without rehearsal, nothing changes
+        self.quiet(r)
+        first, second = self.wait_claude(2)
+        self.assertEqual(self.batch_numbers(), [3, 4])                  # the rehearsed event is not worked again
+        self.assertIsNone(second["rehearse"])
+        self.assertNotIn("ISSUE_IT_REHEARSE", second["env"])
+        self.assertNotRegex(self.prompt(second), r"(?i)rehears")
+
+    def test_a_poll_rehearsing_by_its_environment_wakes_a_rehearsing_session_too(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll", env=self.reh())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.told_it_rehearses(self.wait_claude()[0])
+
+    def test_a_review_session_a_rehearsal_wakes_is_told_too(self):
+        self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        self.assertIn("ISSUE_IT_REVIEW", call["env"])
+        self.told_it_rehearses(call)
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.writes(), [])
+
+    # --- each command a session runs ---
+
+    def test_status_ask_and_result_post_nothing_and_set_no_stage_while_reads_still_go(self):
+        self.config({"rob/app": {}})
+        self.routes.update({"GET repos/rob/app/issues/5": issue(5, "rob", body="OWNER-TEXT"),
+                            "GET repos/rob/app/issues/5/comments": [], "GET repos/rob/app/issues/5/labels": []})
+        env = self.reh(self.sess(5))
+        r = self.run_it("thread", "rob/app", "5", env=env)              # a read, its graphql query included, still goes
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["body"], "OWNER-TEXT")
+        self.assertTrue([c for c in self.calls()
+                         if c["path"] == "graphql" and c["fields"]["query"].startswith("query")])
+        for args, text in ((["status", "rob/app", "5", "looking"], ""),
+                           (["status", "rob/app", "5", "fix-ready", "The fix is in a pull request."], ""),
+                           (["ask", "rob/app", "5"], "Which export fails?"), (["result", "rob/app", "5"], "Fixed.")):
+            self.fresh_calls()
+            r = self.run_it(*args, stdin=text, env=env)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            lines = self.said(r, r"\b5\b")
+            self.assertEqual(self.writes(), [], args)
+            if args[0] == "result":
+                self.assertEqual(len(lines), 1, lines)                  # one write, one line
+        self.assertNotIn("rob/app#5", self.stages())
+        routes = self.read_routes()
+        self.assertEqual((routes["GET repos/rob/app/issues/5/comments"], routes["GET repos/rob/app/issues/5/labels"]),
+                         ([], []))
+
+    def test_escalate_and_status_stuck_post_label_assign_and_queue_nothing(self):
+        self.config({"rob/app": {"escalate_to": ["alice"],
+                                 "teams_webhook": f"http://127.0.0.1:9/workflows/{HOOK_SECRET}"}})
+        self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        env = self.reh(self.sess(3))
+        for args, text in ((["escalate", "rob/app", "3"], "BRIEF: the cache is shared. Choices: clear it, or wait."),
+                           (["status", "rob/app", "3", "stuck", "Needs the database owner."], "")):
+            self.fresh_calls()
+            r = self.run_it(*args, stdin=text, env=env)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.said(r, r"\b3\b")
+            self.assertEqual(self.writes(), [], args)
+            self.assertNotIn(HOOK_SECRET, r.stdout + r.stderr)
+        self.assertNotIn("rob/app#3", self.stages())
+        self.assertFalse((self.home / "state" / "rob__app" / "escalations.json").exists())   # no Teams message queued
+
+    def test_push_publishes_nothing_and_records_no_branch_while_commit_still_commits(self):
+        cwd = self.woken_copy(3)
+        env = self.reh(self.sess(3))
+        (cwd / "fix.txt").write_text("fixed\n")
+        sh("git", "add", "fix.txt", cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin="Fix the export", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # a local commit: allowed, and done
+        self.quiet(r)
+        log = subprocess.run(["git", "-C", str(cwd), "log", "-1", "--format=%s"], capture_output=True, text=True)
+        self.assertEqual(log.stdout.strip(), "Fix the export")
+        self.fresh_calls()
+        r = self.run_it("push", "rob/app", "3", "fix-export", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"issue-it/3-fix-export")
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.recs(), {})
+        r = self.run_it("push", "rob/app", "3", "Main", cwd=cwd, env=env)   # refused as normal, first
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("branch words", r.stderr)
+        self.quiet(r)
+
+    def test_pr_opens_nothing_and_records_no_pull_request(self):
+        self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
+        cwd = self.woken_copy(3)
+        env = self.reh(self.sess(3))
+        self.fresh_calls()
+        bad = json.dumps({"title": "x", "body": "token ghp_abcdefghijklmnopqrstuvwxyz0123"})
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=bad, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1)                               # refused as normal, first
+        self.quiet(r)
+        ok = json.dumps({"title": "Fix the export", "body": "The export skipped the last row."})
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.said(r, r"rob/app|pull|issue-it/3-fix-export")), 1)   # one write, one line
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.recs(), {})
+
+    def test_ready_marks_nothing(self):
+        rec = {"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}}
+        self.config({"rob/app": {}})
+        self.recs(rec)
+        env = self.reh(self.sess(3))
+        r = self.run_it("ready", "rob/app", "3", env=env)
+        self.assertEqual(r.returncode, 1)                               # restricted: refused as normal, first
+        self.assertIn("full permission", r.stderr)
+        self.quiet(r)
+        self.config({"rob/app": {"permission": "full"}})
+        self.recs(rec)
+        r = self.run_it("ready", "rob/app", "3", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"\b[37]\b")
+        self.assertEqual(self.recs(), rec)
+        self.assertEqual(self.writes(), [])
+
+    def test_review_posts_and_records_nothing(self):
+        rec = {"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}}
+        self.config({"rob/app": {"permission": "full"}})
+        self.recs(rec)
+        (self.home / "state" / "rob__app" / "session.json").write_text(json.dumps(
+            {"pid": 1, "sid": "t1", "review": True, "review_shas": {"3": "abc"}}))
+        env = dict(self.reh(self.sess(3, 7)), ISSUE_IT_REVIEW="1")
+        r = self.run_it("review", "rob/app", "3", "maybe", stdin="x", env=env)
+        self.assertEqual(r.returncode, 1)                               # refused as normal, first
+        self.quiet(r)
+        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"\b7\b")
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.recs(), rec)
+
+    def test_every_refusal_still_applies_first(self):
+        self.config({"rob/app": {}})
+        env = self.reh(self.sess(3))
+        for args, text in ((["result", "rob/app", "3"], "token ghp_abcdefghijklmnopqrstuvwxyz0123"),
+                           (["result", "rob/app", "3"], ""), (["ask", "rob/app", "4"], "Which file?"),
+                           (["result", "rob/two", "3"], "Fixed."), (["status", "rob/app", "3", "bogus"], ""),
+                           (["escalate", "rob/app", "3"], ""), (["ready", "rob/app", "3"], ""),
+                           (["review", "rob/app", "3", "pass"], "x")):
+            r = self.run_it(*args, stdin=text, env=env)
+            self.assertEqual(r.returncode, 1, args)
+            self.quiet(r)
+        self.assertEqual(self.calls(), [])
+        self.routes["GET repos/rob/app/issues/3/comments"] = []
+        self.write_routes()
+        r = self.run_it("result", "rob/app", "3", stdin="Fixed.", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r)
+        self.assertEqual(self.writes(), [])
+
+    # --- each step of the poll ---
+
+    def test_labelling_a_stranger_is_rehearsed_and_the_event_counts_as_handled(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(1, "stranger")]
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"\b1\b")
+        self.assertEqual(self.label_posts(1), [])
+        self.assertEqual(self.writes(), [])
+        self.assertIn("issue:1", self.state("cursor.json", {})["handled"])
+        self.assertEqual(self.batches(), [])
+        self.assertFalse(self.claude_calls.exists())
+
+    def test_rebasing_is_rehearsed_and_the_record_keeps_its_commit(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}
+        self.own_pr(rec)
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 2, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": True, "head": {"sha": "def"}},
+                            "POST graphql": {"data": {"updatePullRequestBranch": {
+                                "pullRequest": {"headRefOid": "abc"}}}}})
+        self.write_routes()
+        for args, env in ((["poll", "--rehearse"], None), (["poll"], self.reh())):
+            r = self.run_it(*args, env=env)
+            self.assertEqual(r.returncode, 0, (args, r.stdout))
+            self.assertNotIn("FAILED", r.stdout)
+            self.said(r, r"\b7\b|PR_7")
+            self.assertEqual(self.untrue(r, "brought pull request #7"), [])
+            self.assertEqual(self.rebases(), [])
+            self.assertEqual(self.writes(), [])
+            self.assertEqual(self.recs(), {"3": rec})
+        r = self.run_it("poll")                                         # without rehearsal, as before
+        self.quiet(r)
+        self.assertEqual(len(self.rebases()), 1)
+
+    def test_merging_and_deleting_the_branch_are_rehearsed_and_no_stage_is_set(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        self.own_pr(rec, permission="full", merge_low_risk=True)
+        for args, env in ((["poll", "--rehearse"], None), (["poll"], self.reh())):
+            r = self.run_it(*args, env=env)
+            self.assertEqual(r.returncode, 0, (args, r.stdout))
+            self.said(r, r"\b7\b")
+            self.assertEqual(self.untrue(r, "merged pull request #7"), [])
+            self.assertEqual(self.merges(), [])
+            self.assertEqual(self.writes(), [])
+            self.assertEqual(self.recs(), {"3": rec})
+            self.assertNotIn("rob/app#3", self.stages())
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertEqual(len(self.merges()), 1)
+        self.assertIn("repos/rob/app/git/refs/heads/issue-it/3-fix",
+                      [c["path"] for c in self.calls() if c["method"] == "DELETE"])
+
+    def test_a_code_fix_merge_is_rehearsed_and_nothing_is_watched_on_main(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+               "review": {"sha": "abc", "verdict": "pass"}}
+        self.code_fix(rec)
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.said(r, r"\b7\b")
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.merged(), [])
+        self.assertEqual(self.recs(), {"3": rec})
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertEqual([(m["sha"], m["state"]) for m in self.merged()], [("merged1", "watching")])
+
+    def test_a_revert_is_rehearsed_no_push_no_pull_request_no_reopen(self):
+        self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"})
+        sha = self.main_commit()
+        watching = [{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]
+        (self.home / "state" / "rob__app" / "merged.json").write_text(json.dumps(watching))
+        self.routes.update({"GET repos/rob/app/pulls": [],
+                            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                                {"name": "tests", "status": "completed", "conclusion": "failure"}]},
+                            "POST repos/rob/app/pulls": {"number": 11,
+                                                         "html_url": "https://github.com/rob/app/pull/11"}})
+        self.write_routes()
+        r = self.run_it("poll", "--rehearse")
+        self.said(r, r"issue-it/3-revert-7")                            # the git push, by the branch it names
+        self.assertEqual(self.untrue(r, "reverted pull request"), [])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        self.assertEqual(self.writes(), [])                             # no pull request, no reopen, no hand-over
+        self.assertEqual(self.merged(), watching)
+        self.assertNotIn("rob/app#3", self.stages())
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertIn("refs/heads/issue-it/3-revert-7", self.origin_refs())
+
+    def test_merging_a_revert_is_rehearsed(self):
+        self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"})
+        reverting = [{"issue": "3", "pr": 7, "sha": "m9", "state": "reverting", "revert_pr": 11,
+                      "revert_branch": "issue-it/3-revert-7", "revert_sha": "rv1"}]
+        (self.home / "state" / "rob__app" / "merged.json").write_text(json.dumps(reverting))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [],
+            "GET repos/rob/app/pulls/11": {"number": 11, "state": "open", "merged": False, "mergeable": True,
+                                           "mergeable_state": "clean", "node_id": "PR_11",
+                                           "head": {"sha": "rv1", "ref": "issue-it/3-revert-7"},
+                                           "base": {"ref": "main"}},
+            "GET repos/rob/app/compare/main...rv1": {"behind_by": 0, "base_commit": {"sha": "m10"}},
+            "GET repos/rob/app/commits/rv1/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/rv1/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/11/merge": {"merged": True, "sha": "m11"}})
+        self.write_routes()
+        r = self.run_it("poll", "--rehearse")
+        self.said(r, r"\b11\b")
+        self.assertEqual(self.untrue(r, "merged the revert"), [])
+        self.assertEqual(self.merges(), [])
+        self.assertEqual(self.writes(), [])                             # no merge, no branch deleted
+        self.assertEqual(self.merged(), reverting)
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertEqual([m["path"] for m in self.merges()], ["repos/rob/app/pulls/11/merge"])
+
+    def test_a_teams_send_is_rehearsed_and_the_message_stays_queued(self):
+        teams = Teams()
+        self.addCleanup(teams.close)
+        self.config({"rob/app": {"teams_webhook": teams.url}})
+        self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"), "GET repos/rob/app/issues/3/labels": [],
+                            "GET repos/rob/app/issues/3/comments": []})
+        r = self.run_it("escalate", "rob/app", "3", stdin="BRIEF: stopped, the cache is shared.", env=self.sess(3))
+        self.assertEqual(r.returncode, 0, r.stderr)                     # for real: a message waits in the queue
+        queue = (self.home / "state" / "rob__app" / "escalations.json").read_text()
+        self.fresh_calls()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"(?i)teams.*\b3\b|\b3\b.*teams")
+        self.assertEqual(teams.bodies, [])
+        self.assertEqual((self.home / "state" / "rob__app" / "escalations.json").read_text(), queue)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn(HOOK_SECRET, r.stdout + r.stderr)
+        self.assertNotIn("127.0.0.1", r.stdout + r.stderr)
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertEqual(len(teams.bodies), 1)
+
+    def test_subscribing_is_rehearsed_and_left_to_the_next_real_check(self):
+        self.config({"rob/app": {}})
+        (self.home / "state" / "rob__app" / "visit.json").unlink()      # watched before 0.15.0: not subscribed yet
+        subs = lambda: [c for c in self.calls() if c["path"] == "repos/rob/app/subscription"]  # noqa: E731
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"subscri")
+        self.assertEqual(subs(), [])
+        self.assertEqual(self.writes(), [])
+        self.run_it("poll")                                             # without rehearsal, as before
+        self.assertEqual([c["method"] for c in subs()], ["PUT"])
+
+    # --- the documents ---
+
+    def test_the_readme_and_the_playbook_say_how_to_rehearse(self):
+        readme = (ROOT / "README.md").read_text()
+        m = re.search(r"(?mi)^#+ Rehearse before you turn something on\s*$", readme)
+        self.assertTrue(m, "README.md has no part 'Rehearse before you turn something on'")
+        self.assertIn("poll --rehearse", readme[m.end():].split("\n## ", 1)[0])
+        playbook = (ROOT / "commands" / "issue-it.md").read_text().splitlines()
+        [row] = [x for x in playbook if x.startswith("| `/issue-it poll")]
+        self.assertIn("--rehearse", row)
+        [route] = [x for x in playbook if x.startswith("- **poll**")]
+        self.assertIn("--rehearse", route)
+
+
 if __name__ == "__main__":
     unittest.main()
