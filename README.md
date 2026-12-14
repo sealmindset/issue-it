@@ -223,6 +223,9 @@ what you want and turn the background check back on (`/issue-it on`).
 A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py`: it must not call
 `gh` or `git push` itself.
 
+A rehearsal session cannot take a new fix past `ready`: `push` and `pr` record nothing under rehearsal, so the
+merge rehearsal above covers only pull requests already open on GitHub, not a fix the rehearsal session makes.
+
 ## Where your data lives
 
 On your computer, in `~/.claude/issue-it/`: your settings, its notes on what it is working on, and its lessons.
