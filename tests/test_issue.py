@@ -5101,6 +5101,7 @@ class Rehearse(Base):
 
     LEFT = "REHEARSAL: rob/app: a real session's record is left for the real check"
     NO_VERDICT = "rob/app: FAILED: the review session for #3 ended without a verdict"
+    FIRST = "REHEARSAL: rob/app: would start from now on a first poll; the next real check is a first poll too"
 
     def real_review(self, **sess):
         """A code fix waiting for its review, and the record of a real (not rehearsal) review session for it that
@@ -5312,6 +5313,34 @@ class Rehearse(Base):
         self.assertEqual(self.batches(), [])
         self.assertEqual(self.merges(), [])
 
+    def test_a_rehearsal_leaves_a_real_session_still_running_within_its_time_alone(self):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)      # its own process group, as wake() does
+
+        def stop():
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        self.addCleanup(stop)
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+        self.assertTrue(start)
+        rec, f = self.real_review(pid=p.pid, proc_start=start, started=time.time())   # still running, within its time
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        try:
+            p.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        self.assertIsNone(p.poll(), "the rehearsal stopped a real session")
+        self.left_for_the_real_check(r, rec, f, before)
+        self.assertNotIn("busy", r.stdout + r.stderr)                   # one line: the LEFT line, nothing more
+        self.assertFalse(self.claude_calls.exists())                    # nothing woken
+        r = self.run_it("poll")                                         # the real check finds it busy, as before
+        self.quiet(r)
+        self.assertIn("rob/app: busy (a session is working it); events wait for the next poll", r.stdout)
+        self.assertIsNone(p.poll())
+        self.assertEqual(f.read_bytes(), before)
+        stop()
+
     # --- each command a session runs ---
 
     def test_status_ask_and_result_post_nothing_and_set_no_stage_while_reads_still_go(self):
@@ -5383,6 +5412,24 @@ class Rehearse(Base):
             self.assertNotIn(HOOK_SECRET, r.stdout + r.stderr)
         self.assertNotIn("rob/app#3", self.stages())
         self.assertFalse((self.home / "state" / "rob__app" / "escalations.json").exists())   # no Teams message queued
+
+    def test_status_stuck_says_only_what_it_would_do(self):
+        self.config({"rob/app": {"escalate_to": ["alice"],
+                                 "teams_webhook": f"http://127.0.0.1:9/workflows/{HOOK_SECRET}"}})
+        self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"),
+                            "GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        args = ("status", "rob/app", "3", "stuck", "Needs the database owner.")
+        r = self.run_it(*args, env=self.reh(self.sess(3)))
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.said(r, r"\b3\b")                                          # escalate's REHEARSAL: would line(s)
+        self.assertEqual([x for x in out.splitlines() if x.strip() and not x.startswith(self.WOULD)], [], out)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("rob/app#3", self.stages())
+        r = self.run_it(*args, env=self.sess(3))                        # without rehearsal, as before
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.quiet(r)
+        self.assertRegex(r.stdout, r"(?m)^rob/app#3: stuck, labelled needs-human")
 
     def test_push_publishes_nothing_and_records_no_branch_while_commit_still_commits(self):
         cwd = self.woken_copy(3)
@@ -5522,6 +5569,21 @@ class Rehearse(Base):
         self.assertFalse(f.exists(), "a rehearsal wrote cursor.json")
         self.assertEqual(self.writes(), [])
         r = self.run_it("poll")                                         # without rehearsal, as before
+        self.quiet(r)
+        self.assertIn("rob/app: first poll; starting from now, history is not replayed", r.stdout)
+        self.assertTrue(f.exists())
+
+    def test_a_first_poll_under_rehearsal_says_it_would_start_from_now_and_the_real_check_is_a_first_poll_too(self):
+        self.config({"rob/app": {}})
+        f = self.home / "state" / "rob__app" / "cursor.json"
+        f.unlink()                                                      # never polled: no cursor yet
+        r = self.run_it("poll", "--rehearse")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual(out.splitlines().count(self.FIRST), 1, out)
+        self.assertNotIn("first poll; starting from now", out)          # nothing was started
+        self.assertFalse(f.exists())
+        r = self.run_it("poll")                                         # the next real check is a first poll too
         self.quiet(r)
         self.assertIn("rob/app: first poll; starting from now, history is not replayed", r.stdout)
         self.assertTrue(f.exists())
@@ -5754,7 +5816,53 @@ class Rehearse(Base):
         self.assertEqual(len(self.said(r, r"push")), 4, r.stdout)      # each real push: one line, nothing more
         self.assertEqual(self.origin_refs(), ["refs/heads/main"])
 
+    def test_git_refuses_push_after_any_leading_option_and_still_runs_the_rest(self):
+        d, gitdir = str(self.checkout), f"--git-dir={self.checkout / '.git'}"
+        head = self.head(self.checkout)
+        body = "import os\nos.chdir(sys.argv[2])\nprint('out', mod.git(*sys.argv[3:]).strip())\n"
+        to = lambda b: ["push", "--quiet", "origin", f"HEAD:refs/heads/issue-it/3-{b}"]   # noqa: E731
+        pushes = {"--no-pager push": ["--no-pager", *to("e")],
+                  "-ck=v push": ["-ccore.hooksPath=/dev/null", *to("f")],
+                  "--git-dir=x push": [gitdir, *to("g")],
+                  "--no-pager -c k=v push": ["--no-pager", "-c", "core.hooksPath=/dev/null", *to("h")]}
+        got, runs = {}, []
+        for name, args in pushes.items():
+            refs = self.origin_refs()
+            r = self.in_script(body, d, *args)
+            lines = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("REHEARSAL")]
+            new = sorted(set(self.origin_refs()) - set(refs))
+            got[name] = "refused" if (r.returncode, len(lines), new) == (0, 1, []) else \
+                f"exit {r.returncode}, {len(lines)} REHEARSAL line(s), pushed {new}, " \
+                f"{(r.stderr.strip().splitlines() or [''])[-1][:160]}"
+            runs.append(r)
+        self.assertEqual(got, {name: "refused" for name in pushes})     # each, like git('push', ...)
+        for r in runs:
+            self.said(r, r"\bpush\b")
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        for args in (["--no-pager", "rev-parse", "HEAD"], [gitdir, "rev-parse", "HEAD"]):   # not a push: it runs
+            r = self.in_script(body, d, *args)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.quiet(r)
+            self.assertIn(f"out {head}", r.stdout.splitlines(), args)
+        r = self.in_script(body, d, "--no-pager", "-C", d, "branch", "push")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.quiet(r)
+        branches = subprocess.run(["git", "-C", d, "branch", "--list", "push"], capture_output=True, text=True)
+        self.assertEqual(branches.stdout.strip(), "push")               # a branch named push is made
+        for args in (pushes["--no-pager push"], pushes["--git-dir=x push"]):   # without rehearsal, a real push
+            r = self.in_script(body, d, *args, rehearse=False)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.quiet(r)
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/3-e", "refs/heads/issue-it/3-g", "refs/heads/main"])
+
     # --- the documents ---
+
+    def readme_part(self):
+        """The README's 'Rehearse before you turn something on' part, its whitespace folded to single spaces."""
+        readme = (ROOT / "README.md").read_text()
+        m = re.search(r"(?mi)^#+ Rehearse before you turn something on\s*$", readme)
+        self.assertTrue(m, "README.md has no part 'Rehearse before you turn something on'")
+        return " ".join(readme[m.end():].split("\n## ", 1)[0].split())
 
     def test_the_readme_and_the_playbook_say_how_to_rehearse(self):
         readme = (ROOT / "README.md").read_text()
@@ -5789,6 +5897,29 @@ class Rehearse(Base):
         part = " ".join(readme[m.end():].split("\n## ", 1)[0].split())
         self.assertRegex(part, r"(?i)\bpast `?ready`?", "it does not say a rehearsal session stops short of ready")
         self.assertRegex(part, r"(?i)\balready open\b", "it does not say the merge rehearsal covers only open PRs")
+
+    def test_the_readme_says_a_repo_with_a_real_sessions_record_is_not_rehearsed(self):
+        part = self.readme_part()
+        self.assertNotIn("exactly as they would", part)                 # not true while a real record is there
+        self.assertIn("a real session's record is left for the real check", part)   # the line it prints instead
+
+    def test_the_readme_steps_run_one_real_poll_before_the_setting_is_turned_on(self):
+        part = self.readme_part()
+        off = part.find("/issue-it off")
+        self.assertNotEqual(off, -1, "the background check is not turned off first")
+        steps = [("turn the check off", r"/issue-it off\b"),
+                 ("one real poll with the setting unchanged", r"/issue-it poll\b(?!\s*--rehearse)"),
+                 ("turn the setting on", r"(?i)\bturn (?:the|that) setting on\b|\bturn on the setting\b"),
+                 ("poll --rehearse", r"/issue-it poll --rehearse\b"),
+                 ("read the output", r"session-\*\.out"),
+                 ("set the setting back", r"(?i)\bsetting back\b"),
+                 ("turn the check on", r"/issue-it on\b")]
+        at = {}
+        for name, pattern in steps:                                     # each step's first mention after 'off'
+            m = re.compile(pattern).search(part, off)
+            self.assertTrue(m, f"no step '{name}' after the check is turned off")
+            at[name] = m.start()
+        self.assertEqual(sorted(at, key=at.get), [name for name, _ in steps], at)
 
 
 if __name__ == "__main__":
