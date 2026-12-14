@@ -209,11 +209,19 @@ The details: `~/.claude/issue-it-support/references/permissions.md`.
 
 `issue.py poll --rehearse` runs a real check: real sessions wake, exactly as they would at the next scheduled
 check. But nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request,
-merge, revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. Use
-it to see what a setting change would do (`merge_code_fixes on`, `merge_low_risk on`, a newly watched repo)
-before it can touch anything. A session woken this way is told it is rehearsing, and that the rule holds only
-for `issue.py`: it must not call `gh` or `git push` itself. The poll's own bookkeeping (what it has read, when it
-last woke a session) still happens as normal, so a rehearsed event is not worked again for real afterwards.
+merge, revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. A
+rehearsal handles nothing: it reads and works through the same events a real check would, but it saves no
+change to what has been handled, so the next real check sees and works the same events over again, for real. A
+rehearsal's sessions still count toward `wakes_per_hour`, the same as a real session's would.
+
+To see what a setting change would do (`merge_code_fixes on`, `merge_low_risk on`, a newly watched repo) before
+it can touch anything: first turn the background check off (`/issue-it off`), turn the setting on, run
+`/issue-it poll --rehearse`, then read what the woken session reports in
+`~/.claude/issue-it/state/<owner>__<repo>/session-*.out`. Once you have seen enough, turn the setting back to
+what you want and turn the background check back on (`/issue-it on`).
+
+A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py`: it must not call
+`gh` or `git push` itself.
 
 ## Where your data lives
 

@@ -429,11 +429,13 @@ def signed_in(host):
 
 def gh_is_write(path, method, fields):
     """Every call that would change something on GitHub: any method but GET, except a graphql call whose query is
-    a read (starts 'query', not 'mutation')."""
+    a read (starts 'query', and holds no 'mutation' anywhere, so a mixed document is still a write)."""
     if method == "GET":
         return False
-    if path == "graphql" and re.match(r"\s*query\b", dict(fields).get("query", "")):
-        return False
+    if path == "graphql":
+        query = dict(fields).get("query", "")
+        if re.match(r"\s*query\b", query) and not re.search(r"\bmutation\b", query):
+            return False
     return True
 
 
@@ -1035,6 +1037,9 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
 
 
 def git(*args):
+    if rehearsing() and "push" in args:
+        rehearsal_line(f"run git push ({' '.join(args)})")
+        return ""
     r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=300)
     if r.returncode:
         raise OSError(f"git {args[2] if len(args) > 2 else ''}: {(r.stderr.strip().splitlines() or ['failed'])[-1][:200]}")
@@ -1195,12 +1200,17 @@ def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main", member
                          stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     out.close()
     write_json(sd / "session.json", {"pid": p.pid, "proc_start": proc_start(p.pid), "started": time.time(),
-                                     "copy": str(dest), "sid": stamp, "review": review, "review_shas": review_shas})
+                                     "copy": str(dest), "sid": stamp, "review": review, "review_shas": review_shas,
+                                     "rehearsal": rehearsing()})
     write_json(sd / "wakes.json", wakes_last_hour(sd) + [time.time()])
     return p.pid
 
 
 def save_cursor(sd, cur, handled, labelled):
+    """A rehearsal handles nothing: it saves no change here (not since, not handled, not labelled), so the next
+    real check sees and works the same events as if no rehearsal had run."""
+    if rehearsing():
+        return
     cur["handled"], cur["labelled"] = sorted(handled), sorted(labelled)
     write_json(sd / "cursor.json", cur)
 
@@ -1419,7 +1429,10 @@ def set_rec(repo, k, **changes):
 
 def review_ended(repo, sess):
     """A review session that ended without recording a verdict: record 'none' for the head it was given, so the
-    pull request waits for a person instead of being reviewed over and over. Returns FAILED lines."""
+    pull request waits for a person instead of being reviewed over and over. Returns FAILED lines. A rehearsal
+    session's review was never real: it records nothing on GitHub's side, and a later real poll asks again."""
+    if sess.get("rehearsal"):
+        return []
     lines = []
     for issue_n, sha in (sess.get("review_shas") or {}).items():
         rec = read_json(prs_file(repo), {}).get(issue_n, {})
@@ -1686,7 +1699,8 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                     gh(f"repos/{repo}/issues/{e['number']}/labels", "POST", {"labels": [NEEDS_OWNER]})
                     labelled.add(e["number"])
                     save_cursor(sd, cur, handled, labelled)
-                    log("needs-owner", repo, e["number"], who)
+                    if not rehearsing():
+                        log("needs-owner", repo, e["number"], who)
                 except GhError as err:
                     print(f"{repo}: FAILED to label #{e['number']}: {err}")
                     rcode = 1
@@ -2175,7 +2189,8 @@ def cmd_post(kind, repo, n):
     if kind == "ask":
         swap_stage(repo, n, "needs-answer")
     log(kind, repo, n)
-    print(f"{repo}#{n}: {kind} posted")
+    if not rehearsing():
+        print(f"{repo}#{n}: {kind} posted")
     return 0
 
 
@@ -2409,8 +2424,9 @@ def watch_merged(repo, rc, cfg, info, dry):
                 if not dry and not rehearsing():
                     m["state"] = "revert-failed"
                     pause_code_merges(repo)
+                pause_words = "would pause" if rehearsing() else "are paused"
                 failed.append(f"FAILED: merged pull request #{m['pr']} but could not read its commit, so its tests "
-                              f"on {info['default_branch']} can't be watched; code merges are paused")
+                              f"on {info['default_branch']} can't be watched; code merges {pause_words}")
                 continue
             runs = pages(f"repos/{repo}/commits/{m['sha']}/check-runs?per_page=100", "check_runs")
             results = [check_result(runs, x) for x in rc.get("test_checks") or []]
