@@ -1036,8 +1036,16 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
     return cmd
 
 
+def git_subcommand(args):
+    """The git subcommand: the first argument after any leading -C <dir> / -c <key=value> global options."""
+    i = 0
+    while i < len(args) - 1 and args[i] in ("-C", "-c"):
+        i += 2
+    return args[i] if i < len(args) else None
+
+
 def git(*args):
-    if rehearsing() and "push" in args:
+    if rehearsing() and git_subcommand(args) == "push":
         rehearsal_line(f"run git push ({' '.join(args)})")
         return ""
     r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=300)
@@ -1582,6 +1590,11 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
             print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}){hint}")
             rcode = 1
         sess = read_json(sd / "session.json", None)
+        if rehearsing() and sess and not sess.get("rehearsal"):
+            # a real session's record (ended, running, or past its time) is left exactly as it is: the real check
+            # tends it, so no verdict, kill or FAILED line is ever caused by a rehearsal.
+            print(f"REHEARSAL: {repo}: a real session's record is left for the real check")
+            return rcode
         if sess and not ours(sess):
             if not dry:
                 for line in review_ended(repo, sess):
@@ -1626,7 +1639,7 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         cur = read_json(sd / "cursor.json", None)
         start = now()
         if cur is None:
-            if not dry:
+            if not dry and not rehearsing():
                 write_json(sd / "cursor.json", {"since": iso(start), "handled": [], "labelled": []}
                            | ({"host": rc["host"]} if "host" in rc else {}))
             print(f"{repo}: first poll; starting from now, history is not replayed")
@@ -1779,10 +1792,9 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         elif not dry:
             unwait(sd)     # nothing left to wake
         if not dry:
-            if advance and not rehearsing():   # a rehearsal still records handled/labelled, so nothing is worked
-                cur["since"] = iso(start - timedelta(seconds=OVERLAP))   # twice, but the window itself does not
-                                                                         # move on: nothing on GitHub actually did
-            save_cursor(sd, cur, handled, labelled)
+            if advance:
+                cur["since"] = iso(start - timedelta(seconds=OVERLAP))   # save_cursor below keeps cursor.json
+            save_cursor(sd, cur, handled, labelled)     # exactly as it was while rehearsing, so this has no effect
             prune(repo, sd)
         return rcode
     finally:
@@ -2167,7 +2179,8 @@ def cmd_status(repo, n, stage, note):
         print(escalate(repo, n, note))
         return 0
     set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
-    print(f"{repo}#{n}: {stage}")
+    if not rehearsing():
+        print(f"{repo}#{n}: {stage}")
     return 0
 
 
