@@ -1036,13 +1036,17 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
     return cmd
 
 
+GIT_OPTS_WITH_VALUE = ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source",
+                       "--config-env", "--exec-path", "--list-cmds")
+
+
 def git_subcommand(args):
     """The git subcommand: the first argument that is not a leading global option. Every argument starting with
-    "-" is skipped (covers --no-pager, --git-dir=..., -ckey=value, ...); a bare -C or -c also takes its value as
-    a separate following argument, which is skipped too."""
+    "-" is skipped (covers --no-pager, --git-dir=..., -ckey=value, ...); a bare -C or -c, and any of
+    GIT_OPTS_WITH_VALUE given without "=", also take its value as a separate following argument, skipped too."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        bare = args[i] in ("-C", "-c")
+        bare = args[i] in ("-C", "-c") or args[i] in GIT_OPTS_WITH_VALUE
         i += 1
         if bare and i < len(args):
             i += 1
@@ -2200,7 +2204,9 @@ def cmd_escalate(repo, n):
     watched(config(), repo)
     brief = post_text(sys.stdin.read())
     count_comment(repo)
-    print(escalate(repo, n, brief=brief))
+    line = escalate(repo, n, brief=brief)
+    if not rehearsing():
+        print(line)
     return 0
 
 
