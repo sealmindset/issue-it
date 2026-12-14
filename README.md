@@ -207,18 +207,21 @@ The details: `~/.claude/issue-it-support/references/permissions.md`.
 
 ## Rehearse before you turn something on
 
-`issue.py poll --rehearse` runs a real check: real sessions wake, exactly as they would at the next scheduled
-check. But nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request,
-merge, revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. A
-rehearsal handles nothing: it reads and works through the same events a real check would, but it saves no
-change to what has been handled, so the next real check sees and works the same events over again, for real. A
-rehearsal's sessions still count toward `wakes_per_hour`, the same as a real session's would.
+`issue.py poll --rehearse` wakes real sessions the same way the next real check would, except a repo whose last
+real session's record is still there: that repo is not rehearsed, and the poll prints
+`REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it instead. For every other
+repo, nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request, merge,
+revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. A rehearsal
+handles nothing: it reads and works through the same events a real check would, but it saves no change to what
+has been handled, so the next real check sees and works the same events over again, for real. A rehearsal's
+sessions still count toward `wakes_per_hour`, the same as a real session's would.
 
 To see what a setting change would do (`merge_code_fixes on`, `merge_low_risk on`, a newly watched repo) before
-it can touch anything: first turn the background check off (`/issue-it off`), turn the setting on, run
-`/issue-it poll --rehearse`, then read what the woken session reports in
-`~/.claude/issue-it/state/<owner>__<repo>/session-*.out`. Once you have seen enough, turn the setting back to
-what you want and turn the background check back on (`/issue-it on`).
+it can touch anything: first turn the background check off (`/issue-it off`), then run one real `/issue-it poll`
+while the setting is still as it was and wait for any running session to end first (this clears any session
+record left from before, for real). Then turn the setting on, run `/issue-it poll --rehearse`, and read what
+the woken session reports in `~/.claude/issue-it/state/<owner>__<repo>/session-*.out`. Once you have seen
+enough, set the setting back to what you want and turn the background check back on (`/issue-it on`).
 
 A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py`: it must not call
 `gh` or `git push` itself.
