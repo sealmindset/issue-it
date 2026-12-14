@@ -5099,6 +5099,24 @@ class Rehearse(Base):
         return subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"], capture_output=True,
                               text=True).stdout.strip()
 
+    LEFT = "REHEARSAL: rob/app: a real session's record is left for the real check"
+    NO_VERDICT = "rob/app: FAILED: the review session for #3 ended without a verdict"
+
+    def real_review(self, **sess):
+        """A code fix waiting for its review, and the record of a real (not rehearsal) review session for it that
+        ended with no verdict, as adversarial round 1 found it. A value None drops that key from the record."""
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        self.code_fix(rec)
+        record = {"pid": 999999, "proc_start": "Thu Jan  1 00:00:00 1970", "started": time.time() - 60,
+                  "copy": "/x", "sid": "s1", "review": True, "review_shas": {"3": "abc"}, "rehearsal": False} | sess
+        f = self.home / "state" / "rob__app" / "session.json"
+        f.write_text(json.dumps({k: v for k, v in record.items() if v is not None}))
+        return rec, f
+
+    def head(self, path):
+        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+
     # --- the flag ---
 
     def test_rehearse_is_a_flag_of_poll_alone_never_beside_dry_run_and_never_in_a_session(self):
@@ -5149,6 +5167,23 @@ class Rehearse(Base):
         r = self.run_it("poll", env=self.reh())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.told_it_rehearses(self.wait_claude()[0])
+
+    def test_a_rehearsal_wakes_a_session_on_a_repo_whose_default_branch_is_named_push(self):
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:refs/heads/push", cwd=self.checkout)
+        self.routes["GET repos/rob/app"]["default_branch"] = "push"
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll", "--rehearse")
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("FAILED", out)
+        self.assertNotIn("git push", out)                               # a clone of --branch push is no push
+        self.assertIn("rob/app: woke a session", out)                   # as a plain poll does
+        [call] = self.wait_claude()
+        self.told_it_rehearses(call)
+        self.assertEqual(self.head(call["cwd"]), self.head(self.checkout))   # a copy of the branch named push
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main", "refs/heads/push"])
 
     def test_a_review_session_a_rehearsal_wakes_is_told_too(self):
         self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})
@@ -5205,6 +5240,78 @@ class Rehearse(Base):
         self.assertIsNone(calls[2]["rehearse"])
         self.assertEqual(self.merges(), [])
 
+    def left_for_the_real_check(self, r, rec, f, before):
+        """A rehearsal poll that found a real session's record: it left it exactly as it was, said so in one line,
+        recorded nothing, printed no FAILED line and woke nothing for the repo."""
+        out = r.stdout + r.stderr
+        self.assertNotIn("FAILED", out)
+        self.assertEqual(out.splitlines().count(self.LEFT), 1, out)
+        self.assertEqual(f.read_bytes(), before)                        # not deleted, not rewritten
+        self.assertNotIn("woke a session", out)                         # wakes nothing for that repo
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(self.recs(), {"3": rec})                       # no verdict recorded
+        self.assertEqual(self.log("session-killed"), [])
+        self.assertEqual(self.writes(), [])
+
+    def the_real_check_records_none(self, rec):
+        """The next real poll does what it would have done had no rehearsal run: records 'none' for the head the
+        review was given, prints FAILED, and wakes nothing; a further real poll wakes nothing either."""
+        r = self.run_it("poll")
+        self.quiet(r)
+        self.assertIn(self.NO_VERDICT, r.stdout)
+        self.assertEqual(self.recs()["3"], rec | {"review": {"sha": "abc", "verdict": "none"}})
+        self.assertFalse((self.home / "state" / "rob__app" / "session.json").exists())
+        self.assertNotIn("woke a session", r.stdout)
+        self.assertEqual(self.batches(), [])
+        r = self.run_it("poll")                                         # as the second of two plain polls
+        self.quiet(r)
+        self.assertNotIn("woke a session", r.stdout)
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(self.merges(), [])
+
+    def test_a_rehearsal_leaves_an_ended_real_review_with_no_verdict_to_the_real_check(self):
+        rec, f = self.real_review()
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        self.left_for_the_real_check(r, rec, f, before)
+        self.the_real_check_records_none(rec)
+
+    def test_a_rehearsal_leaves_a_real_session_record_with_no_rehearsal_key_to_the_real_check(self):
+        rec, f = self.real_review(rehearsal=None)                       # written before the key existed
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        self.left_for_the_real_check(r, rec, f, before)
+        self.the_real_check_records_none(rec)
+
+    def test_a_rehearsal_neither_stops_nor_records_a_real_review_past_its_time(self):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)      # its own process group, as wake() does
+
+        def stop():
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        self.addCleanup(stop)
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)], capture_output=True, text=True).stdout.strip()
+        self.assertTrue(start)
+        rec, f = self.real_review(pid=p.pid, proc_start=start, started=time.time() - 7200)   # past session_minutes
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        try:
+            p.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        self.assertIsNone(p.poll(), "the rehearsal stopped a real session")
+        self.left_for_the_real_check(r, rec, f, before)
+        self.assertNotIn("ran past", r.stdout + r.stderr)
+        r = self.run_it("poll")                                         # the real check stops it, as before
+        self.assertIn("rob/app: FAILED: the session ran past 60 minutes and was stopped", r.stdout)
+        self.assertEqual(p.wait(timeout=5), -9)
+        self.assertIn(self.NO_VERDICT, r.stdout)
+        self.assertEqual(self.recs()["3"], rec | {"review": {"sha": "abc", "verdict": "none"}})
+        self.assertNotIn("woke a session", r.stdout)
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(self.merges(), [])
+
     # --- each command a session runs ---
 
     def test_status_ask_and_result_post_nothing_and_set_no_stage_while_reads_still_go(self):
@@ -5246,6 +5353,21 @@ class Rehearse(Base):
         self.quiet(r)
         self.assertIn("rob/app#5: result posted", r.stdout)
 
+    def test_status_says_only_what_it_would_do_never_the_stage_it_set(self):
+        self.config({"rob/app": {}})
+        self.routes.update({"GET repos/rob/app/issues/5": issue(5, "rob"),
+                            "GET repos/rob/app/issues/5/comments": [], "GET repos/rob/app/issues/5/labels": []})
+        for args in (["looking"], ["fix-ready", "The fix is in a pull request."]):
+            r = self.run_it("status", "rob/app", "5", *args, env=self.reh(self.sess(5)))
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+            self.said(r, r"\b5\b")
+            self.assertEqual(self.untrue(r, f"rob/app#5: {args[0]}"), [], args)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("rob/app#5", self.stages())
+        r = self.run_it("status", "rob/app", "5", "looking", env=self.sess(5))   # without rehearsal, as before
+        self.quiet(r)
+        self.assertIn("rob/app#5: looking", r.stdout.splitlines())
+
     def test_escalate_and_status_stuck_post_label_assign_and_queue_nothing(self):
         self.config({"rob/app": {"escalate_to": ["alice"],
                                  "teams_webhook": f"http://127.0.0.1:9/workflows/{HOOK_SECRET}"}})
@@ -5283,6 +5405,23 @@ class Rehearse(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("branch words", r.stderr)
         self.quiet(r)
+
+    def test_a_commit_whose_message_is_push_is_a_real_local_commit_while_rehearsing(self):
+        cwd = self.woken_copy(3)
+        before = self.head(cwd)
+        (cwd / "fix.txt").write_text("fixed\n")
+        sh("git", "add", "fix.txt", cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin="push", cwd=cwd, env=self.reh(self.sess(3)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.quiet(r)                                                   # no 'would run git push': none was asked for
+        self.assertIn("committed", r.stdout)
+        self.assertNotEqual(self.head(cwd), before)                     # HEAD moved: a real local commit
+        log = subprocess.run(["git", "-C", str(cwd), "log", "-1", "--format=%s"], capture_output=True, text=True)
+        self.assertEqual(log.stdout.strip(), "push")
+        staged = subprocess.run(["git", "-C", str(cwd), "diff", "--cached", "--name-only"], capture_output=True,
+                                text=True)
+        self.assertEqual(staged.stdout.strip(), "")
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
 
     def test_pr_opens_nothing_and_records_no_pull_request(self):
         self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
@@ -5373,6 +5512,19 @@ class Rehearse(Base):
         self.assertIn("issue:1", self.cursor()["handled"])
         self.assertEqual(self.cursor()["labelled"], [1])
         self.assertEqual(len(self.log("needs-owner")), 1)
+
+    def test_a_first_poll_under_rehearsal_writes_no_cursor(self):
+        self.config({"rob/app": {}})
+        f = self.home / "state" / "rob__app" / "cursor.json"
+        f.unlink()                                                      # never polled: no cursor yet
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(f.exists(), "a rehearsal wrote cursor.json")
+        self.assertEqual(self.writes(), [])
+        r = self.run_it("poll")                                         # without rehearsal, as before
+        self.quiet(r)
+        self.assertIn("rob/app: first poll; starting from now, history is not replayed", r.stdout)
+        self.assertTrue(f.exists())
 
     def test_a_rehearsed_conflict_is_redone_by_the_next_real_poll(self):
         rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}
@@ -5573,6 +5725,35 @@ class Rehearse(Base):
         self.quiet(r)
         self.assertIn("refs/heads/issue-it/3-revert-7", self.origin_refs())
 
+    def test_git_refuses_the_push_subcommand_alone_after_any_leading_options(self):
+        (self.t / "push").symlink_to(self.checkout)                     # a folder named push, beside the script's cwd
+        head = self.head(self.checkout)
+        body = ("import os\n"
+                "d = sys.argv[2]\n"
+                "print('dir', mod.git('-C', 'push', 'rev-parse', 'HEAD').strip())\n"
+                "mod.git('-C', d, 'branch', 'push')\n"
+                "mod.git('-C', d, '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', "
+                "'-m', 'push')\n"
+                "os.chdir(d)\n"
+                "mod.git('push', '--quiet', 'origin', 'HEAD:refs/heads/issue-it/3-a')\n"
+                "mod.git('-c', 'core.hooksPath=/dev/null', 'push', '--quiet', 'origin', "
+                "'HEAD:refs/heads/issue-it/3-b')\n"
+                "mod.git('-C', d, '-c', 'core.hooksPath=/dev/null', 'push', '--quiet', 'origin', "
+                "'HEAD:refs/heads/issue-it/3-c')\n"
+                "mod.git('-c', 'core.hooksPath=/dev/null', '-C', d, 'push', '--quiet', 'origin', "
+                "'HEAD:refs/heads/issue-it/3-d')\n")
+        r = self.in_script(body, str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"dir {head}", r.stdout.splitlines())            # -C push: a folder, not the subcommand
+        branches = subprocess.run(["git", "-C", str(self.checkout), "branch", "--list", "push"], capture_output=True,
+                                  text=True)
+        self.assertEqual(branches.stdout.strip(), "push")               # a branch named push is made
+        log = subprocess.run(["git", "-C", str(self.checkout), "log", "-1", "--format=%s"], capture_output=True,
+                             text=True)
+        self.assertEqual(log.stdout.strip(), "push")                    # a commit whose message is push is made
+        self.assertEqual(len(self.said(r, r"push")), 4, r.stdout)      # each real push: one line, nothing more
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+
     # --- the documents ---
 
     def test_the_readme_and_the_playbook_say_how_to_rehearse(self):
@@ -5600,6 +5781,14 @@ class Rehearse(Base):
         self.assertIn("same events", part)                              # the next real check works them for real
         self.assertIn("wakes_per_hour", part)
         self.assertNotIn("not worked again", part)                      # the old rule is gone
+
+    def test_the_readme_says_a_rehearsal_session_cannot_take_a_new_fix_past_ready(self):
+        readme = (ROOT / "README.md").read_text()
+        m = re.search(r"(?mi)^#+ Rehearse before you turn something on\s*$", readme)
+        self.assertTrue(m, "README.md has no part 'Rehearse before you turn something on'")
+        part = " ".join(readme[m.end():].split("\n## ", 1)[0].split())
+        self.assertRegex(part, r"(?i)\bpast `?ready`?", "it does not say a rehearsal session stops short of ready")
+        self.assertRegex(part, r"(?i)\balready open\b", "it does not say the merge rehearsal covers only open PRs")
 
 
 if __name__ == "__main__":
