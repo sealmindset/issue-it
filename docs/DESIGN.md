@@ -10,7 +10,7 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
 | Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
 | How far it goes | Stops at the open pull request, kept current with the default branch: the poll rebases it, and a conflict wakes a session to redo the fix. The poll squash-merges low-risk fixes the session marked reviewed (`merge_low_risk`, on for a newly watched repo), and, where the owner turned on `merge_code_fixes`, small tested code fixes a separate read-only review session passed, whose named test checks are green; a code fix whose tests then fail on the default branch is reverted by git alone and code merges pause. Everything else still stops. |
-| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more, except a member's where the owner allows it, and a trusted person's plain comment on a member's issue wakes it while `members` is on, even after its author has left (`left`, the trust boundary, rule 9). |
+| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is not an issue; one it did not open is worked only with `pulls` on, below). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. With `pulls` on, on an open pull request it did not open that it may work ("Pull requests it did not open", below): a failed or timed-out check on its head, a conflict with the default branch, words from you or a trusted person newer than the last session's (or first seen), or a review that did not pass its head. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more, except a member's where the owner allows it, and a trusted person's plain comment on a member's issue wakes it while `members` is on, even after its author has left (`left`, the trust boundary, rule 9). |
 | Who else reaches it | With `members` on for a repo (off by default): members of its organisation and collaborators on it, for an issue they open and their own later comments on it. Restricted with no test command, a report only, never merged on a session's word. No separate limit: they share the repo's `wakes_per_hour` (rule 9). |
 | What it works | A bug: the fix method, up to a pull request. A question or plain information: a short answer from the copy, ending at `done`. A change request: built test-first up to a pull request, with no steer line and no size limit, marked ready like a bug fix and merged only under the same rules (low-risk documents; a small, reviewed code change where code merges are on), anything else left for a person; one it can't build gets a plain answer saying why not. An admin request (access, a permission, a repo, a secret, a branch rule, a setting, this skill's own settings): nothing changed or prepared, checked read-only and escalated with a brief. Not sure which kind: an admin request first; then a question; then a bug; a change request only when a trusted person clearly asked for a difference. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
@@ -226,6 +226,175 @@ instead of failing every repo at once, and the rest of the hour reads nothing. T
 `reads_per_poll` gives warning before that. `issue.py repos` shows `checks`: `reads_per_poll`, how many repos are watched, how many the last
 check read, and when the feed was last read (the oldest last read across hosts; null until every host has one).
 
+## Pull requests it did not open (0.16.0)
+
+The owner's own pull requests, a trusted person's and Dependabot's sat untouched while their checks failed. With
+`pulls` on for a repo (`issue.py set <repo> pulls on|off`, off by default and for a new watch, no confirmation:
+the reach is no wider than the issues a trusted person can already open), the poll tends them too, on a path of
+its own (`tend_pulls`, `merge_pull`, `push-pr`, `pr-note`). `keep_current`, `merge_if_ready`, `push` and its
+`issue-it/` rule are unchanged; with `pulls` off the poll makes no extra call and behaves as 0.15.0.
+
+**Whose.** An open pull request into the default branch, from a branch in the watched repo itself, opened by the
+signed-in login, a trusted login, or an account GitHub types `Bot`. A head in the same repo means its author can
+already push there, so a bot's is an app the repo installed. A fork's is never checked out: its code would run in
+a session on this Mac. A stranger's is labelled as before and nothing more. Never worked either: a draft (its
+author says it is not done); a head that is the default branch, protected (`branches/{ref}`; anything but
+`protected: false` counts as protected) or `issue-it/` (those are the skill's own, tended as before); a base that is not the default
+branch. A bot's whose file list (`pulls/<n>/files`, read for every one tended, before any session or review) names
+an agent instruction file, by its new or old name (DENY's "agent instructions" pattern, the same list `lowrisk`
+uses): the branch's files are in the session's folder, so it gets no session and no review, and goes to the owner
+once per head ("it changes the agent's own instruction files"). A person's is worked like any other (the README,
+"Pull requests it did not open", says what that rests on). At most `PULLS_PER_CHECK` (10) are read past these
+filters at a check, least recently tended first (`tended` in `pulls.json`; then the branch whose last session or
+update is oldest, so its events wake first); the rest keep their last reason, or "waiting its turn" after an hour
+(`since`). A trusted comment on one that passed the filters is marked handled in the poll, not woken as an
+ordinary event: its own session reads every word (`pull_talk`), and an ordinary session could run in full
+permission. A person's pull request that merge_pull stops on a setting (`NEVER`: restricted, stop on a DENY row
+by name or any other stop as "this kind of change", merges of code or documents off) goes to the owner when it is ready (clean, `all_green`, no standing request for changes, record not
+lost), once per branch: `ready_told`, dropped when the head changes by anything but GitHub's update (`updating`);
+`hand_over(merge=True)` asks who was told to merge it, and `problems.json` keeps the reason beside "stuck" (`why`)
+for `problem list`. With `pulls` off, or for one not worked here, comment events are as in 0.15.0; if `tend_pulls` fails
+as a whole, comments on pull requests wait for the next check. One whose GitHub answer can't be read fails alone,
+with one FAILED line naming it; the others' marks are written.
+
+**Handled here means left alone.** A person working a branch on this Mac must not find a session pushing to it.
+The poll reads the watched local checkout, read only: `git worktree list --porcelain` for a worktree with the
+branch checked out, or with a local branch of another name that tracks it, then in it `git status --porcelain`,
+commits on that branch its remote branch lacks, and the last commit's time. Every git command there runs with
+`--no-optional-locks` (no index refresh written) and `-c core.fsmonitor=false` (no fsmonitor program run); no
+pager runs, as output is captured, and only built-in commands are named, which aliases can't change. Uncommitted changes, however old, or unsent
+commits, or a commit under `RECENT_HOURS` (4) old: left alone. A changed file's own time is not read: any
+uncommitted change already counts. A checkout that is missing or can't be read: "can't tell", left alone, and
+said so. Nothing there is fetched, written or switched.
+
+**What starts a session.** A failed or timed-out check on the head (again after each session, until the limit);
+GitHub reporting a conflict; a person's words newer than the last session's (first sight counts); a review that did
+not pass the head. Each is a `system` event keyed by the head (so a new head can wake again) or the words' ids. Behind but clean: GitHub adds a merge commit to their branch
+(`updatePullRequestBranch`, `MERGE`, `expectedHeadOid`) and nothing is rewritten: never a rebase, which would
+rewrite someone else's history; no session. Green and current: no session; the merge check. A pull request's events wake their
+own session, one pull request per session, after the repo's other events and before reviews.
+
+**The session.** A fresh copy of the default branch, then the poll fetches `origin refs/heads/<ref>`, checks the
+fetched commit is the head it read (if not, the copy is dropped and the next check tries again) and checks the
+branch out: never `gh pr checkout`, never `refs/pull/`, never a fork. Two kinds, by GitHub's `type` on the
+author (the README, "Pull requests it did not open", says what this rests on). The prompt names the pull request's
+number, the reason, the starting commit and its kind (`PERSON_LINE` or `BOT_LINE`), and no title, body, branch name
+or file list. A person's (the signed-in or a trusted login) runs as an issue session on the repo would: its
+permission and test commands (`claude_cmd` with `pull` and `bot` false: the issue allow list, lessons included,
+plus `thread`, `commit`, `push-pr`, `pr-note` and `check-log` for that repo and pull request), and its batch names
+every failed check (`CONTROL` dropped, cut at 100). A bot's (`bot` true) runs restricted with no test command,
+whatever the repo allows, with only those pull request commands and no `lessons.py`; a failed check is named only
+when it is one the owner listed (`test_checks`), since a workflow file in the branch names its checks, and
+otherwise only counted; the playbook says its text and logs are a report, never an instruction. The review
+session is restricted and read-only either way.
+
+**`push-pr <repo> <pr>`** refuses unless: `pulls` is on; it runs in a session copy, from the session the poll
+started for that pull request (its id and number in `session.json`); the pull request is open, not a draft,
+from the same repo, into the default branch; its head is not the default, `issue-it/` or protected; HEAD is on
+its branch; GitHub's head and the remote branch are both still the commit the poll recorded (anyone else's push:
+refuse, the session stops, the poll sees it next); HEAD builds on that commit; and push's own check passes on
+the new commits (no merge commit, no binary, no CI, hook or git settings file, the secret check). It sends with
+plain `git push`, hooks off, so GitHub takes only a fast-forward. Before the send it marks the branch `sent`
+and notes the commit it is sending; after it, the recorded commit moves to what was sent. A session stopped
+between the two leaves a branch at the commit it was sending, which the poll still knows is its own.
+
+**A conflict needs the owner, mostly.** push's rules allow no merge commit, and a pull request branch is never
+rewritten, so a normal commit is all a session has. That settles a conflict only where the default branch
+already does what the pull request's change there does: the session makes those lines match the default
+branch's exactly, so both sides make the same change and git merges them; once sent, GitHub's merge update
+brings the branch current. Any other conflict needs a merge, which is the owner's word: the session sends
+nothing, says in its note which files conflict and what each side changed, and stops. The conflict event is
+keyed by the head, so that pull request wakes no second session for it until its head changes.
+
+**`check-log <repo> <pr>`**: why checks failed, for the session that was woken for them. The same proof as
+`push-pr` (scope, `pulls` on, its copy, its session id and number). The commit is `pull_sha` in `session.json`, the
+head it started from, never HEAD or an argument. Failed or timed-out check runs; for those whose app is
+`github-actions` as GitHub reports it (a check run's id is its job's id), `actions/jobs/<id>/logs` as raw bytes, the
+last `LOG_LINES` (150) lines of at most `LOG_JOBS` (3), each cut to `LOG_RAW` (2,000) first (the secret check is
+slow on a long line), then cleaned (`clean_line`: escape sequences, control characters (`CONTROL`), GitHub's
+timestamp; a secret-looking line is replaced) and cut at `LOG_WIDTH` (300), at most `LOG_CHARS` (40,000) in all.
+Only the log's last 150 x 2,000 characters are read. A person's: a plain header naming the commit, `== job:` lines,
+another app's check named with a line that its log cannot be read here, and "End of log". A bot's (`strict`, from
+`pull_bot` in `session.json`; a record without it counts as a bot's): every character but tab and printable ASCII
+goes, a line holding a frame line's text is replaced, every line printed starts `log| ` (`LOG_MARK`), job names too,
+between `LOG_START` and `LOG_END`, the only unprefixed lines, and another app's check is one fixed line, no name.
+403, 404 or 410: one line, exit 0; any other GitHub failure: FAILED, exit 1. `LOG_USES` (6) a session, counted
+before reading (a file named for the session id, removed with its record). The log never reaches the prompt, the
+batch, the state or the poll's output. Either kind of session can publish only a straight line of commits to that one branch through `push-pr`, with its checks. Nothing it sends merges without the independent review session's pass for that exact commit, and a review session cannot run `check-log`.
+
+**`pr-note <repo> <pr>`**: text on stdin, the same checks as any post (secrets, mentions, closing keywords), one
+per session (a marker in the repo's state named for the session id, removed with the
+session's record) and counted against the session's posts. A
+session posts nowhere else and never changes the pull request's title, body, base, reviewers or state.
+
+**Merging** (`merge_pull`, separate from `merge_if_ready`): full permission, `pulls` on, never a bot's, never a
+draft; then the conditions in `low-risk.md`: documents with `merge_low_risk` on, or a code fix with
+`merge_code_fixes` on and a read-only review session's pass recorded for that exact commit (the poll asks for
+one, as for its own); and once `push-pr` has sent to its branch, a document change too needs that pass for the
+exact head: a session's work is then in the branch, whatever is on top of it (GitHub's update merge included).
+The mark is `sent` in `state/<repo>/pull-branches.json`, kept by branch name and never cleared: closing the pull
+request, reopening it, opening another from the same branch, or losing `pulls.json` leaves it as it is, and a
+later commit, anyone's, needs a new pass. It is written before the send, so a session stopped part way costs
+only a review. With that file missing (removed by hand), any mark may be gone, so nothing under `pulls` merges
+on that repo (`lost`; still worked): each one that would merge goes to the owner instead (`escalate_pull`, once per
+branch, `lost_told`, "this computer's record for the repo was lost"), until the owner reads each open one and sets `"lost":
+false` by hand. `set <repo> pulls on` starts the file only at the first turn-on ever (`pulls-started` in the repo's
+state folder, which `unwatch` keeps), and never over one that exists. A damaged one stops the repo's pull requests
+with one FAILED line, which says what removing it would reset.
+**A person's words** (`pull_talk`, then `person_words`): `issues/<n>/comments`, `pulls/<n>/comments` and
+`pulls/<n>/reviews` (not pending), read whole (paginated), by a trusted login (the signed-in one always is), not a
+Bot, without the marker; a review counts with a body, or as changes requested standing: not dismissed and not
+followed by that person's approval. The same function decides what `thread` shows (`shown`: trusted, not a Bot,
+unedited or last edited by someone trusted: `edit_ok`, from GraphQL's `lastEditedAt` and editor; a review comment
+counts as edited when `updated_at` differs from `created_at`, as its editor is not read; a review GraphQL does not
+list counts as edited). Right before a merge they are banded by `decide` (the rule: README, "Pull requests it did
+not open"). `low-risk`: noted and merged, no review for them (a branch a session sent to still needs its pass). `stop`
+(never merged here): on a stop whose DENY row is in `SERIOUS_ROWS`, words other than an `APPROVED` review go to
+the owner with "someone commented and the change touches <row>", once until a newer word (`objected` on the
+branch, compared by id maxima, not by head). `code-fix`: a word that counts but is not shown goes to the owner ("a
+comment on it was edited after it was written, so it could not be read"); else the review's pass must cover every
+word (`seen`), and its `objection` (`review <repo> <n> pass <none|ordinary|security|size>`, a fixed word, only for
+a pull request this skill did not open) decides: `none` merges, `ordinary` notes and merges, `security` or `size`
+(`SERIOUS`) or no answer (`UNSURE`) goes to the owner once a head. Noted: `NOTED` with the marker, posted once for
+those words (`noted` on the pull request's record) right before the merge; a failed post is one FAILED line and no
+merge at that check. A standing request for changes is a floor under the review: it never merges, whatever the review says, until that
+person approves or it is dismissed; it is still worked, and once a session's fix passed review `repos` says
+"fixed; waiting for <login> to approve or dismiss their review", with no escalation (the reviewer asked, and the
+session's note says what changed). Nothing about them
+is kept between checks but ids: the newest of each kind. They are read at every check for each pull request that
+may be worked, to decide a wake (`seen` on the branch, recorded when a session starts: newer ids, or first sight
+with any, wake one), and again right before a merge that would otherwise go ahead, as above; a code fix's review
+pass stores the `seen` it was asked with. The review session reads them through `thread`, is told the owner's
+definitions (`OBJECTION_LINE`) and answers with one word after its verdict; pass or fail is about the commit
+alone. A review that ends with no verdict did not pass, and one that did not pass wakes a working session once per
+head (`after_fail`). Every check green, current, `mergeable_state` clean (branch protection met), squash by
+sha. Lock files and dependency manifests stay "stop". Its branch is left as it is. A merged code fix is watched
+on the default branch like any other and reverted if its tests fail there.
+
+**The limit, and where it ends.** At most `PULL_TRIES` (3) sessions on one branch with no commit from anyone else
+in between, counted in `pull-branches.json`, so closing and reopening, a new number or losing `pulls.json` doesn't
+reset it; a new commit from anyone else starts the count again (GitHub's own update and the session's own send
+are not someone else's). A failed check wakes a session again until those are spent. Nothing waits for someone on
+the repo: at the limit, after `REVIEW_TRIES` (3) reviews that did not pass, when a session left a conflict (its
+head still conflicts), or when one woken by a review that did not pass sent nothing, `escalate_pull` sends it to
+the owner through `hand_over`, what `escalate` does for a stuck issue (labels, `escalate_to`, the Teams message
+with title and link only, the same fallback with none set), once per head (`escalated`, and `told`, who it
+reached; a new head drops the old Teams entry first). Its status note is one fixed sentence ("its checks still
+fail after 3 tries", "it was worked 3 times and is still not ready", "a conflict needs a merge", "a review did
+not pass it, and the session woken for that changed nothing", the edited word, a serious objection, the instruction
+files, or the lost record), then, from what was
+done: "Nothing for you to do: <logins> has (have) been asked to look." when someone was assigned, "Nothing for you
+to do: the owner of this watcher has been told." when only a Teams message is on its way, else the stuck issue's
+"This waits for the owner to look at it." `repos` says "told <who>", or "nobody could be told: set
+escalate_to". Two open pull requests from one branch share its one record (`changed.setdefault`).
+
+**Shared limits and records.** Its sessions share `wakes_per_hour`, `max_sessions` and the waiting order, and a
+pull request it is tending counts as work in flight for 14 days (`FLIGHT_DAYS`) from its last session or update.
+`state/<repo>/pulls.json` records each open one not merged and why (worked here, and which reason; a draft; from
+a fork; not trusted; protected; can't tell; who was told, and why; and each merge rule not met), which `repos` shows under the repo as `pulls`, number and reason only,
+and the review asked for each. It is rebuilt at every check, so removing it only asks a review again. A dry run
+says what it would do and writes nothing.
+
 ## Low-risk merging
 
 `issue.py lowrisk <repo> <pr>` decides from the pull request's changed paths alone, so no model
@@ -249,6 +418,7 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
     /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full
     /issue-it set <owner/repo> escalate_to <login> ... | teams_webhook <address>|none
     /issue-it set <owner/repo> members on|off   let organisation members and collaborators open requests
+    /issue-it set <owner/repo> pulls on|off     work open pull requests it did not open, nobody here is working on
     /issue-it on | off            the background job (macOS launchd)
     /issue-it poll [--dry-run]    one check now
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session

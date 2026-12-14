@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.16.0 -- 2026-12-13
+
+Pull requests nobody is working on on this Mac are picked up and worked, on repos where you turn it on.
+
+- `issue.py set <owner/repo> pulls on` (off by default, and for a new watch; `off` turns it back off). With it
+  off, nothing changes. Turning it on says, in one sentence, that you trust everyone who can push to the repo (the
+  README, "Pull requests it did not open").
+- Every restricted session, issue sessions too, has a wider net against reading a file outside its copy with git:
+  `--no-index`, an absolute, parent, home or shell-built path, a tab, an option's file (`=/`, `=~`, `=..`) and
+  redirects are denied. A net, not a wall: a form nobody thought of may still get past it.
+- With it on, the background check also tends open pull requests it did not open: into the default branch, from a
+  branch in the repo itself, opened by you, a trusted person or a bot. Never a fork's, a stranger's (labelled as
+  before), a draft, or one whose branch is the default, protected or `issue-it/`. A bot's that changes the agent's
+  own instruction files (`CLAUDE.md`, `.claude/` and the like) is neither worked nor merged: it goes to the owner. At
+  most 10 are tended at a check, least recently tended first.
+- One being worked on this Mac is left alone: a worktree in your local checkout has its branch checked out with
+  uncommitted changes, commits not sent, or a commit from the last 4 hours. Your checkout is only read. A missing
+  or unreadable checkout counts as "can't tell" and is left alone too.
+- A failed or timed-out check, a conflict, a person's new words, or a review that did not pass wakes a session on
+  the pull request's own branch. It sends commits on top with the new `issue.py push-pr` (never forced, refused if anyone
+  else pushed meanwhile, and refused for what `push` refuses) and posts one comment with `issue.py pr-note`.
+  Woken for failed checks, it reads why with the new `issue.py check-log`: the last 150 lines of up to 3 failed
+  GitHub Actions jobs on the commit it started from, cleaned, at most 6 times a session. A person's pull request
+  gets a session like an issue session on the repo (its permission and test commands), with every failed check
+  named. A bot's runs restricted with no test command, is named only the checks you listed, gets its logs in plain
+  ASCII framed as a report, and never merges here.
+- One only behind is brought up to date by GitHub, with a merge commit. One current and green merges only by the
+  rules for this skill's own, in full permission; once a session has sent a commit to its branch, a document
+  change too needs a review session's pass for its latest commit. People's words on it (read whole, whenever
+  written) wake its session first; then an objection holds the merge only when it is serious (it would open the
+  app to attack or remove a protection, or putting it right afterwards would be a very large job), as the README
+  says. A document change is noted and merged; a change touching sign-in, secrets, input handling, data, workflows
+  or infrastructure with a person's word on it goes to the
+  owner; a code fix's review says whether its words are serious, and unsure counts as serious. A standing request
+  for changes never merges, whatever the review says, until that person approves or it is dismissed. A trusted person's comment on one it works wakes only that
+  pull request's own session. If the branch record goes missing, nothing it did not open merges on that repo
+  until you end that by hand. Failed checks are named to the session only when they are ones you listed.
+- A person's pull request that is ready but that the repo's settings never let it merge (restricted, a change it
+  never merges, or merges of code or documents off) is sent to the owner once a branch, asking them to merge it.
+  `problem list` shows a pull request's reason beside "stuck".
+- Nothing ends waiting for someone on the repo: after 3 sessions, 3 reviews that did not pass, a conflict that
+  needs a merge, a failed review a session left as it was, or a serious objection, the pull request goes to
+  `escalate_to` (and Teams, title and
+  link only) as a stuck issue does, once per commit, with a note that asks nothing of its author and says who was
+  asked to look, or that it waits for the owner when nobody could be told.
+- `issue.py thread` on a pull request also shows its review comments (path and line, no diff) and reviews (state
+  and body), by the same trust and edit rules. An issue's thread is unchanged.
+- `issue.py repos` shows `pulls` per repo: whether it is on, and each pull request left alone, by number, and why.
+- `watch`: when subscribing on GitHub fails, its line now comes before the `watching ... permission:` line, so
+  that line is always the last one `watch` prints.
+
 ## 0.15.0 -- 2026-12-13
 
 The background check stays inside GitHub's hourly limit with thousands of repos.

@@ -138,6 +138,65 @@ keeps, not walls. The walls are GitHub's: turn on branch protection for the defa
 It is squash-merged at the head it checked (GitHub refuses if the head moved since), its branch is deleted, and
 the issue is marked done; the issue closes from the pull request's "Fixes #n".
 
+## A pull request it did not open
+
+With `pulls` on for a repo, the background check may also merge an open pull request this skill did not open
+(the README, "Pull requests it did not open", says which ones it works). That is a separate check with the same
+rules, except for these:
+
+- **It never merges a bot's pull request**, or a draft, and only with `pulls` on, in `full` permission.
+- Rules 3 and 4 become: it is from a branch in the same repo, against the default branch, and nobody is working
+  on it on this Mac. There is no `ready`: a document change no session has touched merges on rules 1, 2 and 5
+  to 9 alone, so with `merge_low_risk` on, a trusted person's document change can merge with no second person
+  reading it.
+- **Once a session has sent a commit to its branch** (`push-pr`), a document change too needs rule 11: a review
+  session's pass recorded for this exact head. The mark is kept by branch name and never cleared: closing and
+  reopening the pull request or opening another from that branch keeps it, whatever is on top of the session's
+  commit, and a later commit, anyone's, needs a new pass. If the record of these marks is missing, nothing under
+  `pulls` merges on that repo until you end that by hand (README), and each one that would merge goes to the owner; if it is damaged, nothing under `pulls` is
+  worked or merged there. Either way the check says so.
+- **People's words, by what `decide` says of the change** (the rule is in the README, "Pull requests it did not
+  open"). A comment, a review comment or a review by you or a trusted person (never a bot, never this skill's own
+  note), and a request for changes not dismissed or followed by that person's approval, whenever written, are read
+  whole right before a merge (`pull_talk`, the same rule `thread` shows by).
+  - `low-risk`: noted and merged. No review for the words, and a word `thread` hides does not hold it.
+  - `code-fix`: the review session's pass for this exact head also answers, for the words it was shown, `none`,
+    `ordinary`, `security` or `size`. `none` merges; `ordinary` is noted and merges; `security`, `size`, no answer,
+    or a word `thread` hides (edited after it was written, by someone not trusted or where the edit can't be read)
+    goes to the owner once a head. A newer word, a later "looks good" included, needs a new pass.
+  - `stop`: never merged here. A person's word on it other than an approving review goes to the owner, with the
+    denied row's name (never a file name), once until a newer word, when that row is `auth`, `secrets`, `admin,
+    middleware, sandbox or SQL`, `migrations`, `schemas`, `workflows or hooks` or `infrastructure` (`SERIOUS_ROWS`).
+    Any other stop holds nothing: its words wake the session as anywhere, and when ready it gets the ready message.
+  - Noted: one fixed comment carrying this skill's marker, so it is never words itself, posted right before the
+    merge; if it can't be posted, nothing merges at that check.
+- **A standing request for changes always blocks the merge**, whatever the review says, until the person who asked
+  approves or it is dismissed. It is still worked; once a session's fix passed its review, `issue.py repos` says
+  "fixed; waiting for <login> to approve or dismiss their review", and nobody else is told.
+- **A bot's that changes the agent's own instruction files** (the "Agent instructions" row under "Deny wins":
+  `CLAUDE.md`, `.claude/` and the like, by its new or old name) is neither worked nor merged: it goes to the owner.
+  A person's is worked like any other, and "Deny wins" still keeps it from merging here.
+- **Ready, and never merged here: the owner is told.** A person's pull request (never a bot's) whose merge stops
+  on a setting that stays true for this head (restricted; `decide` says stop, and on a `SERIOUS_ROWS` stop nobody
+  but an approver wrote on it; a code fix with `merge_code_fixes` off; a document change with `merge_low_risk` off)
+  goes to the owner once
+  it is ready: GitHub reports it clean, every check on the head finished green, nothing waits for a session, no
+  request for changes stands, and the branch record is not lost. Through the same escalation, once per branch
+  (`ready_told`): a head GitHub's own update made keeps the mark, any other push drops it. The note: "It is ready
+  to merge; <why>." (a stop on a "Deny wins" row names the row; any other stop is "this kind of change"), then who
+  was asked to merge it, or that it waits for the owner. A change already sent to the
+  owner for a person's word on it is not sent again as ready.
+- **Nothing waits for someone on the repo.** After 3 sessions, 3 reviews that did not pass, a conflict that needs
+  a merge, or a review that did not pass and a session that then changed nothing, the pull request goes to the
+  owner or DevOps through the stuck issue's escalation, once per head (a serious objection: above), with a note that asks nothing of its author and says who was asked to look.
+  `issue.py repos` says so.
+- A **code-fix** needs rules 10 to 12, and its review session's pass recorded for this exact head. A new commit,
+  anyone's, needs a new pass.
+- It is kept current by GitHub adding a merge commit to its branch; nothing is rewritten.
+- Dependency manifests and lock files stay "stop", as above.
+- It is squash-merged at the head it checked, and its branch is left as it is. A merged code fix is watched on
+  the default branch as below; if it is reverted, the pull request gets a comment and nothing is reopened.
+
 ## After a code fix merges
 
 The background check watches the commit it made on the default branch. When every check named in `test_checks`

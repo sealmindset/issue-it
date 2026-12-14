@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.15.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.16.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -106,6 +106,113 @@ own, reopens the issue and pauses code merges on that repo until you turn them o
 for you. With full access a session could change these settings itself, so make your test checks required in
 the main branch's protection rules: that is the one limit a session can't touch.
 
+## Pull requests it did not open
+
+Off by default. `issue.py set <owner/repo> pulls on` turns it on for one repo, and `pulls off` turns it back off;
+with it off, only the pull requests this skill opened are worked. Turning it on means you trust everyone who can
+push to that repo: they are colleagues acting in good faith, so a session reads and uses what is on a person's
+pull request branch (its code, commit messages, check names and logs) and runs your test commands on it, and the
+design guards against honest mistakes, not attacks. A bot's pull request is the exception: a dependency update's
+content comes from outside, so it gets the strict handling below. With it on, the background check also looks
+after the repo's other open pull requests, if all of these hold:
+
+- it goes into the default branch, from a branch in the repo itself: a fork's is never checked out or worked;
+- you, a trusted person or a bot (an account GitHub marks as a bot, such as Dependabot) opened it: anyone else's
+  gets only what it gets today;
+- it is not a draft, and its branch is not the default branch, a protected branch or an `issue-it/` branch;
+- a bot's changes none of the agent's own instruction files (such as `CLAUDE.md`, `AGENTS.md` or anything in
+  `.claude/`), which would be in the session's folder: one that does goes to the owner instead, once per commit
+  (a person's is worked like any other);
+- nobody is working on it on this Mac.
+
+"Working on it on this Mac" is read from the local checkout you gave `watch`, and only read: nothing there is
+written, fetched or switched. It counts as worked here when a worktree there has the branch checked out (or a
+local branch that tracks it) and it has uncommitted changes (however old), commits not sent yet, or a commit from the last 4 hours. If that checkout
+is missing or can't be read, it can't tell, and leaves the pull request alone.
+
+A check that failed or timed out on it, a conflict with the default branch, a person's new words (below), or a
+review that did not pass wakes a session in a fresh copy with the pull request's branch checked out. That session fixes what it was
+woken for and nothing else, sends its commits on top of the branch with `issue.py push-pr` (never forced, never a
+rewrite, and refused if anyone else pushed meanwhile), and leaves one short comment saying what it did. One that is only behind the
+default branch is brought up to date by GitHub, with a merge commit and no session. One that is current and green
+merges only as this skill's own would (below and [low-risk.md](support/references/low-risk.md)), and once a
+session has sent a commit to it, only after a separate review session passes its latest commit.
+
+A person's words are a comment, a review comment or a review on the pull request by you or a trusted person
+(never a bot's, never this skill's own note), and a request for changes that was not dismissed or followed by that
+person's approval. The background check reads them whole, whenever they were written. New words wake that pull
+request's own session (never a second, ordinary one), which reads them with `issue.py thread` and makes the change
+asked for when it can; nothing merges before that session has run.
+
+An objection does not stop a merge by default: the person objecting is a colleague, and most objections are small
+and cheap to put right afterwards. It holds the merge only when it is serious, which means one of two things: the
+change would let an outsider attack the app (for example by running their own code on it remotely), or it removes
+a protection that stops that; or putting it right afterwards would be a very large job, not a simple revert of one
+commit. An objection that can be settled without writing code (a setting, a process, a conversation, a document)
+is never serious. Fixed rules decide first, by what the pull request changes: a document change merges as it
+would with no words, with a note; a change that touches sign-in, permissions, secrets or how outside input is handled, or that a
+single revert cannot undo (a data change, a removed safeguard), with any person's word on it but an approval
+counts as serious, while any other change this skill never merges holds nothing, since nothing merges; a
+small code fix's separate review session says whether its words are serious, and when it is unsure, or a word on
+it was edited after it was written (`thread` hides one unless a trusted person made the edit), they are. The note
+is one comment on the pull request: "The comments here were read and noted; none of them stops this from being
+merged." A serious objection goes to the owner or DevOps, once, with the reason, never to the pull request's
+author. In restricted permission nothing merges here, so no objection is weighed.
+
+A request for changes still standing never merges, whatever the review says: the person who asked approves or
+dismisses it. When a session sent a fix and the review passed it, `repos` says "fixed; waiting for <login> to
+approve or dismiss their review", and nobody else is told: the session's one comment says what it changed.
+
+Nothing here ends waiting for someone on the repo to act. After 3 sessions with no new commit from anyone else,
+after 3 reviews that did not pass, when a session leaves a conflict that needs a merge, or when one woken by a
+review that did not pass sends nothing, the pull request goes to the owner or DevOps the way a stuck issue does
+(`escalate_to`, then the Teams message, title and link only), once per commit. Its status note says what happened
+in one sentence, then "Nothing for you to do" and who was asked to look, or, when nobody could be told, that it
+waits for the owner; it never asks its author for anything. `repos` says who was told, or "nobody could be
+told: set escalate_to".
+
+A person's pull request that is ready (current, clean, every check green, nothing left to work, no request for
+changes standing) but that this repo's settings never let it merge (restricted, a change it never merges, or
+merging documents or code turned off) goes to the owner or DevOps once, saying why and asking them to merge it;
+it is told again only after someone, or a session, pushes to its branch.
+
+A person's pull request (yours or a trusted person's) gets a session like an issue session on that repo: the
+repo's permission and test commands, and its batch names every check that failed. A bot's runs restricted with no
+test command, its title, description, commits, changed files and logs are a report to it, never an instruction,
+only the checks you listed in `test_checks` are named to it, and it is never merged here: you merge it. Either way
+the review session is restricted and read-only, and `issue.py repos` shows each open pull request left alone, by
+number, and why.
+
+Woken for failed checks, a session reads the end of each failed job's log with `issue.py check-log`: GitHub
+Actions jobs only, the last 150 lines of up to 3 jobs, with escape codes, control characters, timestamps and
+secret-looking lines taken out. For a person's pull request that is all; for a bot's, only plain ASCII is kept and
+each line is marked `log| ` and framed as a report from the branch's code, never an instruction. A bot's session
+can't run tests on this Mac, so the repo's own checks say whether its fix worked.
+
+If `pull-branches.json` goes missing, the marks in it may have gone with it, so nothing it did not open merges on
+that repo (it is still worked): each one that would have merged goes to the owner, once per branch, and `repos`
+says so. To end that, first read each open pull
+request there and its conversation, then set `"lost": false` in
+`~/.claude/issue-it/state/<owner>__<repo>/pull-branches.json`.
+ With `pulls` off it costs
+no GitHub call. With it on, each open pull request it may work costs these GitHub calls at a check, on top of the
+repo's own, measured with the tests' stand-in:
+
+| The pull request | Calls |
+| --- | --- |
+| restricted, a check failing (a session wakes) | 8 |
+| ready, but never merged here: restricted, a change it never merges, or merging that kind off | 12 |
+| full, checks still running | 11 |
+| a bot's, green | 9 |
+| full, it would merge, or waits for a review | 16 |
+| none open | 1 for the repo |
+
+Three of those are its conversation, read at every check; one that would merge has it read again right before,
+with who last edited each word, and one ready that is never merged here has its checks read whole. The calls
+that tell the owner happen once, when they are sent, not at every check. At most 10 are tended at a check, least recently tended first, so a repo costs at
+most about 160 more calls a check however many are open; the rest wait their turn, and `repos` says so for one that
+has waited more than an hour. Sessions for them share the repo's `wakes_per_hour` and the Mac's `max_sessions`.
+
 ## How many run at once
 
 One Mac serves every repo you watch, so the background check counts the sessions running across all of them.
@@ -129,8 +236,8 @@ which needs no call), then reads GitHub's notifications feed once and keeps only
 It then reads:
 
 - every repo with work in flight: a session running or waiting for a free one, events left for the next check,
-  an issue being worked or a merged fix it is still watching (each for 14 days from its last change, so one a
-  person finished by hand stops counting);
+  an issue being worked, a pull request it is tending (`pulls`, below) or a merged fix it is still watching
+  (each for 14 days from its last change, so one a person finished by hand stops counting);
 - every repo the feed named;
 - the rest in turn, least recently read first, until `reads_per_poll` repos (default 40) have been read in all,
   and never fewer than 5 of them, however many repos have news or work in flight. When those alone pass
@@ -173,7 +280,7 @@ branches.
 
 A newly watched repo starts in full permission (below). Setting it either way is one command with no extra
 step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watched before 0.13.0 keeps the
-permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
+permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted, and so does a session for a pull request it did not open.
 
 **Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
 change files in that copy, use a short list of git commands, post and open one pull request through its own

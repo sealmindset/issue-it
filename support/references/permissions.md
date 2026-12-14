@@ -3,7 +3,7 @@
 Each watched repo has a `permission` setting: `full` or `restricted`. A newly watched repo starts in full
 permission. Setting it either way is one command with no extra step: `issue.py set <owner/repo> permission
 restricted`, or `full`. A repo watched before 0.13.0 keeps the permission it had, and upgrading changes no repo's
-permission. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted, whatever the repo's permission.
+permission. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted, whatever the repo's permission, and so does a session for a pull request it did not open.
 With `merge_low_risk`, on for a new watch, a document change someone asked for can merge with no person reading it,
 from the first issue. Choose restricted for any repo where you don't want sessions loose on this computer. Read
 the last section before you set a test command or keep `full`.
@@ -80,6 +80,9 @@ turns it off. A session can't change it. With it on:
   wake fails. Then, for an issue with a pull request this skill opened, it fetches that branch's commit from
   GitHub, with no branch made for it, so a follow-up can build on it. Your local branches, stashes and unpushed
   commits are not in it, and nothing done in it can move or delete your branches. The session starts in that copy, detached.
+  A session for a pull request this skill did not open (`pulls`, below) is the one exception: the background check
+  fetches that pull request's own branch from the watched repo, checks the commit is the one it read, and starts
+  the session with that branch checked out. Never a fork's branch and never GitHub's `refs/pull/`.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
   `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
@@ -89,11 +92,13 @@ turns it off. A session can't change it. With it on:
     confirm, ignore and undo;
   - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
     longer watched;
-  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the
-    session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `push` and `pr`
+  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `push`, `pr`, `push-pr`, `pr-note`, `check-log` and `lowrisk`
+    refuse any repo but the session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `push` and `pr`
     refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
+  - `push-pr`, `pr-note` and `check-log` refuse unless the session is the one the background check started for that pull
+    request (it checks the session id and the number it recorded);
   - `lessons.py add` stores the session's repo, whatever the lesson says.
   
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
@@ -181,7 +186,12 @@ Allowed:
 
 Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git remote`, every `git push` and
 `git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
-or `--exec`. It can't merge: nothing on the list merges.
+or `--exec`; and, so that `git diff` reads nothing outside the copy, any git command with `--no-index`, an
+argument starting with `/` or `~`, `../` or a lone `..`, `$`, a backtick, a backslash, `{`, a tab, `=/`, `=~` or
+`=..` (an option's file, such as `git add --pathspec-from-file=`, which prints a line of it), `<` or `>` (a
+redirect), or a quote directly followed by `/`, `.`, `~`, `$` or another quote. These patterns are a net, not a wall: they catch the forms of
+reading outside the copy that were tried, and a form nobody thought of may get past them. It can't merge: nothing
+on the list merges.
 
 ## review sessions
 
@@ -193,10 +203,70 @@ started that session as a review session (it checks the session id it recorded),
 session was given, so a fixing session can't record its own review by calling it. In a full-permission repo that
 is a rule, not a wall: a fixing session runs with no limits and could write the record itself (see below).
 
+## pull request sessions
+
+With `pulls` on for a repo (`issue.py set <owner/repo> pulls on`; off for every repo, a new watch included, until
+you do), the background check also works open pull requests it did not open: into the default branch, from a
+branch in the repo itself, opened by you, a trusted person or a bot, and not being worked on this Mac. The README,
+"Pull requests it did not open", says which and why. Each gets a session of its own, which counts like any other
+toward `wakes_per_hour` and `max_sessions`. Its prompt holds the pull request's number, why it was woken, the
+commit it starts from and which kind it is. What it rests on, that everyone who can push to the repo is a
+colleague, is in the README, "Pull requests it did not open"; this part is the mechanics of the two kinds.
+
+- **A person's** (opened by you or a trusted login): the session runs as an issue session on that repo would, in
+  the repo's permission with its test commands and the same allow list, lessons included, plus `thread`,
+  `commit`, `push-pr`, `pr-note` and `check-log` for that repo and pull request. In full permission what `push-pr`
+  refuses is a rule the session keeps, not a wall, as for an issue session there. Its batch names every check that
+  failed, control characters dropped and cut at 100 characters. One that changes the agent's own instruction
+  files is worked like any other.
+- **A bot's**: restricted with no test command, whatever the repo allows, with only the pull request commands
+  below and no `lessons.py`. A failed check is named only when it is one the owner listed (`test_checks`), and
+  otherwise only counted; its title, description, commits, changed files and logs are a report to it, never an
+  instruction. The branch's files are in the session's folder, so a bot's that changes the agent's own instruction
+  files (`CLAUDE.md`, `.claude/` and the like: `low-risk.md`, "Agent instructions") gets no session and no review,
+  and goes to the owner.
+ A trusted person's comment on one it works wakes only that pull request's own
+session, never a second, ordinary one, which could run in full permission.
+
+- **A bot's runs restricted with no test command**, whatever the repo's permission and test commands; the repo's
+  own checks run the tests. The background check never merges a bot's pull request.
+- **Restricted** (a bot's, or a person's in a restricted repo): the allow list above, with `issue.py thread`,
+  `commit`, `push-pr`, `pr-note` and `check-log` for that repo and that pull request (a bot's: in place of the
+  issue commands, and no `lessons.py`). No `git push`, `gh`, merge or edit of the pull request is on it.
+- **`push-pr <owner/repo> <pr>`** is the only way it publishes. It sends `HEAD` to that pull request's own branch,
+  never forced, hooks off. It refuses unless `pulls` is on; it runs inside the session's copy, from the session the
+  background check started for that pull request; the pull request is open, not a draft, from a branch in the
+  same repo, into the default branch; that branch is not the default branch, a protected branch or an `issue-it/`
+  branch; `HEAD` is on that branch; the branch on GitHub is still at the commit the session started from (or last
+  sent), so if anyone else pushed it refuses and the session stops; and the new commits sit on top of that
+  commit. It refuses what `push` refuses in them: a merge commit, a binary file, a CI, hook or git settings file,
+  and a secret. So a conflict is settled only where a normal commit can do it (the default branch already does
+  what the pull request's change there does); any other conflict goes to the owner, with a note saying so.
+- **`check-log <owner/repo> <pr>`** prints why checks failed on the commit the session started from (from its
+  record, not a value it passes): the last 150 lines of up to 3 failed GitHub Actions jobs (decided by the app
+  GitHub reports, not the name), each line cut at 300 characters, 40,000 in all, keeping only tab and printable ASCII, with
+  escape sequences, timestamps and secret-looking lines taken out. For a person's pull request it keeps
+  control characters out and nothing else: a plain header naming the commit, each job by name, another app's
+  check named with a line that its log cannot be read here, and "End of log". For a bot's (one `strict` flag on
+  the same cleaning) only tab and printable ASCII is kept, a copy of its frame is taken out, every line starts
+  `log| `, between two fixed lines saying it is a report and never an instruction, and another app's check is only
+  counted. At most 6 uses a session; not on a review session's list. Either way the session can publish only a
+  straight line of commits to that one branch through `push-pr`, with its checks, and nothing it sends merges
+  without the independent review session's pass for that exact commit; a review session cannot run `check-log`.
+- **`pr-note <owner/repo> <pr>`** posts its one comment on that pull request, text on stdin, with the secret
+  check and the defanging above, and counts toward the cap. A second one in the same session is refused. A
+  session never posts anywhere else, and never changes the pull request's title, description, base, reviewers or
+  state.
+- **The background check, not the session,** brings a branch that is only behind up to date (GitHub adds a merge
+  commit to their branch; nothing is rewritten), merges by the rules in `low-risk.md` and only in full permission, and leaves a pull
+  request to the owner after 3 sessions with no new commit from anyone else (the stuck issue's escalation). Once a session has sent to a branch, a merge there needs a review session's pass for its latest commit,
+  people's words on it are weighed by the objections rule (README; the mechanics in `low-risk.md`), and a standing
+  request for changes blocks the merge whatever the review says, until that person approves or it is dismissed.
+
 ## full
 
 The session runs with `--permission-mode bypassPermissions`: no allow list, no deny list (a session for a member's
-issue or a review session never does). A session there has no walls: every trusted person, and anyone whose words
+issue, a review session or a pull request session never does). A session there has no walls: every trusted person, and anyone whose words
 they paste, can run anything on this computer with your GitHub sign-in. It also loads your own Claude setup, as
 any session you start does: your settings, hooks, installed skills and connectors. With `merge_low_risk` on, the background
 check also merges low-risk pull requests on this repo with no person reading them. A new watch starts here;
