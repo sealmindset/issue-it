@@ -21,7 +21,7 @@ The owner and one DevOps engineer serve 2,000+ GitHub Enterprise repos whose use
 - A fresh copy per wake, restricted by default, and the per-repo merge switches stay as they are.
 - A session never deploys, releases, or changes access, permissions, secrets or settings. Admin requests are prepared and approved by a person.
 - A pull request from a fork is never checked out.
-- Each card ships as its own release: tests first, a Fable review, and for the trust-boundary cards a design check with the owner first.
+- Each card ships as its own release: tests first, an Opus review, and for the trust-boundary cards a design check with the owner first.
 
 ## Definition of done -- how we'll know it's complete
 Its cards are done.

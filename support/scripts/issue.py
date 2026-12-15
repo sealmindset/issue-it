@@ -149,6 +149,9 @@ SESSION_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPD
 TEST_COMMAND_WARNING = "With a test command set, a session can run any code it writes. " \
                        "Restricted is only as safe as the text it reads."
 NUM_RE = re.compile(r"[0-9]{1,9}")      # ASCII digits only: "²".isdigit() is True and int("²") fails
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")     # ASCII letters and digits only, 1-100 characters
+MODEL_WARNING = ("No model is set: sessions follow your default model, which changes with /model. To pin one: "
+                 "issue.py model <model id>")
 COMMENT_CAP = 12                         # questions and results per session; status edits do not count
 # GitHub turns these into notifications or closed issues. In anything the skill posts they are put in backticks.
 MENTION_RE = re.compile(r"(?<![\w`/])@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9_.-]+)?")
@@ -239,6 +242,13 @@ def session_limit(cfg):
         return v, None
     return default, (f"max_sessions in the settings is {json.dumps(v)}, not a whole number of 1 or more; the limit "
                      f"is {default}")
+
+
+def model_state(cfg):
+    """(the pinned model id, or None) and (the warning, or None): what watch and repos show. Unset is today's
+    behaviour: a session follows its own default model."""
+    m = cfg.get("settings", {}).get("model")
+    return (m, None) if m else (None, MODEL_WARNING)
 
 
 def read_budget(cfg):
@@ -699,6 +709,8 @@ def cmd_watch(repo, path, flag, remote=None):
     where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
     print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "
           f"permission: {rc.get('permission', 'restricted')}")
+    mid, mwarn = model_state(cfg)
+    print(f"sessions use model {mid}" if mid else mwarn)
     line = subscribe(repo)
     if line:
         print(line)
@@ -731,7 +743,9 @@ def cmd_repos():
     reads = [feeds.get(h) for h in {rc.get("host", DEFAULT_HOST) for rc in repos.values()}]
     checks = {"reads_per_poll": read_budget(cfg)[0], "watched": len(repos), "visited_last_poll": record.get("visited"),
               "feed": None if not reads or None in reads else min(reads)}     # the oldest, when there are hosts
-    print(json.dumps(repos | {"sessions": sessions, "checks": checks}, indent=1))     # not repos: no slash
+    mid, mwarn = model_state(cfg)
+    model = {"id": mid, "warning": mwarn}
+    print(json.dumps(repos | {"sessions": sessions, "checks": checks, "model": model}, indent=1))   # not repos: no slash
     return 0
 
 
@@ -739,6 +753,24 @@ def watched(cfg, repo):
     if repo not in cfg["repos"]:
         raise Refused(f"{repo} is not watched. Run: issue.py watch {repo} <path>")
     return cfg["repos"][repo]
+
+
+def cmd_model(id_):
+    """A global setting (no repo): which model a woken session is started with. 'none' removes it, so a session
+    follows its own default model again."""
+    cfg = config()
+    if id_ == "none":
+        cfg.setdefault("settings", {}).pop("model", None)
+        write_json(CONFIG, cfg)
+        print(MODEL_WARNING)
+        return 0
+    if not MODEL_RE.fullmatch(id_):
+        raise Refused("refused: a model id is 1-100 letters, digits and . _ - : [ ], starting with a letter or "
+                      "digit; nothing changed")
+    cfg.setdefault("settings", {})["model"] = id_
+    write_json(CONFIG, cfg)
+    print(f"sessions use model {id_} from the next wake")
+    return 0
 
 
 def cmd_trust(repo, action, login):
@@ -2854,7 +2886,7 @@ def main(argv):
             raise Refused("an issue or pull request number is needed, in plain digits")
         return int(rest[i])
 
-    changes_settings = cmd in ("watch", "unwatch", "set", "schedule", "poll") or \
+    changes_settings = cmd in ("watch", "unwatch", "set", "model", "schedule", "poll") or \
         (cmd == "trust" and rest[1:2] in (["add"], ["remove"]))
     if changes_settings and in_session():
         print("refused: a woken session can't change what is watched, who is trusted, the settings or the "
@@ -2879,6 +2911,8 @@ def main(argv):
                                                            "merge_code_fixes", "merge_low_risk", "members",
                                                            "escalate_to", "teams_webhook"):
             return cmd_set(repo_arg(), rest[1], rest[2:], bool(flags))
+        if cmd == "model" and len(rest) == 1:
+            return cmd_model(rest[0])
         if cmd == "poll" and not rest:
             return cmd_poll("--dry-run" in flags)
         if cmd == "thread" and len(rest) == 2:

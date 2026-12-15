@@ -1,7 +1,7 @@
 ---
 name: issue-it
 description: "Work GitHub issues on the repos you watch, from your own Mac. A background job checks GitHub every few minutes; when a trusted person opens an issue or comments on one, it wakes a Claude Code session in a fresh copy of that repo. The session asks a short question if it needs one, finds the cause, fixes it test-first, opens a pull request that says 'Fixes #n', and reports back on the issue in plain words. It stops at the open pull request. People you don't trust never reach the model, unless you let an organisation's members and a repo's collaborators in for that repo. Use when the user runs /issue-it, or asks to watch a repo's issues, to trust someone on a repo, to turn the issue watcher on or off, or to work one GitHub issue now."
-argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|test_checks|permission|merge_code_fixes|merge_low_risk|members|escalate_to|teams_webhook ... | on | off | poll [--dry-run | --rehearse] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
+argument-hint: "[watch <owner/repo> [path] [--remote <name>] | unwatch <owner/repo> | trust <owner/repo> add|remove|list [login] | set <owner/repo> test_commands|test_checks|permission|merge_code_fixes|merge_low_risk|members|escalate_to|teams_webhook ... | model <id>|none | on | off | poll [--dry-run | --rehearse] | <issue url or owner/repo#n> | lessons [list waiting | confirm <id> | ignore <id>] | update | help]"
 allowed-tools:
   - Read
   - Write
@@ -49,6 +49,7 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it set <owner/repo> members on\|off` | Let members of the repo's organisation, and collaborators on it, open requests there: their session runs restricted with no test command, and a trusted person merges what it opens (off by default). Turning it on asks you first |
 | `/issue-it set <owner/repo> escalate_to <login> ...` | Who a stuck issue there is assigned to (no logins: nobody) |
 | `/issue-it set <owner/repo> teams_webhook <address>\|none` | The Teams address the background check tells when an issue there is stuck. It stays on this Mac |
+| `/issue-it model <id>\|none` | Pin the model woken sessions use, or remove the pin (unset: a session follows your own default model) |
 | `/issue-it on` / `off` | Turn the background check on or off (macOS only) |
 | `/issue-it poll [--dry-run \| --rehearse]` | Check GitHub once now. `--dry-run` says what it would do and does nothing; `--rehearse` wakes real sessions but nothing reaches GitHub, a git remote or Teams |
 | `/issue-it <issue link or owner/repo#n>` | Work one issue now, in this session |
@@ -83,6 +84,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   `checks` is not a repo either: the `reads_per_poll` setting, how many repos are watched, how many the last
   check read (it can be more than the setting; the rule is in the README, "Thousands of repos from one sign-in"),
   and when GitHub's notifications feed was last read (null until every host's feed has been read).
+  `model` is not a repo either: say which model sessions use, or pass on its warning word for word when none is
+  pinned.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
   - Exit 0: say it is watching, the permission its last line names, and the main things that wake
@@ -142,6 +145,8 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   issue's title and link only, up to one check after an issue gets stuck. Never repeat the address back.
 - **set permission**: run `issue.py set <repo> permission full|restricted` and say the result in one line.
   What each means is in `permissions.md`.
+- **model**: run `issue.py model <id>|none` (global, not per repo) and pass on the line it prints: which model
+  sessions now use from the next wake, or its warning when none is pinned.
 - **on** / **off**: `issue.py schedule on|off`. On anything but macOS, pass on that it is macOS only and say
   `/issue-it poll` works by hand.
 - **poll**: `issue.py poll [--dry-run | --rehearse]`.
