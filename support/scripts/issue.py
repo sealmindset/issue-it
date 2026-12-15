@@ -150,8 +150,8 @@ TEST_COMMAND_WARNING = "With a test command set, a session can run any code it w
                        "Restricted is only as safe as the text it reads."
 NUM_RE = re.compile(r"[0-9]{1,9}")      # ASCII digits only: "²".isdigit() is True and int("²") fails
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")     # ASCII letters and digits only, 1-100 characters
-MODEL_WARNING = ("No model is set: sessions follow your default model, which changes with /model. To pin one: "
-                 "issue.py model <model id>")
+MODEL_WARNING = ("No model is set: sessions use Claude Code's default model, which can change without notice. "
+                 "To pin one: issue.py model <model id>")
 COMMENT_CAP = 12                         # questions and results per session; status edits do not count
 # GitHub turns these into notifications or closed issues. In anything the skill posts they are put in backticks.
 MENTION_RE = re.compile(r"(?<![\w`/])@[A-Za-z0-9][A-Za-z0-9-]*(/[A-Za-z0-9_.-]+)?")
