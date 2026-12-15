@@ -6630,7 +6630,9 @@ class Rehearse(Base):
     def test_the_readme_says_a_rehearsal_saves_no_members_record_so_a_members_issue_text_is_hidden(self):
         """Review 7, Important: a rehearsal saves no members record, so a rehearsal session woken for a member's issue
         is told its text is hidden; a rehearsal shows that a member's event wakes a session, not what that session
-        does with the text. Each fact is looked for in a sentence about members or the sentence after it."""
+        does with the text. Review 8, Important: that holds only for a member's issue that no real poll has recorded
+        yet (a record a real poll wrote earlier stays, and a rehearsal session for that issue reads the member's text).
+        Each fact is looked for in a sentence about members or the sentence after it."""
         ss = self.sentences(self.readme_part())
         near = [" ".join(ss[i:i + 2]) for i, s in enumerate(ss) if re.search(r"(?i)\bmembers?\b", s)]
         self.assertTrue(near, "the rehearse part says nothing about members: it does not say a rehearsal saves no "
@@ -6648,6 +6650,10 @@ class Rehearse(Base):
             "not what that session does with the text":
                 r"(?i)\b(?:not|cannot|can't|doesn't|does not|never|nor)\b[^.;]*?\b(?:what|how)\b[^.;]*?"
                 r"\b(?:does|do|did|handles?|works?|reads?|treats?|uses?|makes?)\b",
+            "it covers only a member's issue that no real poll has recorded yet":
+                r"(?i)\b(?:not|no|never|yet|already|earlier|real (?:polls?|checks?))\b[^.;]{0,40}?"
+                r"\b(?:recorded|wrote|written)\b"
+                r"|\b(?:recorded|wrote|written)\b[^.;]{0,40}?\b(?:yet|already|earlier|before|real (?:poll|check))\b",
         }
         missing = [fact for fact, pattern in facts.items() if not any(re.search(pattern, w) for w in near)]
         self.assertEqual(missing, [], f"the members limit is missing facts; what it says about members: {near}")
