@@ -6627,6 +6627,55 @@ class Rehearse(Base):
                             "it still says to look for `REHEARSAL: would`, which misses the poll's lines that name "
                             "the repo first (`REHEARSAL: <owner>/<repo>: would ...`)")
 
+    def test_the_readme_says_a_rehearsal_saves_no_members_record_so_a_members_issue_text_is_hidden(self):
+        """Review 7, Important: a rehearsal saves no members record, so a rehearsal session woken for a member's issue
+        is told its text is hidden; a rehearsal shows that a member's event wakes a session, not what that session
+        does with the text. Each fact is looked for in a sentence about members or the sentence after it."""
+        ss = self.sentences(self.readme_part())
+        near = [" ".join(ss[i:i + 2]) for i, s in enumerate(ss) if re.search(r"(?i)\bmembers?\b", s)]
+        self.assertTrue(near, "the rehearse part says nothing about members: it does not say a rehearsal saves no "
+                              "members record, so a rehearsal session for a member's issue is told its text is hidden")
+        facts = {
+            "a rehearsal saves no members record":
+                r"(?i)\b(?:no|not|never|nothing)\b[^.;]{0,60}?"
+                r"\b(?:record\w*|members\.json|sav\w*|writ\w*|kept|keeps?|stor\w*)\b"
+                r"|\b(?:records?|saves?|writes?|keeps?|stores?)\b[^.;]{0,20}?\b(?:no|nothing|not|never)\b",
+            "a rehearsal session for a member's issue is told its text is hidden":
+                r"(?i)\b(?:text|body|words)\b[^.;]*?\bhidden\b|\bhid(?:den|es?)\b[^.;]*?\b(?:text|body|words)\b"
+                r"|\b(?:cannot|can't|can not|does not|doesn't|never)\s+(?:read|see)\b",
+            "a rehearsal shows that a member's event wakes a session":
+                r"(?i)\b(?:shows?|showing|see|tells?|proves?|confirms?)\b[^.;]*?\bwakes?\b",
+            "not what that session does with the text":
+                r"(?i)\b(?:not|cannot|can't|doesn't|does not|never|nor)\b[^.;]*?\b(?:what|how)\b[^.;]*?"
+                r"\b(?:does|do|did|handles?|works?|reads?|treats?|uses?|makes?)\b",
+        }
+        missing = [fact for fact, pattern in facts.items() if not any(re.search(pattern, w) for w in near)]
+        self.assertEqual(missing, [], f"the members limit is missing facts; what it says about members: {near}")
+
+    def test_the_readme_does_not_give_one_line_form_for_every_poll_line(self):
+        """Review 7, Minor 1: the lines start `REHEARSAL:`; some name the repo before `would`, some (subscribe, a
+        stranger's label) name it after. The README must not give `REHEARSAL: <owner>/<repo>: would ...` as the form of
+        every poll line: where it shows that form, a word such as 'some' or 'most' qualifies it in the same sentence,
+        or the part says that some lines name the repo after `would`."""
+        part = self.readme_part()
+        self.assertRegex(part, r"\b(?i:start|begin)\w*\s+(?i:with\s+)?`?REHEARSAL:(?!\s*would\b)",
+                         "it does not say to look for lines starting `REHEARSAL:`")
+        qualified = re.compile(r"(?i)\b(?:some|most|many|several|may|might|can|could|often|usually|sometimes|"
+                               r"others?|not all|not every)\b")
+        named_after = re.search(r"REHEARSAL: would\b[^`]*?<owner>/<repo>"
+                                r"|(?i:\bafter\s+`?would\b|\bnames?\b[^.;]{0,30}?\b(?:repo|it)\b[^.;]{0,15}?\bafter\b)",
+                                part)
+        unqualified = []
+        for m in re.finditer(r"REHEARSAL: <?[\w.-]+>?/<?[\w.-]+>?: would\b", part):
+            before = re.split(r"[.!?]\s", part[max(0, m.start() - 80):m.start()])[-1]
+            after = re.split(r"(?<=[.!?])\s", part[m.end():m.end() + 80])[0]
+            if not qualified.search(before) and not qualified.search(after):
+                unqualified.append(f"{before}{m.group(0)}{after}")
+        self.assertFalse(unqualified and not named_after,
+                         f"it gives the repo-first form as the form of every poll line, but subscribe and a stranger's "
+                         f"label name the repo after `would` (`REHEARSAL: would subscribe ... to <owner>/<repo>`): "
+                         f"{unqualified}")
+
 
 if __name__ == "__main__":
     unittest.main()
