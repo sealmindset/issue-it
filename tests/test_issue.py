@@ -5293,6 +5293,70 @@ class Rehearse(Base):
         """The lines, with the text after `FAILED: JSONDecodeError` left out."""
         return [re.sub(r"(FAILED: JSONDecodeError):.*", r"\1", x) for x in lines]
 
+    REC7 = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True, "review": {"sha": "abc", "verdict": "pass"}}
+    REC8 = {"pr": 8, "branch": "issue-it/4-fix", "sha": "def", "ready": True}         # ready, no review yet
+    REVIEWED8 = {**REC8, "review": {"sha": "def", "verdict": "pass"}}
+
+    def two_fixes(self, rec8):
+        """Adversarial round 3, finding 1, as its probe set it: rob/app merges code fixes, and two of its own pull
+        requests are open, each a small tested code fix, current with main, clean and every check green: #7 for issue
+        #3 (ready and reviewed, REC7) and #8 for issue #4 (head sha def, recorded as rec8)."""
+        self.code_fix(self.REC7)
+        self.recs({"3": self.REC7, "4": rec8})
+        pr8 = self.pr7()
+        pr8.update(number=8, node_id="PR_8", body=f"Fixes #4\n\n{MARK}", html_url="https://github.com/rob/app/pull/8",
+                   head={"sha": "def", "ref": "issue-it/4-fix", "repo": {"full_name": "rob/app"}})
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr7(), pr8],
+            "GET repos/rob/app/compare/main...def": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/8": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "def"}},
+            "GET repos/rob/app/pulls/8/files": FIX,
+            "GET repos/rob/app/commits/def/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/def/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/8/merge": {"merged": True, "sha": "merged2"},
+            "GET repos/rob/app/issues/4/labels": [], "GET repos/rob/app/issues/4/comments": []})
+        self.write_routes()
+
+    def woke(self, rehearse):
+        """The sessions the stand-in claude recorded with that ISSUE_IT_REHEARSE ("1", or None for a real session):
+        each one's repo, its numbers, and whether it is a review session."""
+        return [(c["repo"], c["numbers"], "ISSUE_IT_REVIEW" in c["env"]) for c in self.sessions()
+                if c["rehearse"] == rehearse]
+
+    def two_fix_polls(self, rec8, rehearse):
+        """Adversarial round 3, finding 1, as its probe ran it (two_fixes). A rehearsal first when asked: it merges
+        nothing, writes nothing to GitHub, prs.json, a stage or merged.json, and its lines say which pull requests it
+        would merge. Then one real poll, once every session has ended. Returns which pull requests the rehearsal
+        would merge and the sessions it woke, and what the real poll merged, said, left in merged.json and woke."""
+        self.two_fixes(rec8)
+        merged = self.home / "state" / "rob__app" / "merged.json"
+        out = {}
+        if rehearse:
+            r = self.run_it("poll", "--rehearse")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.settle()
+            self.assertEqual((self.merges(), self.writes()), ([], []), r.stdout)
+            self.assertFalse(merged.exists(), f"the rehearsal wrote merged.json: {r.stdout}")
+            self.assertEqual(self.recs(), {"3": self.REC7, "4": rec8})
+            self.assertFalse({"rob/app#3", "rob/app#4"} & set(self.stages()), self.stages())
+            out.update({"the rehearsal would merge": [
+                            int(m[1]) for x in self.said(r)
+                            if (m := re.match(r"REHEARSAL: rob/app: would merge pull request #(\d+)\b", x))],
+                        "the rehearsal woke": self.woke("1")})
+        r = self.run_it("poll")
+        self.quiet(r)
+        self.settle()
+        out.update({"the real poll said": self.repo_lines(r),
+                    "the real poll merged": [int(c["path"].split("/")[-2]) for c in self.merges()],
+                    "merged.json after": [(m["pr"], m["sha"], m["state"]) for m in self.merged()],
+                    "woken for real": self.woke(None)})
+        return out
+
+    TWO_FIXES_PLAIN = {          # a plain poll of two_fixes, as at BASE: one code fix at a time, so #8 is held
+        "the real poll said": ["rob/app: merged pull request #7 (code-fix, reviewed, current, every check green)"],
+        "the real poll merged": [7], "merged.json after": [(7, "merged1", "watching")], "woken for real": []}
+
     # --- the flag ---
 
     def test_rehearse_is_a_flag_of_poll_alone_never_beside_dry_run_and_never_in_a_session(self):
@@ -5952,6 +6016,24 @@ class Rehearse(Base):
         self.assertEqual(self.recs(), {"3": rec})
         self.run_it("poll")                                             # without rehearsal, as before
         self.assertEqual([(m["sha"], m["state"]) for m in self.merged()], [("merged1", "watching")])
+
+    def test_two_ready_reviewed_code_fixes_a_rehearsal_would_merge_the_first_only_as_a_plain_poll_merges_one(self):
+        control = self.two_fix_polls(self.REVIEWED8, rehearse=False)    # adversarial round 3, finding 1 (a): a plain
+        self.assertEqual(control, self.TWO_FIXES_PLAIN)                 # poll alone merges #7 and holds #8
+        self.start_over()
+        case = self.two_fix_polls(self.REVIEWED8, rehearse=True)        # a rehearsal, then the same real poll
+        self.assertEqual(case.pop("the rehearsal would merge"), control["the real poll merged"])   # #7 only
+        self.assertEqual(case.pop("the rehearsal woke"), control["woken for real"])
+        self.assertEqual(case, control)                                 # without rehearsal, as before
+
+    def test_two_ready_code_fixes_a_rehearsal_wakes_no_review_for_the_unreviewed_second_when_a_plain_poll_wakes_none(self):
+        control = self.two_fix_polls(self.REC8, rehearse=False)         # adversarial round 3, finding 1 (b): #8 has
+        self.assertEqual(control, self.TWO_FIXES_PLAIN)                 # no review yet, and a plain poll asks for none
+        self.start_over()
+        case = self.two_fix_polls(self.REC8, rehearse=True)
+        self.assertEqual(case.pop("the rehearsal woke"), control["woken for real"])     # no review session for #8
+        self.assertEqual(case.pop("the rehearsal would merge"), control["the real poll merged"])
+        self.assertEqual(case, control)                                 # without rehearsal, as before
 
     def test_a_revert_is_rehearsed_no_push_no_pull_request_no_reopen(self):
         self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"})
