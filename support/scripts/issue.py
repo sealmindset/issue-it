@@ -169,7 +169,8 @@ REHEARSE = False     # set once in main(): ISSUE_IT_REHEARSE=1 in the environmen
 
 def rehearsing():
     """A rehearsal: real sessions wake, but nothing this script does reaches GitHub, a git remote or Teams. Each
-    write that would otherwise happen is replaced by one line starting 'REHEARSAL: would '."""
+    write that would otherwise happen is replaced by one line starting 'REHEARSAL: would ', or, from the poll,
+    'REHEARSAL: <owner>/<repo>: would '."""
     return REHEARSE
 
 
@@ -334,7 +335,9 @@ def waiting_since(repo):
 
 def unwait(sd):
     """The repo no longer waits for a free session. A record that can't be removed keeps its place in line until it
-    can be removed."""
+    can be removed. Under rehearsal, nothing is removed: the next real poll decides the same repo's place in line."""
+    if rehearsing():
+        return
     try:
         (sd / "waiting.json").unlink(missing_ok=True)
     except OSError:
@@ -1417,7 +1420,7 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
                 print(f"{repo}: would bring pull request #{n} up to date with {info['default_branch']}")
                 continue
             if rehearsing():
-                rehearsal_line(f"rebase pull request #{n} ({p['node_id']}) onto {info['default_branch']}")
+                rehearsal_line(f"rebase pull request #{n} ({p['node_id']}) onto {info['default_branch']}", repo=repo)
                 continue
             try:
                 gh("graphql", "POST", fields=(("query", UPDATE_BRANCH), ("id", p["node_id"]), ("sha", old)))
@@ -1608,7 +1611,7 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         except OSError:
             print(f"{repo}: another poll is running; skipped")
             return 0
-        sess = read_json(sd / "session.json", None)
+        sess = read_json(sd / "session.json", None) if rehearsing() else None
         if rehearsing() and sess and not sess.get("rehearsal"):
             # a real session's record (ended, running, or past its time) is left exactly as it is, before anything
             # else runs for this repo: the real check tends it, so no verdict, kill, FAILED line, Teams send or
@@ -1628,6 +1631,8 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 pass
             print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}){hint}")
             rcode = 1
+        if not rehearsing():     # the plain path reads its record only now, as at BASE, so a busy repo still gets
+            sess = read_json(sd / "session.json", None)     # its Teams messages before an unreadable record fails it
         if sess and not ours(sess):
             if not dry:
                 for line in review_ended(repo, sess):
@@ -1794,11 +1799,12 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
             elif held_by:     # only delays: nothing handled, labelled or sent
                 print(f"{held_by} {len(to_wake)} event(s) wait for a free one")
                 advance, slots["held"] = False, True
-                try:
-                    write_json(sd / "waiting.json", {"since": (waiting_since(repo) or {}).get("since", time.time()),
-                                                     "trusted": not members})
-                except OSError:     # it still waits; it only loses its place in line
-                    pass
+                if not rehearsing():     # the real poll works out the same place in line on its own
+                    try:
+                        write_json(sd / "waiting.json", {"since": (waiting_since(repo) or {}).get("since", time.time()),
+                                                         "trusted": not members})
+                    except OSError:     # it still waits; it only loses its place in line
+                        pass
             elif not Path(rc["path"]).is_dir():
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
                 advance, rcode = False, 1
@@ -2502,7 +2508,7 @@ def watch_merged(repo, rc, cfg, info, dry):
                 continue
             if rehearsing():
                 rehearsal_line(f"revert pull request #{m['pr']} (push issue-it/{m['issue']}-revert-{m['pr']}, "
-                                f"open a pull request, reopen #{m['issue']})")
+                                f"open a pull request, reopen #{m['issue']})", repo=repo)
                 continue
             pause_code_merges(repo)
             try:
@@ -2564,7 +2570,7 @@ def merge_revert(repo, rc, info, m, dry):
         print(f"{repo}: would merge the revert, pull request #{n}")
         return None
     if rehearsing():
-        rehearsal_line(f"merge the revert, pull request #{n}, and delete its branch")
+        rehearsal_line(f"merge the revert, pull request #{n}, and delete its branch", repo=repo)
         return None
     try:
         gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha})

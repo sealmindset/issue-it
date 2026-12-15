@@ -211,7 +211,8 @@ The details: `~/.claude/issue-it-support/references/permissions.md`.
 real session's record is still there: that repo is not touched at all, and the poll prints
 `REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it instead. For the rest,
 nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request, merge,
-revert, Teams message and subscribe prints a line starting `REHEARSAL: would` instead of happening. A rehearsal
+revert, Teams message and subscribe prints a line starting `REHEARSAL:` that says what it would do
+(`REHEARSAL: would ...`, or from the poll `REHEARSAL: <owner>/<repo>: would ...`) instead of happening. A rehearsal
 handles nothing: it reads and works through the same events a real check would, but it saves no change to what
 has been handled, so the next real check sees and works the same events over again, for real. A rehearsal's
 sessions still count toward `wakes_per_hour`, the same as a real session's would.
