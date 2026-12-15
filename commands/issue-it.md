@@ -49,7 +49,7 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it set <owner/repo> members on\|off` | Let members of the repo's organisation, and collaborators on it, open requests there: their session runs restricted with no test command, and a trusted person merges what it opens (off by default). Turning it on asks you first |
 | `/issue-it set <owner/repo> escalate_to <login> ...` | Who a stuck issue there is assigned to (no logins: nobody) |
 | `/issue-it set <owner/repo> teams_webhook <address>\|none` | The Teams address the background check tells when an issue there is stuck. It stays on this Mac |
-| `/issue-it model <id>\|none` | Pin the model woken sessions use, or remove the pin (unset: a session follows your own default model) |
+| `/issue-it model <id>\|none` | Pin the model woken sessions use, or remove the pin (unset: the default model can change without notice) |
 | `/issue-it on` / `off` | Turn the background check on or off (macOS only) |
 | `/issue-it poll [--dry-run \| --rehearse]` | Check GitHub once now. `--dry-run` says what it would do and does nothing; `--rehearse` wakes real sessions but nothing reaches GitHub, a git remote or Teams |
 | `/issue-it <issue link or owner/repo#n>` | Work one issue now, in this session |
@@ -88,13 +88,15 @@ Each runs `python3 $S/issue.py ...` or `python3 $S/lessons.py ...`. Pass on ever
   pinned.
 - **watch**: run `issue.py watch <owner/repo> [path] [--remote <name>]`. Always pass on the line it prints about the repo's own files
   steering the agent.
-  - Exit 0: say it is watching, the permission its last line names, and the main things that wake
+  - Exit 0: say it is watching, the permission its `watching ...` line names, and the main things that wake
     one from now on: a new issue from a trusted person, a comment from one on an issue or pull request a trusted
     person opened, and a failed scheduled run on the default branch. Nothing from before the watch is replayed.
     Say too that GitHub will now email the account for every issue, comment and pull request on the repo unless
     email is turned off in its notification settings (on GitHub: Settings, Notifications, Watching).
     The full list is the "What wakes it" row of `docs/DESIGN.md` in this skill's repo. On a restricted repo, offer
     `set ... test_commands` so a session can run the tests.
+    Pass on, word for word, the line after the `watching ...` line: which model sessions use, or the warning when
+    none is pinned.
   - Exit 1 with "is not yours": show the names it printed and its sentence "These people will be able to set an
     agent to work on this computer by opening an issue". Ask with one select: **Listen to me only** (recommended) or **Listen to
     the owners too** (you are always trusted, and you can add people later). Run `watch` again with `--no-trust-owner` or

@@ -120,8 +120,8 @@ those holding only members' events, then the rest in alphabetical order. Each re
 `max_sessions` stops the Mac from running too many at once. `issue.py repos` shows the limit in force, how many
 sessions are running, and which repos wait and since when.
 
-A woken session's model is `settings.model`, unset by default so it follows your own default model (changed with
-`/model`). Pin or clear it with `issue.py model <id>|none`; `watch` and `repos` show which model is pinned, or the
+A woken session's model is `settings.model`, unset by default: the default model can change without notice.
+Pin or clear it with `issue.py model <id>|none`; `watch` and `repos` show which model is pinned, or the
 warning when none is.
 
 ## Thousands of repos from one sign-in
