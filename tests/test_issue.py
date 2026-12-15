@@ -3233,8 +3233,15 @@ class FullByDefaultInWords(unittest.TestCase):
         flat = " ".join(text.split())
         self.assertIn("| `/issue-it set <owner/repo> permission restricted\\|full` | How much a session may do there "
                       "(a newly watched repo starts in full) |", text)
-        for said in ("Exit 0: say it is watching, the permission its last line names, and the main things that wake",
-                     "In full permission, run the commands your prompt lists; with none listed, use the repo's own "
+        # watch prints the permission on its `watching ...` line and the model line or the warning after it (Task 1),
+        # so the route names that line for the permission and passes on the one after it.
+        watch = " ".join(text.split("- **watch**:", 1)[1].split("\n- **", 1)[0].split())
+        for said in ("Exit 0: say it is watching, the permission its `watching ...` line names, and the main things "
+                     "that wake",
+                     "Pass on, word for word, the line after the `watching ...` line: which model sessions use, or "
+                     "the warning when none is pinned."):
+            self.assertIn(said, watch, said)
+        for said in ("In full permission, run the commands your prompt lists; with none listed, use the repo's own "
                      "test command",
                      "On a restricted repo, pass on what it prints",
                      "On a full repo, say the commands set in one line.",
@@ -3245,7 +3252,7 @@ class FullByDefaultInWords(unittest.TestCase):
                      "one line. What each means is in `permissions.md`."):
             self.assertIn(said, flat, said)
         for gone in ("restricted mode by default", "Allow full", "permission full --i-understand",
-                     "which has its own warning"):
+                     "which has its own warning", "the permission its last line names"):
             self.assertNotIn(gone, flat, gone)
 
     def test_the_docs_say_where_a_repo_starts(self):
@@ -6780,8 +6787,8 @@ class Model(Base):
     repos, and no shipped file names one model family."""
 
     PINNED = "claude-opus-5-5"
-    WARNING = ("No model is set: sessions follow your default model, which changes with /model. To pin one: "
-               "issue.py model <model id>")
+    WARNING = ("No model is set: sessions use Claude Code's default model, which can change without notice. To pin "
+               "one: issue.py model <model id>")     # Rob's answer, 2026-12-15: true in every mode
     WORD = "fa" + "ble"     # in two parts, so this file never holds the word whole
 
     def settings(self):
@@ -6935,6 +6942,24 @@ class Model(Base):
     def test_readme_and_design_document_the_setting(self):
         for p in ("README.md", "docs/DESIGN.md"):
             self.assertIn("settings.model", (ROOT / p).read_text(), p)
+
+    def test_no_document_says_sessions_follow_slash_model_and_each_says_the_default_can_change(self):
+        # A restricted or review session loads no user settings, so what /model picks may never reach it. The
+        # warning is worded to be true in every mode (Rob, 2026-12-15), and the documents say no more than it does:
+        # nothing ties a session to /model, nor to "your own" default model (the old wording), and each shows the
+        # warning or says the default model can change. The command file's help row says it too.
+        can_change = r"(?i)default model\b[^.|]*\b(can|may|could) change\b"
+        for p in ("README.md", "docs/DESIGN.md", "commands/issue-it.md"):
+            flat = " ".join((ROOT / p).read_text().split())
+            with self.subTest(doc=p):
+                self.assertNotRegex(flat, r"(?<![\w/-])/model\b")             # Claude Code's /model command
+                self.assertNotRegex(flat, r"(?i)\bfollow(s|ing)?\s+your\s+(own\s+)?default model\b")
+                self.assertTrue(self.WARNING in flat or re.search(can_change, flat),
+                                f"{p}: neither the warning nor a default model that can change")
+        rows = [x for x in (ROOT / "commands" / "issue-it.md").read_text().splitlines()
+                if x.startswith("| `/issue-it model <id>\\|none` |")]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertTrue(self.WARNING in rows[0] or re.search(can_change, rows[0]), rows[0])
 
     def test_the_e02_epic_asks_for_an_opus_review(self):
         text = " ".join((ROOT / ".claude" / "backlog" / "items" / "EPIC-02-work-like-robs-assistant" / "epic.md")
