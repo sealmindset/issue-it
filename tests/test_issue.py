@@ -3154,10 +3154,13 @@ class FullByDefault(Base):
         return json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
 
     def watching_line(self, out):
-        """watch's `watching ...` line. After it comes at most the line saying which model sessions use (Task 1),
-        nothing about full."""
+        """watch's `watching ...` line. After it comes nothing, or exactly one line saying which model sessions use
+        (Task 1): `sessions use model <id>` or the warning, word for word. Nothing about full."""
         [i] = [i for i, x in enumerate(out) if x.startswith("watching rob/app at ")]
-        self.assertTrue(all(x == Model.WARNING or x.startswith("sessions use model ") for x in out[i + 1:]), out)
+        after = out[i + 1:]
+        self.assertTrue(after == [] or len(after) == 1 and (
+            after[0] == Model.WARNING or re.fullmatch(r"sessions use model [A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}",
+                                                      after[0])), out)
         return out[i]
 
     def test_a_new_watch_starts_in_full_and_prints_only_what_it_always_did(self):
