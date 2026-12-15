@@ -80,11 +80,12 @@ STATUS_MARK = "<!-- issue-it:status -->"
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 NEEDS_OWNER = "issue-it:needs-owner"
 ACTIONS_BOT = "github-actions[bot]"
-STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothing-wrong", "stuck")
+STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothing-wrong", "stuck", "closed-by-person")
 OPEN_STAGES = ("looking", "needs-answer", "cause-found", "fix-ready", "stuck")
 STAGE_WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an answer to the question below.",
                "cause-found": "Found the cause. Working on a fix.", "fix-ready": "A change is ready and waiting for review.",
-               "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong."}
+               "done": "Done.", "nothing-wrong": "Looked into this and found nothing wrong.",
+               "closed-by-person": "Closed by a person."}
 NEEDS_HUMAN = "needs-human"     # on while the issue is stuck; stuck's status words are written by escalate()
 TEAMS_TRIES = 12                # failed sends of one Teams message before the poll gives up on it
 DEFAULTS = {"interval": 300, "wakes_per_hour": 6, "session_minutes": 60, "reads_per_poll": 40}
@@ -901,10 +902,11 @@ def is_alert(user, labels, is_pr, alert_labels):
 
 
 def collect(repo, info, login, since):
-    """Every candidate event since the cursor. Raises GhError on any failure. Text is read only to check
-    the marker and the steer prefix; none is kept."""
+    """Every candidate event since the cursor, the state ({number: "open"|"closed"}, issues only) GitHub's list of
+    issues gave for each, and the numbers of this skill's own currently-open pull requests. Raises GhError on any
+    failure. Text is read only to check the marker and the steer prefix; none is kept."""
     q = f"since={since}&per_page=100"
-    events, parents = [], {}
+    events, parents, states = [], {}, {}
 
     def parent_of(n, item=None):
         if n not in parents:
@@ -915,6 +917,8 @@ def collect(repo, info, login, since):
 
     for i in gh(f"repos/{repo}/issues?state=all&sort=updated&direction=asc&{q}", paginate=True):
         p = parent_of(i["number"], i)
+        if not p["is_pr"]:
+            states[i["number"]] = i["state"]
         if i["created_at"] >= since:
             events.append({"key": f"issue:{i['number']}", "kind": "pull" if p["is_pr"] else "issue",
                            "number": i["number"], "user": i.get("user"), "labels": p["labels"],
@@ -949,7 +953,8 @@ def collect(repo, info, login, since):
             events.append({"key": f"run:{r['id']}:{r.get('run_attempt', 1)}", "kind": "failed-run", "number": None,
                            "event": r.get("event"), "actor": (r.get("triggering_actor") or {}).get("login"),
                            "workflow": r["name"], "url": r["html_url"], "sha": r.get("head_sha")})
-    return events
+    open_prs = {n for n, p in mine.items() if p.get("state") == "open"}
+    return events, states, open_prs
 
 
 def classify(e, trusted, alert_labels, login, member=None):
@@ -1496,6 +1501,49 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
     return events, failed
 
 
+def end_stages(repo, dry, states, open_prs):
+    """A stage says what is true. For each issue of this repo at an open stage: its recorded pull request is not
+    among open_prs (this visit's list of this skill's own open pull requests) and one GET of it says merged ->
+    `done`; the issue's state in states (read from the visit's list of issues, no extra call) is 'closed' and no
+    recorded pull request was merged -> `closed-by-person`; its pull request closed unmerged with the issue still
+    open, or GitHub not saying 'closed' at all -> unchanged. Under --dry-run, prints 'would end ...' instead of
+    acting; under a rehearsal, one consolidated REHEARSAL line, nothing reached. Returns FAILED lines (without the
+    repo prefix, added by the caller)."""
+    problems = read_json(STATE / "problems.json", {})
+    recs = read_json(prs_file(repo), {})
+    failed = []
+    for key in sorted(k for k in problems if k.startswith(f"{repo}#")):
+        p = problems[key]
+        if p.get("stage") not in OPEN_STAGES:
+            continue
+        n = int(key.split("#", 1)[1])
+        pr = recs.get(str(n), {}).get("pr")
+        merged = False
+        if pr is not None and pr not in open_prs:
+            try:
+                merged = gh(f"repos/{repo}/pulls/{pr}").get("merged") is True
+            except GhError as e:
+                failed.append(f"FAILED to read #{n}'s pull request #{pr}, so its stage stays {p['stage']}: {e}")
+                continue
+        if merged:
+            new_stage = "done"
+            line = f"#{n}'s pull request #{pr} was merged by a person; the issue is done"
+        elif states.get(n) == "closed":
+            new_stage = "closed-by-person"
+            line = f"#{n} was closed by a person"
+        else:
+            continue
+        if dry:
+            print(f"{repo}: would end #{n}'s stage ({p['stage']}): {line}")
+            continue
+        if rehearsing():
+            rehearsal_line(f"end #{n}'s stage ({p['stage']}): {line}", repo=repo)
+            continue
+        set_status(repo, n, new_stage, status_body(STAGE_WORDS[new_stage], ""))
+        print(f"{repo}: {line}")
+    return failed
+
+
 def set_rec(repo, k, **changes):
     """Change issue k's record in prs.json under the lock; a value of None removes the key."""
     if rehearsing():
@@ -1728,7 +1776,7 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 print(f"{repo}: first poll; starting from now, history is not replayed")
             return rcode
         try:
-            events = collect(repo, info, login, cur["since"])
+            events, states, open_prs = collect(repo, info, login, cur["since"])
         except GhError as e:
             print(f"{repo}: FAILED to read events, nothing was done: {e}")
             log("read-failed", repo)
@@ -1743,7 +1791,8 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
             reverting, more_failed = watch_merged(repo, rc, cfg, info, dry)
         except GhError as e:
             reverting, more_failed = set(), [f"FAILED to check its merged code fixes on {info['default_branch']}: {e}"]
-        for line in failed + more_failed:
+        ended_failed = end_stages(repo, dry, states, open_prs)
+        for line in failed + more_failed + ended_failed:
             print(f"{repo}: {line}")
             rcode = 1
         handled, labelled = set(cur["handled"]), set(cur["labelled"])
@@ -2264,6 +2313,11 @@ def cmd_status(repo, n, stage, note):
         if not rehearsing():
             print(line)
         return 0
+    if stage in ("done", "nothing-wrong"):
+        pr = read_json(prs_file(repo), {}).get(str(n), {}).get("pr")
+        if pr is not None and gh(f"repos/{repo}/pulls/{pr}").get("state") == "open":
+            raise Refused(f"refused: #{n}'s pull request #{pr} is not merged yet; leave the issue at fix-ready "
+                          "(GitHub closes it when the pull request is merged)")
     set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
     if not rehearsing():
         print(f"{repo}#{n}: {stage}")

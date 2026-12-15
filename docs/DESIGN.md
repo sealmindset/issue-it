@@ -238,7 +238,13 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
 ## Stages
 
 `looking` -> `needs-answer` (a question is waiting) -> `cause-found` -> `fix-ready` (PR linked) ->
-`done` | `nothing-wrong` | `stuck`. Labels are `issue-it:<stage>`, plus `needs-human` while it is `stuck`.
+`done` | `nothing-wrong` | `stuck` | `closed-by-person`. Labels are `issue-it:<stage>`, plus `needs-human` while
+it is `stuck`.
+
+At each visit, an issue at an open stage ends from GitHub's own facts: its recorded pull request merged by a
+person ends `done`; its issue closed by a person, with no recorded pull request merged, ends `closed-by-person`.
+`status done` and `status nothing-wrong` are refused while the issue's pull request is still open (leave it at
+`fix-ready`; GitHub closes the issue itself once the pull request is merged).
 
 ## Commands
 
