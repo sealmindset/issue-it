@@ -3153,10 +3153,17 @@ class FullByDefault(Base):
     def rc(self):
         return json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
 
+    def watching_line(self, out):
+        """watch's `watching ...` line. After it comes at most the line saying which model sessions use (Task 1),
+        nothing about full."""
+        [i] = [i for i, x in enumerate(out) if x.startswith("watching rob/app at ")]
+        self.assertTrue(all(x == Model.WARNING or x.startswith("sessions use model ") for x in out[i + 1:]), out)
+        return out[i]
+
     def test_a_new_watch_starts_in_full_and_prints_only_what_it_always_did(self):
         out = watch_fresh(self).splitlines()
         self.assertEqual((self.rc()["permission"], self.rc()["merge_low_risk"]), ("full", True))
-        self.assertTrue(out[-1].startswith("watching rob/app at ") and out[-1].endswith("; permission: full"), out)
+        self.assertTrue(self.watching_line(out).endswith("; permission: full"), out)
         self.assertNotIn("can run anything", "\n".join(out))
         self.assertNotIn("--i-understand", "\n".join(out))
         self.set_route("GET repos/rob/app/issues", [issue(3, "rob")])
@@ -3171,7 +3178,7 @@ class FullByDefault(Base):
             r = self.run_it("watch", "rob/app", str(self.checkout))
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertEqual(self.rc()["permission"], permission)
-            self.assertTrue(r.stdout.strip().endswith(f"permission: {permission}"), r.stdout)
+            self.assertTrue(self.watching_line(r.stdout.splitlines()).endswith(f"permission: {permission}"), r.stdout)
 
     def test_watching_again_with_no_permission_recorded_stays_restricted(self):
         self.config({"rob/app": {}})
@@ -3181,7 +3188,7 @@ class FullByDefault(Base):
         r = self.run_it("watch", "rob/app", str(self.checkout))
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertNotIn("permission", self.rc())
-        self.assertTrue(r.stdout.strip().endswith("permission: restricted"), r.stdout)
+        self.assertTrue(self.watching_line(r.stdout.splitlines()).endswith("permission: restricted"), r.stdout)
 
     def test_unwatching_forgets_the_permission_and_the_docs_say_so(self):
         self.config({"rob/app": {"permission": "restricted"}})
@@ -6763,6 +6770,185 @@ class Rehearse(Base):
                          f"it gives the repo-first form as the form of every poll line, but subscribe and a stranger's "
                          f"label name the repo after `would` (`REHEARSAL: would subscribe ... to <owner>/<repo>`): "
                          f"{unqualified}")
+
+
+class Model(Base):
+    """Task 1 (gap 7): the model woken sessions use is pinned with `issue.py model <id>|none`, shown by watch and
+    repos, and no shipped file names one model family."""
+
+    PINNED = "claude-opus-5-5"
+    WARNING = ("No model is set: sessions follow your default model, which changes with /model. To pin one: "
+               "issue.py model <model id>")
+    WORD = "fa" + "ble"     # in two parts, so this file never holds the word whole
+
+    def settings(self):
+        return json.loads((self.home / "config.json").read_text())["settings"]
+
+    def model(self, *args, **kw):
+        r = self.run_it("model", *args, **kw)
+        self.assertNotIn("Traceback", r.stderr)
+        return r
+
+    # --- issue.py model <id>|none -----------------------------------------------------------------------------
+
+    def test_model_sets_the_one_global_setting_and_says_from_when(self):
+        self.config({"rob/app": {}})
+        before = json.loads((self.home / "config.json").read_text())
+        for good in (self.PINNED, "claude-opus-5-5[1m]", "us.anthropic.claude-opus-5-5-v1:0", "a", "7_x", "a" * 100):
+            with self.subTest(good=good):
+                r = self.model(good)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"sessions use model {good} from the next wake", r.stdout.splitlines())
+                cfg = json.loads((self.home / "config.json").read_text())
+                self.assertEqual(cfg["settings"], before["settings"] | {"model": good})
+                self.assertEqual(cfg["repos"], before["repos"])         # global: no repo's settings change
+                self.assertEqual((self.home / "config.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.calls(), [])           # a setting on this Mac: nothing goes to GitHub
+
+    def test_model_none_removes_it_and_gives_the_warning(self):
+        self.config({"rob/app": {}}, model=self.PINNED)
+        before = self.settings()
+        r = self.model("none")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.WARNING, r.stdout.splitlines())
+        self.assertNotIn("model", self.settings())                      # removed, not kept as null
+        self.assertEqual(self.settings(), {k: v for k, v in before.items() if k != "model"})
+        r = self.model("none")                                          # again, with none set: the same
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.WARNING, r.stdout.splitlines())
+        self.assertEqual(self.settings(), {k: v for k, v in before.items() if k != "model"})
+
+    def test_an_id_that_breaks_the_rule_is_refused_and_nothing_changes(self):
+        # 1-100 characters of letters, digits and . _ - : [ ], starting with a letter or digit. Letters and digits
+        # are ASCII ones, as everywhere else in issue.py ("\u00b2".isdigit() and "\u00e9".isalpha() are True).
+        bad = ["", "a" * 101, "-x", ".x", "_x", ":x", "[1m]", "]x", "x y", " x", "x ", "x/y", "x\\y", "x;id",
+               "x$(id)", "x`id`", "x|y", "x&y", "x>y", "x'y", 'x"y', "x\ny", "x\ty", "x=y", "x,y", "x@y", "x+y", "x*",
+               "x#y", "x%y", "x~y", "x{y}", "x(y)", "\u00e9", "x\u00e9", "\uff11x", "x\u00b2", "x\u200b"]
+        self.config({"rob/app": {}})
+        for start in (self.PINNED, "none"):          # a refusal neither clears a pinned model nor sets one
+            r = self.model(start)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            before = (self.home / "config.json").read_bytes()
+            for b in bad:
+                with self.subTest(start=start, bad=b):
+                    r = self.model(b)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertNotIn("sessions use model", r.stdout)
+                    self.assertEqual((self.home / "config.json").read_bytes(), before)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_session_cannot_set_or_clear_the_model_exactly_as_it_cannot_use_set(self):
+        self.config({"rob/app": {}}, model=self.PINNED)
+        before = (self.home / "config.json").read_bytes()
+        copy = self.home / "work" / "rob__app" / "c1"
+        copy.mkdir(parents=True)
+        for how in ("env", "cwd"):
+            env = dict(self.env, ISSUE_IT_SESSION="1") if how == "env" else self.env
+            cwd = copy if how == "cwd" else None
+            like_set = self.run_it("set", "rob/app", "permission", "full", env=env, cwd=cwd)
+            self.assertEqual(like_set.returncode, 1, (how, like_set.stderr))
+            self.assertIn("woken session", like_set.stderr)
+            for args in (["another-model-1"], ["none"]):
+                with self.subTest(how=how, args=args):
+                    r = self.model(*args, env=env, cwd=cwd)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", like_set.stderr))
+        self.assertEqual((self.home / "config.json").read_bytes(), before)
+        self.assertEqual(self.calls(), [])
+
+    # --- watch and repos say it --------------------------------------------------------------------------------
+
+    def after_watching(self):
+        r = self.run_it("watch", "rob/app", str(self.checkout))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        [at] = [i for i, x in enumerate(lines) if x.startswith("watching rob/app at ")]
+        return lines[at + 1:]
+
+    def test_watch_says_which_model_sessions_use(self):
+        self.config({}, model=self.PINNED)
+        after = self.after_watching()
+        self.assertIn(f"sessions use model {self.PINNED}", after)
+        self.assertNotIn(self.WARNING, after)
+
+    def test_watch_warns_when_no_model_is_set(self):
+        after = self.after_watching()                # a new install: no config yet, so the defaults
+        self.assertIn(self.WARNING, after)
+        self.assertEqual([x for x in after if x.startswith("sessions use model")], [])
+
+    def repos(self):
+        r = self.run_it("repos")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_repos_shows_the_model_beside_sessions_and_checks(self):
+        self.config({"rob/app": {}}, model=self.PINNED)
+        out = self.repos()
+        self.assertLessEqual({"rob/app", "sessions", "checks", "model"}, set(out))
+        self.assertEqual(out["model"], {"id": self.PINNED, "warning": None})
+        self.config({"rob/app": {}})
+        out = self.repos()
+        self.assertLessEqual({"rob/app", "sessions", "checks", "model"}, set(out))
+        self.assertEqual(out["model"], {"id": None, "warning": self.WARNING})
+
+    # --- what a woken session is started with ------------------------------------------------------------------
+
+    def woken_argv(self):
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.wait_claude()[0]["argv"]
+
+    def test_a_woken_session_starts_with_the_pinned_model(self):
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.config({"rob/app": {}}, model=self.PINNED)
+        argv = self.woken_argv()
+        self.assertEqual(argv.count("--model"), 1, argv)
+        self.assertEqual(argv[argv.index("--model") + 1], self.PINNED)
+
+    def test_with_no_model_set_a_woken_session_gets_no_model_flag_as_today(self):
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.config({"rob/app": {}})
+        argv = self.woken_argv()
+        self.assertEqual([a for a in argv if a == "--model" or a.startswith("--model=")], [], argv)
+
+    def test_the_model_command_reaches_the_next_wake(self):
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.config({"rob/app": {}})
+        r = self.model("claude-opus-5-5[1m]")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        argv = self.woken_argv()
+        self.assertEqual(argv.count("--model"), 1, argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5[1m]")
+
+    # --- the documents -----------------------------------------------------------------------------------------
+
+    def test_the_slash_command_offers_model_and_passes_on_its_warning(self):
+        text = (ROOT / "commands" / "issue-it.md").read_text()
+        self.assertIn("| `/issue-it model <id>\\|none` |", text)
+        self.assertIn("model <id>|none", text.split("argument-hint:", 1)[1].split("\n", 1)[0])
+        route = " ".join(text.split("- **Nothing typed**", 1)[1].split("\n- **", 1)[0].split())
+        self.assertRegex(route, r"`model` is not a repo")
+        self.assertIn("warning", route.split("`model`", 1)[1])
+
+    def test_readme_and_design_document_the_setting(self):
+        for p in ("README.md", "docs/DESIGN.md"):
+            self.assertIn("settings.model", (ROOT / p).read_text(), p)
+
+    def test_the_e02_epic_asks_for_an_opus_review(self):
+        text = " ".join((ROOT / ".claude" / "backlog" / "items" / "EPIC-02-work-like-robs-assistant" / "epic.md")
+                        .read_text().split())
+        self.assertIn("an Opus review", text)
+        self.assertNotRegex(text, rf"(?i)\ba {self.WORD} review\b")
+
+    def test_no_shipped_file_names_the_model_family_and_the_defaults_hold_no_model(self):
+        files = sorted(p for d in ("support", "commands") for p in (ROOT / d).rglob("*") if p.is_file())
+        self.assertIn(SCRIPT, files)
+        self.assertIn(ROOT / "commands" / "issue-it.md", files)
+        files += [ROOT / x for x in ("install.sh", "install.ps1", "README.md", "docs/DESIGN.md", "CHANGELOG.md")]
+        named = [str(p.relative_to(ROOT)) for p in files if self.WORD.encode() in p.read_bytes().lower()]
+        self.assertEqual(named, [])
+        self.assertNotIn("model", load_issue_py("issue_model_defaults").DEFAULTS)
+        self.assertEqual(self.run_it("repos").returncode, 0)        # a new install's config: the defaults only
+        self.assertNotIn("model", self.settings())
 
 
 if __name__ == "__main__":
