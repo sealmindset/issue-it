@@ -169,8 +169,8 @@ REHEARSE = False     # set once in main(): ISSUE_IT_REHEARSE=1 in the environmen
 
 def rehearsing():
     """A rehearsal: real sessions wake, but nothing this script does reaches GitHub, a git remote or Teams. Each
-    write that would otherwise happen is replaced by one line starting 'REHEARSAL: would ', or, from the poll,
-    'REHEARSAL: <owner>/<repo>: would '."""
+    write that would otherwise happen is replaced by one line starting 'REHEARSAL: would ', or, for most of the
+    poll's lines, 'REHEARSAL: <owner>/<repo>: would '."""
     return REHEARSE
 
 
