@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -6977,6 +6978,373 @@ class Model(Base):
         self.assertNotIn("model", load_issue_py("issue_model_defaults").DEFAULTS)
         self.assertEqual(self.run_it("repos").returncode, 0)        # a new install's config: the defaults only
         self.assertNotIn("model", self.settings())
+
+
+class TrueStages(Base):
+    """A stage says what is true (Task 2, E02-S13). `status done|nothing-wrong` is refused while the pull request this
+    skill opened for the issue is open. At each visit, an issue at an open stage whose pull request a person merged
+    ends `done`, and one a person closed ends `closed-by-person`, from GitHub's facts, inside the calls the visit
+    already makes plus one read per such pull request. No setting: every test runs with the default config."""
+
+    REFUSED = ("refused: #7's pull request #9 is not merged yet; leave the issue at fix-ready (GitHub closes it when "
+               "the pull request is merged)")
+    MERGED = "rob/app: #7's pull request #9 was merged by a person; the issue is done"
+    BEFORE = "2025-12-01T00:00:00Z"      # opened before the cursor: in the visit's list of issues, never a new event
+    WORDS = {"looking": "Looking into this.", "needs-answer": "Waiting for an answer to the question below.",
+             "cause-found": "Found the cause. Working on a fix.",
+             "fix-ready": "A change is ready and waiting for review.", "done": "Done."}
+
+    def setUp(self):
+        super().setUp()
+        self.config({"rob/app": {}})
+        self.sd = self.home / "state" / "rob__app"
+        self.routes.update({     # what a visit reads for its own open pull request: nothing new, nothing behind
+            "GET repos/rob/app/pulls/comments": [],
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": []},
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}}})
+
+    def pr(self, n, issue_n=7, state="open"):
+        """Pull request n as GitHub lists it: this skill's, for issue_n, at the commit it pushed."""
+        return {"number": n, "node_id": f"PR_{n}", "user": user("rob"), "body": f"Fixes #{issue_n}\n\n{MARK}",
+                "state": state, "head": {"sha": "abc", "ref": f"issue-it/{issue_n}-fix",
+                                         "repo": {"full_name": "rob/app"}},
+                "base": {"ref": "main"}, "html_url": f"https://github.com/rob/app/pull/{n}", "updated_at": NEW}
+
+    def read_pr(self, n, issue_n=7, state="open", merged=False):
+        """What one GET of pull request n answers."""
+        return dict(self.pr(n, issue_n, state), merged=merged, merged_at=NEW if merged else None,
+                    closed_at=None if state == "open" else NEW, merged_by=user("alice") if merged else None)
+
+    def gh_issue(self, n, state):
+        """Issue n in the visit's list of issues (issues?state=all&since=): updated since the cursor, opened before."""
+        return dict(issue(n, "rob"), state=state, created_at=self.BEFORE, closed_at=NEW if state == "closed" else None)
+
+    def at(self, n, stage, pr=None):
+        """Issue n at a stage on this Mac, with its status comment and stage label on GitHub, and the pull request
+        this skill opened for it (pr) recorded in prs.json, if any."""
+        f = self.home / "state" / "problems.json"
+        problems = json.loads(f.read_text()) if f.exists() else {}
+        problems[f"rob/app#{n}"] = {"stage": stage, "at": NEW}
+        f.write_text(json.dumps(problems))
+        if pr:
+            recs = json.loads((self.sd / "prs.json").read_text()) if (self.sd / "prs.json").exists() else {}
+            recs[str(n)] = {"pr": pr, "branch": f"issue-it/{n}-fix", "sha": "abc"}
+            (self.sd / "prs.json").write_text(json.dumps(recs))
+        self.routes[f"GET repos/rob/app/issues/{n}/labels"] = [{"name": "bug"}, {"name": f"issue-it:{stage}"}]
+        self.routes[f"GET repos/rob/app/issues/{n}/comments"] = [
+            comment(400 + n, n, "alice", "it breaks"),
+            comment(500 + n, n, "rob", f"<!-- issue-it:status -->\n**Status:** {self.WORDS[stage]}\n\n{BY}")]
+
+    def problems(self):
+        return json.loads((self.home / "state" / "problems.json").read_text())
+
+    def stage(self, n):
+        return self.problems()[f"rob/app#{n}"]["stage"]
+
+    def labels(self, n):
+        return sorted(x["name"] for x in self.read_routes()[f"GET repos/rob/app/issues/{n}/labels"])
+
+    def status_comments(self, n):
+        return [c for c in self.read_routes()[f"GET repos/rob/app/issues/{n}/comments"]
+                if "<!-- issue-it:status -->" in c["body"]]
+
+    def writes(self):
+        return [c for c in self.calls() if c["method"] != "GET"]
+
+    def reads(self, path):
+        """How many times path was read (its query string aside)."""
+        return sum(1 for c in self.calls() if c["method"] == "GET" and c["path"].split("?")[0] == path)
+
+    def pr_reads(self):
+        return [c["path"] for c in self.calls()
+                if c["method"] == "GET" and re.fullmatch(r"repos/rob/app/pulls/\d+", c["path"])]
+
+    def forget_calls(self):
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+
+    def visit_calls(self):
+        """(method, path without its query) of every GitHub call so far, but the notifications feed, which a check
+        reads at most once a minute and so only the first of two polls in a row reads."""
+        return [(c["method"], c["path"].split("?")[0]) for c in self.calls()
+                if not c["path"].startswith("notifications")]
+
+    def plain_visit(self):
+        """The calls of a visit with no stage to keep true, then everything set back for the visit under test."""
+        f = self.home / "state" / "problems.json"
+        stages = f.read_text()
+        f.write_text("{}")
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        plain = self.visit_calls()
+        self.forget_calls()
+        self.cursor_back()
+        f.write_text(stages)
+        return plain
+
+    def nothing_open(self):
+        self.assertEqual(self.run_it("problem", "list").stdout.strip(), "Nothing is being worked right now.")
+
+    # --- issue.py status ---------------------------------------------------------------------------------------------
+
+    def test_done_and_nothing_wrong_are_refused_while_its_pull_request_is_open(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes["GET repos/rob/app/pulls/9"] = self.read_pr(9)
+        self.write_routes()
+        before = (self.problems(), self.read_routes())
+        for stage in ("done", "nothing-wrong"):
+            with self.subTest(stage=stage):
+                self.forget_calls()
+                r = self.run_it("status", "rob/app", "7", stage)
+                self.assertEqual((r.returncode, r.stdout, r.stderr.strip()), (1, "", self.REFUSED))
+                self.assertEqual(self.pr_reads(), ["repos/rob/app/pulls/9"])     # it asked GitHub, once
+                self.assertEqual(self.writes(), [])
+                self.assertEqual((self.problems(), self.read_routes()), before)     # the stage is unchanged
+        self.assertIn("rob/app#7  fix-ready", self.run_it("problem", "list").stdout)
+
+    def test_done_is_refused_while_open_then_allowed_once_its_pull_request_is_merged(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes["GET repos/rob/app/pulls/9"] = self.read_pr(9)
+        self.assertEqual(self.run_it("status", "rob/app", "7", "done").stderr.strip(), self.REFUSED)
+        self.set_route("GET repos/rob/app/pulls/9", self.read_pr(9, state="closed", merged=True))   # a person merges
+        r = self.run_it("status", "rob/app", "7", "done")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "rob/app#7: done"), r.stderr)
+        self.assertEqual(self.stage(7), "done")
+        self.assertEqual(self.labels(7), ["bug", "issue-it:done"])
+        [status] = self.status_comments(7)
+        self.assertIn("**Status:** Done.", status["body"])
+
+    def test_nothing_wrong_is_refused_while_open_then_allowed_once_a_person_closed_its_pull_request_unmerged(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes["GET repos/rob/app/pulls/9"] = self.read_pr(9)
+        self.assertEqual(self.run_it("status", "rob/app", "7", "nothing-wrong").stderr.strip(), self.REFUSED)
+        self.set_route("GET repos/rob/app/pulls/9", self.read_pr(9, state="closed"))     # a person closes it
+        for stage in ("nothing-wrong", "done"):
+            r = self.run_it("status", "rob/app", "7", stage)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, f"rob/app#7: {stage}"), r.stderr)
+            self.assertEqual(self.stage(7), stage)
+            self.assertEqual(self.labels(7), ["bug", f"issue-it:{stage}"])
+
+    def test_with_no_pull_request_recorded_done_is_set_as_before_without_asking_github(self):
+        self.at(7, "fix-ready")      # no record at all
+        self.at(8, "cause-found")    # a branch pushed, no pull request opened yet
+        (self.sd / "prs.json").write_text(json.dumps({"8": {"branch": "issue-it/8-fix", "sha": "abc"}}))
+        for n in (7, 8):
+            r = self.run_it("status", "rob/app", str(n), "done")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, f"rob/app#{n}: done"), r.stderr)
+            self.assertEqual(self.stage(n), "done")
+        self.assertEqual([c["path"] for c in self.calls() if "/pulls" in c["path"]], [])
+
+    def test_a_failed_read_of_its_pull_request_refuses_done_with_githubs_error(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes["GET repos/rob/app/pulls/9"] = {"__fail__": "HTTP 502: Bad Gateway"}
+        self.write_routes()
+        before = (self.problems(), self.read_routes())
+        r = self.run_it("status", "rob/app", "7", "done")
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn("HTTP 502: Bad Gateway", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual((self.problems(), self.read_routes()), before)
+
+    def test_other_stages_are_set_as_before_while_its_pull_request_is_open(self):
+        self.at(7, "cause-found", pr=9)
+        self.routes["GET repos/rob/app/pulls/9"] = self.read_pr(9)
+        for stage in ("looking", "cause-found", "fix-ready"):
+            r = self.run_it("status", "rob/app", "7", stage)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, f"rob/app#7: {stage}"), r.stderr)
+            self.assertEqual(self.stage(7), stage)
+        self.assertEqual(self.pr_reads(), [])
+
+    # --- the visit ---------------------------------------------------------------------------------------------------
+
+    def test_s13_a_pull_request_a_person_merged_is_done_at_the_next_visit(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, state="closed")],
+                            "GET repos/rob/app/pulls/9": self.read_pr(9, state="closed", merged=True)})
+        cfg = (self.home / "config.json").read_text()
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.splitlines().count(self.MERGED), 1, r.stdout)
+        self.assertEqual(self.stage(7), "done")
+        self.assertEqual(self.labels(7), ["bug", "issue-it:done"])
+        [status] = self.status_comments(7)
+        self.assertEqual(status["id"], 507)                    # edited in place, as any stage change
+        self.assertIn("**Status:** Done.", status["body"])
+        self.assertEqual([c for c in self.writes() if c["method"] == "POST" and c["path"].endswith("/comments")], [])
+        self.assertEqual(self.pr_reads(), ["repos/rob/app/pulls/9"])
+        self.assertEqual(self.batches(), [])
+        self.assertEqual((self.home / "config.json").read_text(), cfg)     # no setting turned it on or was added
+        self.nothing_open()
+
+    def test_s13_a_pull_request_still_open_leaves_the_stage_and_adds_no_call_until_a_person_merges_it(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9)], "GET repos/rob/app/pulls/9": self.read_pr(9),
+                            "GET repos/rob/app/issues": [self.gh_issue(7, "open")]})
+        plain = self.plain_visit()
+        before = (self.problems(), self.read_routes())
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.visit_calls(), plain)          # still open: not one call more than a plain visit
+        self.assertEqual((self.problems(), self.read_routes()), before)
+        self.assertIn("rob/app#7  fix-ready", self.run_it("problem", "list").stdout)
+        self.cursor_back()                                    # a person merges it, and GitHub closes the issue
+        self.set_route("GET repos/rob/app/pulls", [self.pr(9, state="closed")])
+        self.set_route("GET repos/rob/app/pulls/9", self.read_pr(9, state="closed", merged=True))
+        self.set_route("GET repos/rob/app/issues", [self.gh_issue(7, "closed")])
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(self.MERGED, r.stdout.splitlines())
+        self.assertEqual(self.stage(7), "done")
+        self.nothing_open()
+
+    def test_an_issue_a_person_closed_ends_closed_by_person(self):
+        self.at(7, "needs-answer")
+        self.routes["GET repos/rob/app/issues"] = [self.gh_issue(7, "closed")]
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.stage(7), "closed-by-person")
+        self.assertEqual(self.labels(7), ["bug", "issue-it:closed-by-person"])
+        [status] = self.status_comments(7)
+        self.assertEqual(status["id"], 507)
+        self.assertIn("**Status:** Closed by a person.", status["body"])
+        said = [x for x in r.stdout.splitlines() if "#7" in x]
+        self.assertEqual(len(said), 1, r.stdout)              # one line for the change
+        self.assertTrue(said[0].startswith("rob/app: "), said)
+        self.assertEqual(self.reads("repos/rob/app/issues/7"), 0)     # no read for the issue side
+        self.assertEqual(self.pr_reads(), [])
+        self.assertEqual(self.batches(), [])
+        self.nothing_open()
+
+    def test_its_pull_request_closed_unmerged_leaves_an_open_issue_at_its_stage_until_a_person_closes_the_issue(self):
+        self.at(7, "fix-ready", pr=9)      # a person may want it redone
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, state="closed")],
+                            "GET repos/rob/app/pulls/9": self.read_pr(9, state="closed"),
+                            "GET repos/rob/app/issues": [self.gh_issue(7, "open")]})
+        self.write_routes()
+        before = (self.problems(), self.read_routes())
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual((self.problems(), self.read_routes()), before)
+        self.assertLessEqual(len(self.pr_reads()), 1)
+        self.forget_calls()                 # then a person closes the issue too
+        self.cursor_back()
+        self.set_route("GET repos/rob/app/issues", [self.gh_issue(7, "closed")])
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.stage(7), "closed-by-person")
+        self.assertEqual(self.labels(7), ["bug", "issue-it:closed-by-person"])
+        self.assertEqual(self.pr_reads(), ["repos/rob/app/pulls/9"])     # one read: was it merged? no
+        self.nothing_open()
+
+    def test_an_issue_a_person_closed_with_its_pull_request_still_open_ends_closed_by_person(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9)], "GET repos/rob/app/pulls/9": self.read_pr(9),
+                            "GET repos/rob/app/issues": [self.gh_issue(7, "closed")]})
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.stage(7), "closed-by-person")     # no recorded pull request was merged
+        self.assertEqual(self.pr_reads(), [])                    # it is in the visit's list of open pull requests
+
+    def test_a_merged_pull_request_whose_issue_github_closed_is_done_not_closed_by_person(self):
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, state="closed")],
+                            "GET repos/rob/app/pulls/9": self.read_pr(9, state="closed", merged=True),
+                            "GET repos/rob/app/issues": [self.gh_issue(7, "closed")]})
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(self.stage(7), "done")
+        self.assertEqual(self.labels(7), ["bug", "issue-it:done"])
+        self.assertEqual([x for x in r.stdout.splitlines() if "#7" in x], [self.MERGED])
+
+    def test_what_github_will_not_answer_leaves_the_stage_with_one_failed_line(self):
+        self.at(4, "fix-ready", pr=9)      # its pull request can't be read: it may be merged, so nothing ends
+        self.at(7, "looking")              # and an issue after it that a person closed still ends
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, issue_n=4, state="closed")],
+                            "GET repos/rob/app/pulls/9": {"__fail__": "HTTP 502: Bad Gateway"},
+                            "GET repos/rob/app/issues": [self.gh_issue(4, "closed"), self.gh_issue(7, "closed")]})
+        r = self.run_it("poll")
+        failed = [x for x in r.stdout.splitlines() if "FAILED" in x]
+        self.assertEqual(len(failed), 1, r.stdout)
+        self.assertTrue(failed[0].startswith("rob/app: "), failed)
+        self.assertEqual(self.problems()["rob/app#4"], {"stage": "fix-ready", "at": NEW})
+        self.assertEqual(self.labels(4), ["bug", "issue-it:fix-ready"])
+        [status] = self.status_comments(4)
+        self.assertIn(self.WORDS["fix-ready"], status["body"])
+        self.assertEqual(self.stage(7), "closed-by-person")
+
+    def ended_by_people(self):
+        """#7's pull request merged by a person; #6 closed by a person."""
+        self.at(7, "fix-ready", pr=9)
+        self.at(6, "looking")
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, state="closed")],
+                            "GET repos/rob/app/pulls/9": self.read_pr(9, state="closed", merged=True),
+                            "GET repos/rob/app/issues": [self.gh_issue(6, "closed")]})
+        self.write_routes()
+        return self.problems(), self.read_routes()
+
+    def test_dry_run_says_what_would_end_and_changes_nothing(self):
+        before = self.ended_by_people()
+        r = self.run_it("poll", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        would = [x for x in r.stdout.splitlines() if "would end" in x]
+        self.assertEqual([len([x for x in would if f"#{n}" in x]) for n in (7, 6)], [1, 1], r.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual((self.problems(), self.read_routes()), before)
+
+    def test_a_rehearsal_prints_what_it_would_end_and_changes_nothing(self):
+        before = self.ended_by_people()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        rehearsed = [x for x in r.stdout.splitlines() if x.startswith("REHEARSAL:")]
+        for n in (7, 6):
+            self.assertTrue(any(re.search(rf"#{n}\b|/issues/{n}/", x) for x in rehearsed), r.stdout)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual((self.problems(), self.read_routes()), before)
+
+    def test_a_visit_adds_one_read_per_such_pull_request_and_none_for_the_issues(self):
+        self.at(7, "fix-ready", pr=9)       # merged by a person, and GitHub closed the issue: done
+        self.at(8, "fix-ready", pr=10)      # still open: unchanged
+        self.at(4, "fix-ready", pr=11)      # closed unmerged, its issue still open: unchanged
+        self.at(6, "needs-answer")          # closed by a person: closed-by-person
+        self.at(5, "looking")               # nothing new on GitHub: unchanged
+        self.at(3, "done", pr=12)           # a closed stage: not read again
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr(9, state="closed"), self.pr(10, issue_n=8),
+                                        self.pr(11, issue_n=4, state="closed"), self.pr(12, issue_n=3, state="closed")],
+            "GET repos/rob/app/pulls/9": self.read_pr(9, state="closed", merged=True),
+            "GET repos/rob/app/pulls/10": self.read_pr(10, issue_n=8),
+            "GET repos/rob/app/pulls/11": self.read_pr(11, issue_n=4, state="closed"),
+            "GET repos/rob/app/pulls/12": self.read_pr(12, issue_n=3, state="closed", merged=True),
+            "GET repos/rob/app/issues": [self.gh_issue(n, s) for n, s in
+                                         ((7, "closed"), (8, "open"), (4, "open"), (6, "closed"), (3, "closed"))]})
+        plain = Counter(self.plain_visit())
+        r = self.run_it("poll")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual({n: self.stage(n) for n in (3, 4, 5, 6, 7, 8)},
+                         {3: "done", 4: "fix-ready", 5: "looking", 6: "closed-by-person", 7: "done", 8: "fix-ready"})
+        extra = Counter(self.visit_calls()) - plain
+        reads = {p: k for (m, p), k in extra.items() if m == "GET" and re.fullmatch(r"repos/rob/app/pulls/\d+", p)}
+        self.assertEqual(reads.get("repos/rob/app/pulls/9"), 1)
+        self.assertLessEqual(reads.pop("repos/rob/app/pulls/11", 0), 1)
+        self.assertEqual(sorted(reads), ["repos/rob/app/pulls/9"])     # nothing for #10 (open) or #12 (a closed stage)
+
+        def stage_change(m, p):     # what set_status does to end #6's or #7's stage, as any stage change
+            return any(p == "user" or p in (f"repos/rob/app/issues/{n}/comments", f"repos/rob/app/issues/{n}/labels")
+                       or p.startswith(f"repos/rob/app/issues/{n}/labels/") or p.startswith("repos/rob/app/labels")
+                       or (m, p) == ("PATCH", f"repos/rob/app/issues/comments/{500 + n}") for n in (6, 7))
+        self.assertEqual([c for c in extra.elements() if not re.fullmatch(r"repos/rob/app/pulls/\d+", c[1])
+                          and not stage_change(*c)], [])
+
+    def test_closed_by_person_is_a_closed_stage_and_design_md_says_so(self):
+        mod = load_issue_py("issue_true_stages")
+        self.assertIn("closed-by-person", mod.STAGES)
+        self.assertNotIn("closed-by-person", mod.OPEN_STAGES)
+        self.assertEqual(mod.STAGE_WORDS["closed-by-person"], "Closed by a person.")
+        design = (ROOT / "docs" / "DESIGN.md").read_text()
+        part = design.split("\n## Stages\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("`closed-by-person`", part)
+        self.assertIn("merged", part)
 
 
 if __name__ == "__main__":
