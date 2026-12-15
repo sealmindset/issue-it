@@ -5013,7 +5013,7 @@ class Rehearse(Base):
         lines = [x for x in out.splitlines() if x.startswith("REHEARSAL")]
         self.assertTrue(lines, out)
         for x in lines:
-            self.assertTrue(x.startswith(self.WOULD), x)
+            self.assertRegex(x, r"^REHEARSAL: (?:[\w.-]+/[\w.-]+: )?would ")   # a poll's line may name its repo first
             self.assertNotIn(self.env["GH_TOKEN"], x)
             self.assertNotIn(HOOK_SECRET, x)
         if target:
@@ -5117,6 +5117,112 @@ class Rehearse(Base):
     def head(self, path):
         return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
                               text=True).stdout.strip()
+
+    def start_over(self):
+        """A clean slate, as a new test gets: what ran before is the control, what runs after it the case."""
+        self.tearDown()
+        self.setUp()
+
+    def settle(self):
+        """Wait for every session a poll started to exit."""
+        for f in (self.home / "state").glob("*/session.json"):
+            pid = json.loads(f.read_text())["pid"]
+            for _ in range(500):
+                try:
+                    os.kill(pid, 0)
+                    time.sleep(0.02)
+                except (ProcessLookupError, PermissionError):
+                    break
+
+    def sessions(self):
+        return [json.loads(x) for x in self.claude_calls.read_text().splitlines()] if self.claude_calls.exists() else []
+
+    def set_rc(self, repo="rob/app", **kv):
+        f = self.home / "config.json"
+        cfg = json.loads(f.read_text())
+        cfg["repos"][repo].update(kv)
+        f.write_text(json.dumps(cfg))
+
+    def queue_teams(self, *repos):
+        """Issue #3 is stuck in each repo, and its Teams message waits in that repo's queue, not yet sent."""
+        (self.home / "state" / "problems.json").write_text(json.dumps(
+            {f"{r}#3": {"stage": "stuck", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())} for r in repos}))
+        for r in repos:
+            (self.home / "state" / r.replace("/", "__") / "escalations.json").write_text(json.dumps(
+                {"3": {"at": time.time(), "tries": 0, "sent": False}}))
+        return self.home / "state" / repos[0].replace("/", "__") / "escalations.json"
+
+    def named(self, lines):
+        """Each line as '<owner>/<repo>: #<n>' when it starts `REHEARSAL: <owner>/<repo>: would ` and names #n,
+        else the line as it is."""
+        out = []
+        for x in lines:
+            m = re.match(r"REHEARSAL: ([\w.-]+/[\w.-]+): would .*?#(\d+)\b", x)
+            out.append(f"{m[1]}: #{m[2]}" if m else x)
+        return sorted(out)
+
+    MEM = {"login": "mem", "id": 7}
+
+    def acme_members(self, issues, comments, recorded=None, left=False, **extra):
+        """acme/app, an organisation's repo with `members` on, as adversarial round 2 set it: mem (id 7) is a member
+        of acme unless left. Before any check, issues and comments are new on it; recorded, when given, is
+        members.json as it was. Returns members.json's path."""
+        self.add_repo("acme/app", "acme", "Organization")
+        self.routes.update({"GET orgs/acme/members": [{"login": "boss", "id": 5, "role": "admin"}]
+                            + ([] if left else [{"login": "mem", "id": 7, "role": "member"}]),
+                            "GET repos/acme/app/collaborators": [], "GET repos/acme/app/issues": issues,
+                            "GET repos/acme/app/issues/5": issue(5, "mem"),
+                            "GET repos/acme/app/issues/comments": comments})
+        self.config({"acme/app": {"members": True, **extra}})
+        f = self.home / "state" / "acme__app" / "members.json"
+        if recorded is not None:
+            f.write_text(json.dumps(recorded))
+        self.write_routes()
+        return f
+
+    def members_polls(self, f, rehearse, between=()):
+        """A rehearsal first when asked (it wakes a rehearsal session and leaves members.json exactly as it was, or
+        absent), then each command in between, then two real polls. Returns what the real polls did on acme/app."""
+        if rehearse:
+            before = f.read_bytes() if f.exists() else None
+            r = self.run_it("poll", "--rehearse")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.settle()
+            self.assertEqual([c["rehearse"] for c in self.sessions()], ["1"], r.stdout)
+            self.assertEqual(f.read_bytes() if f.exists() else None, before, "the rehearsal wrote members.json")
+        for args in between:
+            r = self.run_it(*args)
+            self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
+        for _ in range(2):
+            r = self.run_it("poll")
+            self.quiet(r)
+            self.settle()
+        cur = self.cursor("acme/app")
+        return {"needs-owner labels on #5": len(self.label_posts(5)),
+                "needs-owner log": [x["number"] for x in self.log("needs-owner")],
+                "members.json": json.loads(f.read_text()) if f.exists() else None,
+                "handled": sorted(cur["handled"]), "labelled": sorted(cur["labelled"]),
+                "real sessions": [{"numbers": c["numbers"], "restricted": "--restricted" in c["argv"],
+                                   "bypassPermissions": "bypassPermissions" in c["argv"],
+                                   "ISSUE_IT_MEMBER": "ISSUE_IT_MEMBER" in c["env"],
+                                   "member lines": re.findall(r"Issue #(\d+) was opened by a member", self.prompt(c))}
+                                  for c in self.sessions() if c["rehearse"] is None]}
+
+    def ready_pr(self, repo, rec):
+        """In repo, its own pull request #7 for issue #3, ready, current with main, a document change, every check
+        green: what own_pr() sets, for any repo."""
+        p = self.pr7()
+        p["head"]["repo"]["full_name"], p["html_url"] = repo, f"https://github.com/{repo}/pull/7"
+        self.routes.update({
+            f"GET repos/{repo}/pulls": [p], f"GET repos/{repo}/pulls/comments": [],
+            f"GET repos/{repo}/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            f"GET repos/{repo}/pulls/7": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}},
+            f"GET repos/{repo}/pulls/7/files": [{"filename": "docs/guide.md", "status": "modified", "patch": "@@"}],
+            f"GET repos/{repo}/commits/abc/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            f"GET repos/{repo}/commits/abc/status": {"state": "pending", "total_count": 0},
+            f"GET repos/{repo}/issues/3/labels": [], f"GET repos/{repo}/issues/3/comments": []})
+        (self.home / "state" / repo.replace("/", "__") / "prs.json").write_text(json.dumps({"3": rec}))
 
     # --- the flag ---
 
@@ -5450,6 +5556,44 @@ class Rehearse(Base):
         self.quiet(r)
         self.assertRegex(r.stdout, r"(?m)^rob/app#3: stuck, labelled needs-human")
 
+    def test_status_stuck_says_it_would_queue_a_teams_message_only_when_the_real_run_would(self):
+        q = self.home / "state" / "rob__app" / "escalations.json"
+        args = ("status", "rob/app", "3", "stuck", "Needs the database owner.")
+        self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"),
+                            "GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        queues = {"nothing queued yet": None,
+                  "this time's message still waits": {"3": {"at": time.time(), "tries": 0, "sent": False}},
+                  "this time's message was sent": {"3": {"at": time.time(), "tries": 0, "sent": True}},
+                  "an earlier message given up on": {"3": {"at": time.time(), "tries": 12, "sent": False}},
+                  "a queue file that can't be read": "{not json"}
+        says, does = {}, {}
+        for name, queue in queues.items():
+            for rehearse in (True, False):
+                self.config({"rob/app": {"teams_webhook": f"http://127.0.0.1:9/workflows/{HOOK_SECRET}"}})
+                self.write_routes()
+                (self.home / "state" / "problems.json").unlink(missing_ok=True)
+                if queue is not None:
+                    q.write_text(queue if isinstance(queue, str) else json.dumps(queue))
+                before = q.read_bytes() if q.exists() else None
+                self.fresh_calls()
+                r = self.run_it(*args, env=self.reh(self.sess(3)) if rehearse else self.sess(3))
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, 0, (name, rehearse, out))
+                if rehearse:
+                    lines = self.said(r, r"\b3\b")
+                    says[name] = any(re.search(r"(?i)\bqueue (?:a|one|another|the) (?:new )?Teams message", x)
+                                     for x in lines)
+                    self.assertEqual(q.read_bytes() if q.exists() else None, before, name)   # nothing queued
+                    self.assertEqual(self.writes(), [], name)
+                else:
+                    does[name] = "a Teams message is queued for the background check" in out
+                    self.quiet(r)
+                q.unlink(missing_ok=True)
+        self.assertEqual(does, {"nothing queued yet": True, "this time's message still waits": False,   # the control
+                                "this time's message was sent": False, "an earlier message given up on": True,
+                                "a queue file that can't be read": False})
+        self.assertEqual(says, does)                                    # it says it would queue one only when it would
+
     def test_push_publishes_nothing_and_records_no_branch_while_commit_still_commits(self):
         cwd = self.woken_copy(3)
         env = self.reh(self.sess(3))
@@ -5774,6 +5918,110 @@ class Rehearse(Base):
         self.run_it("poll")                                             # without rehearsal, as before
         self.assertEqual([c["method"] for c in subs()], ["PUT"])
 
+    def test_a_rehearsal_writes_no_members_record_and_the_real_polls_work_a_members_events_as_if_it_never_ran(self):
+        comments = [comment(90, 5, "mem", "more detail", "acme/app")]  # adversarial round 2, finding 1 (a)
+        f = self.acme_members([issue(5, "mem")], comments)
+        control = self.members_polls(f, rehearse=False)                 # two plain polls
+        self.assertEqual((control["needs-owner labels on #5"], control["members.json"], control["real sessions"]),
+                         (1, {"5": self.MEM}, [{"numbers": "5", "restricted": True, "bypassPermissions": False,
+                                                "ISSUE_IT_MEMBER": True, "member lines": ["5"]}]))
+        self.start_over()
+        f = self.acme_members([issue(5, "mem")], comments)
+        self.assertFalse(f.exists())
+        case = self.members_polls(f, rehearse=True)                     # a rehearsal, then the same two polls
+        self.assertEqual(case, control)
+
+    def test_rehearsing_members_then_setting_it_back_leaves_the_repos_own_session_as_it_was(self):
+        comments = [comment(90, 5, "mem", "more detail", "acme/app"),   # adversarial round 2, finding 1 (b)
+                    comment(91, 5, "rob", "issue-it: please look at this", "acme/app")]
+        back = [("set", "acme/app", "members", "off")]                  # the README's 'set the setting back'
+        f = self.acme_members([issue(5, "mem")], comments, permission="full", test_commands=["npm test"])
+        control = self.members_polls(f, rehearse=False, between=back)
+        self.assertEqual(control["real sessions"], [{"numbers": "5", "restricted": False, "bypassPermissions": True,
+                                                     "ISSUE_IT_MEMBER": False, "member lines": []}])
+        self.start_over()
+        f = self.acme_members([issue(5, "mem")], comments, permission="full", test_commands=["npm test"])
+        case = self.members_polls(f, rehearse=True, between=back)
+        self.assertEqual(case, control)
+
+    def test_a_rehearsal_leaves_a_members_record_already_there_byte_identical(self):
+        f = self.acme_members([issue(5, "mem")], [], recorded={"4": self.MEM})   # a member's new issue beside one
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.settle()
+        self.assertEqual([c["rehearse"] for c in self.sessions()], ["1"])
+        self.assertEqual(f.read_bytes(), before, "the rehearsal wrote members.json")
+        self.start_over()                                               # a recorded member who has left comments
+        f = self.acme_members([], [comment(82, 5, "mem", "still broken", "acme/app")], recorded={"5": self.MEM},
+                              left=True)
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.said(r, r"\b5\b")                                          # it would label #5, a stranger's now
+        self.assertEqual(f.read_bytes(), before, "the rehearsal marked the record")
+        self.assertEqual(self.writes(), [])
+        r = self.run_it("poll")                                         # without rehearsal, as before
+        self.quiet(r)
+        self.assertEqual(json.loads(f.read_text()), {"5": dict(self.MEM, left=True)})
+
+    def test_a_repo_with_a_real_sessions_record_and_a_queued_teams_message_prints_only_its_left_line(self):
+        teams = Teams()
+        self.addCleanup(teams.close)
+        rec, f = self.real_review()                                     # adversarial round 2, finding 2 (a)
+        self.set_rc(teams_webhook=teams.url)
+        self.set_route("GET repos/rob/app/issues/3", issue(3, "rob"))
+        q = self.queue_teams("rob/app")
+        before, queued = f.read_bytes(), q.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        out = r.stdout + r.stderr
+        self.assertEqual([x for x in out.splitlines() if x.strip()], [self.LEFT])
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual((f.read_bytes(), q.read_bytes(), teams.bodies), (before, queued, []))
+        self.assertEqual(self.writes(), [])
+        r = self.run_it("poll")                                         # the real check sends it, as before
+        self.quiet(r)
+        self.assertEqual(len(teams.bodies), 1, r.stdout)
+
+    def test_a_repo_with_a_real_sessions_record_and_an_unreadable_teams_queue_prints_only_its_left_line(self):
+        rec, f = self.real_review()                                     # adversarial round 2, finding 2 (b)
+        self.set_rc(teams_webhook=f"http://127.0.0.1:9/workflows/{HOOK_SECRET}")
+        q = self.queue_teams("rob/app")
+        q.write_text("{not json")
+        before = f.read_bytes()
+        r = self.run_it("poll", "--rehearse")
+        out = r.stdout + r.stderr
+        self.assertEqual([x for x in out.splitlines() if x.strip()], [self.LEFT])
+        self.assertEqual(r.returncode, 0, out)
+        self.assertEqual((f.read_bytes(), q.read_text()), (before, "{not json"))
+        self.assertEqual(self.writes(), [])
+
+    def test_the_polls_teams_lines_name_their_repo(self):
+        teams = Teams()
+        self.addCleanup(teams.close)
+        self.add_repo("rob/two", "rob", "User", rid=101)                # adversarial round 2, finding 3 (a)
+        self.config({"rob/app": {"teams_webhook": teams.url}, "rob/two": {"teams_webhook": teams.url}})
+        self.queue_teams("rob/app", "rob/two")
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = [x for x in self.said(r) if re.search(r"(?i)\bteams\b", x)]
+        self.assertEqual(self.named(lines), ["rob/app: #3", "rob/two: #3"])
+        self.assertEqual((teams.bodies, self.writes()), ([], []))
+
+    def test_the_polls_merge_lines_name_their_repo(self):
+        self.add_repo("rob/two", "rob", "User", rid=101)                # adversarial round 2, finding 3 (b)
+        low = {"permission": "full", "merge_low_risk": True}
+        self.config({"rob/app": low, "rob/two": low})
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        for repo in ("rob/app", "rob/two"):
+            self.ready_pr(repo, rec)
+        self.write_routes()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = [x for x in self.said(r, r"\b7\b") if re.search(r"(?i)\bmerge\b", x)]
+        self.assertEqual(self.named(lines), ["rob/app: #7", "rob/two: #7"])
+        self.assertEqual((self.merges(), self.writes()), ([], []))
+
     # --- the guards every later caller goes through ---
 
     def test_a_graphql_call_holding_a_mutation_anywhere_is_a_write(self):
@@ -5920,6 +6168,61 @@ class Rehearse(Base):
                                               "refs/heads/issue-it/3-l", "refs/heads/issue-it/3-m", "refs/heads/main",
                                               "refs/namespaces/ns/refs/heads/issue-it/3-k"])
 
+    GIT = "import os\nos.chdir(sys.argv[2])\nout = mod.git(*sys.argv[3:])\nprint('out', (out or '').strip())\n"
+
+    def git_forms(self, forms, d):
+        """Run each form through git() while rehearsing: 'refused' when it exits 0, prints exactly one
+        `REHEARSAL: would run git` line, and changed nothing (no ref on the origin, no branch in the checkout)."""
+        branches = lambda: subprocess.run(["git", "-C", d, "branch", "--list"], capture_output=True,  # noqa: E731
+                                          text=True).stdout.split()
+        got = {}
+        for name, (cwd, args) in forms.items():
+            refs, had = self.origin_refs(), branches()
+            r = self.in_script(self.GIT, cwd, *args)
+            lines = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("REHEARSAL")]
+            changed = sorted(set(self.origin_refs()) - set(refs)) + sorted(set(branches()) - set(had))
+            got[name] = "refused" if (r.returncode, len(lines), changed) == (0, 1, []) and \
+                re.match(r"REHEARSAL: would run git\b", lines[0]) else \
+                f"exit {r.returncode}, REHEARSAL lines {lines}, changed {changed}, " \
+                f"{(r.stderr.strip().splitlines() or [''])[-1][:160]}"
+        return got
+
+    def test_git_refuses_a_call_with_a_leading_option_it_does_not_know_and_runs_nothing(self):
+        self.maxDiff = None
+        d = str(self.checkout)
+        to = lambda b: ["push", "--quiet", "origin", f"HEAD:refs/heads/issue-it/3-{b}"]   # noqa: E731
+        unknown = {"--shallow-file x push": (d, ["--shallow-file", "x", *to("s")]),     # review 5, Minor 1
+                   "--shallow-file x branch": (d, ["--shallow-file", "x", "branch", "made-by-sf"]),
+                   "--no-lazy-fetch branch": (d, ["--no-lazy-fetch", "branch", "made-by-nlf"]),   # no value, not push
+                   "--no-lazy-fetch push": (d, ["--no-lazy-fetch", *to("t")])}
+        self.assertEqual(self.git_forms(unknown, d), {name: "refused" for name in unknown})
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        for name in ("--shallow-file x push", "--no-lazy-fetch branch"):   # without rehearsal, passed to git as before
+            r = self.in_script(self.GIT, d, *unknown[name][1], rehearse=False)
+            self.assertEqual(r.returncode, 0, (name, r.stdout + r.stderr))
+            self.quiet(r)
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/3-s", "refs/heads/main"])
+        made = subprocess.run(["git", "-C", d, "branch", "--list", "made-by-*"], capture_output=True, text=True)
+        self.assertEqual(made.stdout.split(), ["made-by-nlf"])
+
+    def test_git_knows_each_listed_no_value_flag_refusing_it_before_push_and_running_it_before_the_rest(self):
+        self.maxDiff = None
+        d, gd = str(self.checkout), str(self.checkout / ".git")
+        head = self.head(self.checkout)
+        flags = ("--no-pager", "-p", "--paginate", "-P", "--bare", "--no-replace-objects", "--literal-pathspecs",
+                 "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice")
+        pushes = {f"{flag} push": (gd if flag == "--bare" else d,
+                                   [flag, "push", "--quiet", "origin", f"HEAD:refs/heads/issue-it/3-f{i}"])
+                  for i, flag in enumerate(flags)}
+        self.assertEqual(self.git_forms(pushes, d), {name: "refused" for name in pushes})
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        ran = {}
+        for flag in flags:                                              # not a push: it runs, rehearsal or not
+            r = self.in_script(self.GIT, gd if flag == "--bare" else d, flag, "rev-parse", "HEAD")
+            ran[flag] = "ran" if r.returncode == 0 and f"out {head}" in r.stdout.splitlines() and \
+                "REHEARSAL" not in r.stdout + r.stderr else (r.returncode, r.stdout + r.stderr)
+        self.assertEqual(ran, {flag: "ran" for flag in flags})
+
     # --- the documents ---
 
     def readme_part(self):
@@ -6019,6 +6322,53 @@ class Rehearse(Base):
         self.assertRegex(part, r"(?i)\brepo\b[^.]*?\b(?:not touched|untouched)\b",
                          "it does not say a skipped repo is not touched")
         self.assertRegex(part, r"(?i)\bnothing\b[^.]*?\breaches GitHub, a git remote or Teams\b")
+
+    def sentences(self, text):
+        """Sentences of folded text: a split after '.', '!' or '?' and a space before a capital, a backtick or '('
+        (so `~/.claude` and `session-*.out` are not split)."""
+        return re.split(r"(?<=[.!?])\s+(?=[A-Z`(])", text)
+
+    def test_the_readme_says_read_the_newest_session_output(self):
+        said = [s for s in self.sentences(self.readme_part()) if "session-*.out" in s]
+        self.assertTrue(said, "it does not say where the session's output is")
+        self.assertTrue([s for s in said if re.search(
+            r"(?i)\b(?:newest|latest|most recent)\b|\blast[- ]written\b|\bwritten (?:last|after)\b", s)],
+            f"it does not say to read the newest session-*.out (the real sessions from step 2 write the same "
+            f"pattern): {said}")
+
+    def test_the_readme_says_after_a_left_line_set_the_setting_back_then_go_back_to_step_2(self):
+        part = self.readme_part()
+        off = part.find("/issue-it off")
+        self.assertNotEqual(off, -1, "the background check is not turned off first")
+        target = r"\b(?:step (?:2|two)|the wait|wait(?:ing)? for)\b"
+        go = (rf"\b(?:back to|again (?:from|at|with)|over (?:from|at|with)|repeat|return to|redo|restart)\b[^.]*?"
+              rf"{target}|{target}[^.]*?\bagain\b")
+        ss, hits = self.sentences(part[off:]), []
+        for i, s in enumerate(ss):                                      # the sentence and the one after it
+            if "left for the real check" in s:
+                m = re.search(rf"(?i)\bsetting back\b.*?(?:{go})", " ".join(ss[i:i + 2]))
+                if m:
+                    hits.append(m.group(0))
+        self.assertTrue(hits, "it does not say, after '... left for the real check': set the setting back, then go "
+                              "back to step 2")
+        if re.search(r"(?i)\bstep (?:2|two)\b", " ".join(hits)):        # a step 2 to go back to: the wait, the poll
+            on = re.compile(r"(?i)\bturn (?:the|that) setting on\b|\bturn on the setting\b").search(part, off)
+            two = re.compile(r"(?i)(?<!\S)2[.)](?=\s)|\bstep (?:2|two)\b").search(part, off)
+            self.assertTrue(on and two and two.start() < on.start(),
+                            "it says 'step 2', but no step 2 comes before the setting is turned on")
+            step = part[two.start():on.start()]
+            self.assertRegex(step, r"(?i)\bwait", f"step 2 is not the wait for a running session: {step}")
+            self.assertRegex(step, r"/issue-it poll\b(?!\s*--rehearse)", f"step 2 is not the real poll: {step}")
+
+    def test_the_readme_does_not_say_a_newly_watched_repo_is_rehearsed_before_it_can_touch_anything(self):
+        part = self.readme_part()
+        newly = re.search(r"(?i)\bnewly watched\b|\bnew watch\b|\bwatch(?:ing)? a new repo\b", part)
+        untouched = re.search(r"(?i)\bbefore it can (?:touch|change|reach|write to|do) anything\b", part)
+        if newly and untouched:                                         # then it must say what `watch` does first
+            self.assertTrue([s for s in self.sentences(part) if re.search(r"(?i)\bwatch\b", s)
+                             and re.search(r"(?i)\bsubscri", s)],
+                            "it says the steps rehearse a newly watched repo before it can touch anything, but "
+                            "`watch` itself subscribes this GitHub sign-in to the repo first")
 
 
 if __name__ == "__main__":
