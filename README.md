@@ -212,7 +212,8 @@ real session's record is still there: that repo is not touched at all, and the p
 `REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it instead. For the rest,
 nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request, merge,
 revert, Teams message and subscribe prints a line starting `REHEARSAL:` that says what it would do
-(`REHEARSAL: would ...`, or from the poll `REHEARSAL: <owner>/<repo>: would ...`) instead of happening. A rehearsal
+(`REHEARSAL: would ...`, or, for most of the poll's lines, `REHEARSAL: <owner>/<repo>: would ...`) instead of
+happening. A rehearsal
 handles nothing: it reads and works through the same events a real check would, but it saves no change to what
 has been handled, so the next real check sees and works the same events over again, for real. A rehearsal's
 sessions still count toward `wakes_per_hour`, the same as a real session's would.
@@ -236,6 +237,10 @@ A session woken this way is told it is rehearsing, and that the rule holds only 
 
 A rehearsal session cannot take a new fix past `ready`: `push` and `pr` record nothing under rehearsal, so the
 merge rehearsal above covers only pull requests already open on GitHub, not a fix the rehearsal session makes.
+
+A rehearsal saves no members record, so a rehearsal session woken for a member's issue is told its text is hidden
+(as for someone not trusted); a rehearsal shows that a member's event wakes a session, not what that session does
+with the text.
 
 ## Where your data lives
 
