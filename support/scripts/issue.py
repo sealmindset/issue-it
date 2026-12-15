@@ -173,8 +173,8 @@ def rehearsing():
     return REHEARSE
 
 
-def rehearsal_line(text):
-    print(f"REHEARSAL: would {text}")
+def rehearsal_line(text, repo=None):
+    print(f"REHEARSAL: {repo + ': ' if repo else ''}would {text}")
 
 
 # --- storage ---------------------------------------------------------------------------------------
@@ -972,6 +972,8 @@ def wakes_last_hour(sd):
 
 
 def record_members(repo, new):
+    if rehearsing():
+        return          # members.json is read by the next real poll to decide what to wake: a rehearsal changes none
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         write_json(members_file(repo), read_json(members_file(repo), {}) | new)
@@ -1038,25 +1040,46 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
 
 GIT_OPTS_WITH_VALUE = ("--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source",
                        "--config-env", "--exec-path", "--list-cmds")
+# No-value leading options the push guard knows. Real git behaves oddly for a couple of these alone on the command
+# line (--exec-path alone prints the path and exits; --list-cmds alone does nothing without "="), but refusing a
+# call under rehearsal that would not have pushed anyway is harmless, so they are kept here rather than carved out.
+GIT_NO_VALUE_FLAGS = ("--no-pager", "-p", "--paginate", "-P", "--bare", "--no-replace-objects",
+                      "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+                      "--no-optional-locks", "--no-advice")
 
 
 def git_subcommand(args):
-    """The git subcommand: the first argument that is not a leading global option. Every argument starting with
-    "-" is skipped (covers --no-pager, --git-dir=..., -ckey=value, ...); a bare -C or -c, and any of
-    GIT_OPTS_WITH_VALUE given without "=", also take its value as a separate following argument, skipped too."""
+    """The git subcommand: the first argument that is not a leading global option, or None when a leading option is
+    not one of the ones this function knows how to skip. Returning None fails closed: git() then refuses the call
+    under rehearsal exactly as it would a push, because a value this function does not know how to skip (such as
+    --shallow-file's) could otherwise be mistaken for the subcommand and let a real push or another write through.
+    Known: a bare -C or -c, and any of GIT_OPTS_WITH_VALUE given without "=", each taking its value as a separate
+    following argument, skipped too; any option written with "=" (git accepts one this way for every option that
+    takes a value); and the no-value flags in GIT_NO_VALUE_FLAGS."""
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        bare = args[i] in ("-C", "-c") or args[i] in GIT_OPTS_WITH_VALUE
-        i += 1
-        if bare and i < len(args):
+        opt = args[i]
+        if opt in ("-C", "-c") or opt in GIT_OPTS_WITH_VALUE:
             i += 1
+            if i < len(args):
+                i += 1
+            continue
+        if "=" in opt or opt in GIT_NO_VALUE_FLAGS:
+            i += 1
+            continue
+        return None
     return args[i] if i < len(args) else None
 
 
 def git(*args):
-    if rehearsing() and git_subcommand(args) == "push":
-        rehearsal_line(f"run git push ({' '.join(args)})")
-        return ""
+    if rehearsing():
+        sub = git_subcommand(args)
+        if sub is None:
+            rehearsal_line(f"run git {' '.join(args)}")
+            return ""
+        if sub == "push":
+            rehearsal_line(f"run git push ({' '.join(args)})")
+            return ""
     r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=300)
     if r.returncode:
         raise OSError(f"git {args[2] if len(args) > 2 else ''}: {(r.stderr.strip().splitlines() or ['failed'])[-1][:200]}")
@@ -1326,7 +1349,7 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         print(f"{repo}: would merge pull request #{n} ({kind})")
         return None
     if rehearsing():
-        rehearsal_line(f"merge pull request #{n} ({kind}), delete its branch and set #{issue_n} done")
+        rehearsal_line(f"merge pull request #{n} ({kind}), delete its branch and set #{issue_n} done", repo=repo)
         return None
     try:   # sha: GitHub refuses if the head moved since it was read
         res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
@@ -1530,7 +1553,7 @@ def send_teams(repo, rc, dry):
             print(f"{repo}: would {'drop' if why else 'send'} a Teams message for #{n}" + (f": {why}" if why else ""))
             continue
         if rehearsing():
-            rehearsal_line(f"{'drop' if why else 'send'} the Teams message for #{n}")
+            rehearsal_line(f"{'drop' if why else 'send'} the Teams message for #{n}", repo=repo)
             continue
         if why:
             change_queued(repo, n, e["at"])
@@ -1585,6 +1608,13 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         except OSError:
             print(f"{repo}: another poll is running; skipped")
             return 0
+        sess = read_json(sd / "session.json", None)
+        if rehearsing() and sess and not sess.get("rehearsal"):
+            # a real session's record (ended, running, or past its time) is left exactly as it is, before anything
+            # else runs for this repo: the real check tends it, so no verdict, kill, FAILED line, Teams send or
+            # Teams FAILED line is ever caused by a rehearsal. Nothing else is printed for this repo.
+            print(f"REHEARSAL: {repo}: a real session's record is left for the real check")
+            return 0
         try:                                   # first, under the lock: a busy repo below still gets its messages
             rcode = 0 if guarded else send_teams(repo, rc, dry)
         except Exception as e:                 # its class only, and the rest of the pass runs
@@ -1598,12 +1628,6 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 pass
             print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}){hint}")
             rcode = 1
-        sess = read_json(sd / "session.json", None)
-        if rehearsing() and sess and not sess.get("rehearsal"):
-            # a real session's record (ended, running, or past its time) is left exactly as it is: the real check
-            # tends it, so no verdict, kill or FAILED line is ever caused by a rehearsal.
-            print(f"REHEARSAL: {repo}: a real session's record is left for the real check")
-            return rcode
         if sess and not ours(sess):
             if not dry:
                 for line in review_ended(repo, sess):
@@ -2132,17 +2156,7 @@ def escalate(repo, n, note="", brief=None):
         post_text(note)                    # a refused note changes nothing
     rc = config()["repos"][repo]
     people, hook = rc.get("escalate_to") or [], rc.get("teams_webhook")
-    if rehearsing():
-        parts = [f"label {NEEDS_HUMAN}"]
-        if brief:
-            parts.append("post the brief")
-        if people:
-            parts.append(f"assign {', '.join(people)}")
-        if hook:
-            parts.append("queue a Teams message")
-        rehearsal_line(f"hand #{n} to a person ({'; '.join(parts)})")
-        return f"{repo}#{n}: would be marked stuck (rehearsal; nothing was posted, labelled, assigned or queued)"
-    try:
+    try:                                    # read only: worked out the same way whether rehearsing or not
         old, bad = (escalations(repo).get(str(n)) if hook else None), False
         sent = bool(old) and old["sent"]
         waiting = bool(old) and not sent and old["tries"] < TEAMS_TRIES
@@ -2151,6 +2165,16 @@ def escalate(repo, n, note="", brief=None):
     # One message each time it is stuck. The queue's entry for the issue is from this time (swap_stage drops it
     # when the issue leaves stuck), so: a new message unless this time's was sent or still waits.
     queue = bool(hook) and not bad and not sent and not waiting
+    if rehearsing():
+        parts = [f"label {NEEDS_HUMAN}"]
+        if brief:
+            parts.append("post the brief")
+        if people:
+            parts.append(f"assign {', '.join(people)}")
+        if queue:
+            parts.append("queue a Teams message")
+        rehearsal_line(f"hand #{n} to a person ({'; '.join(parts)})")
+        return f"{repo}#{n}: would be marked stuck (rehearsal; nothing was posted, labelled, assigned or queued)"
     on_way = queue or waiting
     if brief:
         gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": brief})
