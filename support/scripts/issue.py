@@ -165,6 +165,10 @@ class Refused(Exception):
 
 
 REHEARSE = False     # set once in main(): ISSUE_IT_REHEARSE=1 in the environment, or `poll --rehearse`
+REHEARSED_CODE_MERGES = set()  # repos a rehearsal 'merged' a code fix in, for the rest of this run only: nothing
+                                # here is written to merged.json, but merge_if_ready's one-at-a-time check reads it
+                                # exactly as it would read a real 'watching' record, so a second ready code fix in
+                                # the same repo is held the same way in a rehearsal as in a real poll
 
 
 def rehearsing():
@@ -1333,8 +1337,11 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         return None
     if kind == "code-fix" and (rc.get("merge_code_fixes") is not True or rc.get("code_merge_paused")
                                or not rc.get("test_commands") or not rc.get("test_checks")
-                               or any(m["state"] == "watching" for m in read_json(merged_file(repo), []))):
-        return None                        # one code fix at a time: the last one must have passed on main first
+                               or any(m["state"] == "watching" for m in read_json(merged_file(repo), []))
+                               or repo in REHEARSED_CODE_MERGES):
+        return None                        # one code fix at a time: the last one must have passed on main first.
+                                            # Under rehearsal, REHEARSED_CODE_MERGES stands in for a 'watching'
+                                            # record nothing wrote, so a second ready code fix is held the same way
     if kind not in ("low-risk", "code-fix"):
         return None
     runs = all_green(repo, sha)
@@ -1353,6 +1360,8 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         return None
     if rehearsing():
         rehearsal_line(f"merge pull request #{n} ({kind}), delete its branch and set #{issue_n} done", repo=repo)
+        if kind == "code-fix":
+            REHEARSED_CODE_MERGES.add(repo)
         return None
     try:   # sha: GitHub refuses if the head moved since it was read
         res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
@@ -2809,6 +2818,7 @@ def main(argv):
     a = argv[1:]
     cmd = a[0] if a and not a[0].startswith("-") else ""
     REHEARSE = os.environ.get("ISSUE_IT_REHEARSE") == "1" or (cmd == "poll" and "--rehearse" in a)
+    REHEARSED_CODE_MERGES.clear()
     remote = None
     if cmd == "watch" and "--remote" in a:       # the one flag that takes a value
         i = a.index("--remote")
