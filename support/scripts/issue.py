@@ -1631,7 +1631,7 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 pass
             print(f"{repo}: FAILED to send its Teams messages ({type(e).__name__}){hint}")
             rcode = 1
-        if not rehearsing():     # the plain path reads its record only now, as at BASE, so a busy repo still gets
+        if not rehearsing():     # the plain path reads its record only now, so a busy repo still gets
             sess = read_json(sd / "session.json", None)     # its Teams messages before an unreadable record fails it
         if sess and not ours(sess):
             if not dry:
