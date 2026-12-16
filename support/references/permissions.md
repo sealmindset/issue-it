@@ -114,13 +114,15 @@ turns it off. A session can't change it. With it on:
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
     "Fixes #n" itself.
   - `test` runs only inside a copy, and runs only the test commands you set for the repo, exactly as you set them,
-    one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is stopped,
-    with everything it started, and counts as failed. It is refused when no test command is set, for a member's
-    issue, and while the copy has a change not committed (a file git does not ignore counts). It records each run
-    for that issue on this Mac (the commit, passed or not, the commands, the time; the newest 20 are kept), and a
-    passing run names the newest failing run at an earlier commit. `ready` and the merge of a code fix read those
-    records (`low-risk.md`). It adds nothing a session could not already run: the same commands are on its allow
-    list.
+    one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is stopped
+    and counts as failed. When a command ends, or is stopped, everything still in its process group is stopped
+    too (a test server it left running, say), before its result is printed. Out of reach: a process that leaves
+    the group on purpose (`setsid`), and whatever is left by a command that kills the small process running it.
+    It is refused when no test command is set, for a member's issue, and while the copy has a change not
+    committed (a file git does not ignore counts). It records each run for that issue on this Mac (the commit,
+    passed or not, the commands, the time; the newest 20 are kept), and a passing run names the newest failing run
+    at an earlier commit. `ready` and the merge of a code fix read those records (`low-risk.md`). It adds nothing a
+    session could not already run: the same commands are on its allow list.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more
