@@ -1503,12 +1503,16 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
 
 def end_stages(repo, dry, states, open_prs):
     """A stage says what is true. For each issue of this repo at an open stage: its recorded pull request is not
-    among open_prs (this visit's list of this skill's own open pull requests) and one GET of it says merged ->
-    `done`; the issue's state in states (read from the visit's list of issues, no extra call) is 'closed' and no
-    recorded pull request was merged -> `closed-by-person`; its pull request closed unmerged with the issue still
-    open, or GitHub not saying 'closed' at all -> unchanged. Under --dry-run, prints 'would end ...' instead of
-    acting; under a rehearsal, one consolidated REHEARSAL line, nothing reached. Returns FAILED lines (without the
-    repo prefix, added by the caller)."""
+    among open_prs (this visit's list of this skill's own open pull requests), one GET of it says merged, and the
+    stage's own `at` (in problems.json) is earlier than that pull request's `merged_at` (from the same GET) ->
+    `done`. A stage set at or after the merge (a handover after a reverted fix, or a reopened issue being worked
+    again) is left as it is, and so is one where `at` or `merged_at` is missing or unreadable. The issue's state in
+    states (read from the visit's list of issues, no extra call) is 'closed' and no recorded pull request was
+    merged -> `closed-by-person`; its pull request closed unmerged with the issue still open, or GitHub not saying
+    'closed' at all -> unchanged. Under --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one
+    consolidated REHEARSAL line, nothing reached. A failed read or write while ending one issue's stage leaves it
+    unchanged, with one FAILED line; the other issues still end. Returns FAILED lines (without the repo prefix,
+    added by the caller)."""
     problems = read_json(STATE / "problems.json", {})
     recs = read_json(prs_file(repo), {})
     failed = []
@@ -1518,16 +1522,21 @@ def end_stages(repo, dry, states, open_prs):
             continue
         n = int(key.split("#", 1)[1])
         pr = recs.get(str(n), {}).get("pr")
-        merged = False
+        merged_at = None
         if pr is not None and pr not in open_prs:
             try:
-                merged = gh(f"repos/{repo}/pulls/{pr}").get("merged") is True
+                info = gh(f"repos/{repo}/pulls/{pr}")
             except GhError as e:
                 failed.append(f"FAILED to read #{n}'s pull request #{pr}, so its stage stays {p['stage']}: {e}")
                 continue
-        if merged:
+            if info.get("merged") is True:
+                merged_at = info.get("merged_at")
+        if merged_at is not None:
+            stage_at, merge_time = when(p.get("at")), when(merged_at)
+            if stage_at is None or merge_time is None or not stage_at < merge_time:
+                continue        # a stage set at or after the merge, or a time that can't be read: left as it is
             new_stage = "done"
-            line = f"#{n}'s pull request #{pr} was merged by a person; the issue is done"
+            line = f"#{n}'s pull request #{pr} was merged; the issue is done"
         elif states.get(n) == "closed":
             new_stage = "closed-by-person"
             line = f"#{n} was closed by a person"
@@ -1539,7 +1548,11 @@ def end_stages(repo, dry, states, open_prs):
         if rehearsing():
             rehearsal_line(f"end #{n}'s stage ({p['stage']}): {line}", repo=repo)
             continue
-        set_status(repo, n, new_stage, status_body(STAGE_WORDS[new_stage], ""))
+        try:
+            set_status(repo, n, new_stage, status_body(STAGE_WORDS[new_stage], ""))
+        except GhError as e:
+            failed.append(f"FAILED to end #{n}'s stage: {e}")
+            continue
         print(f"{repo}: {line}")
     return failed
 
@@ -2200,7 +2213,7 @@ def count_comment(repo):
 
 def swap_stage(repo, n, stage):
     want = f"issue-it:{stage}"
-    ensure_label(repo, want, "0e8a16" if stage in ("done", "nothing-wrong") else "1d76db")
+    ensure_label(repo, want, "0e8a16" if stage in ("done", "nothing-wrong", "closed-by-person") else "1d76db")
     current = [x["name"] for x in gh(f"repos/{repo}/issues/{n}/labels?per_page=100", paginate=True)]
     for name in current:
         if (name.startswith("issue-it:") and name[9:] in STAGES and name != want
@@ -2308,6 +2321,8 @@ def cmd_status(repo, n, stage, note):
     watched(config(), repo)
     if stage not in STAGES:
         raise Refused(f"stage is one of: {', '.join(STAGES)}")
+    if stage == "closed-by-person":
+        raise Refused("refused: closed-by-person is set only by the check, from GitHub's own facts")
     if stage == "stuck":
         line = escalate(repo, n, note)
         if not rehearsing():
@@ -2315,9 +2330,15 @@ def cmd_status(repo, n, stage, note):
         return 0
     if stage in ("done", "nothing-wrong"):
         pr = read_json(prs_file(repo), {}).get(str(n), {}).get("pr")
-        if pr is not None and gh(f"repos/{repo}/pulls/{pr}").get("state") == "open":
-            raise Refused(f"refused: #{n}'s pull request #{pr} is not merged yet; leave the issue at fix-ready "
-                          "(GitHub closes it when the pull request is merged)")
+        if pr is not None:
+            try:
+                state = gh(f"repos/{repo}/pulls/{pr}").get("state")
+            except GhError as e:
+                raise Refused(f"refused: #{n}'s pull request #{pr} could not be read from GitHub, so the stage is "
+                              f"left as it is: {e}")
+            if state == "open":
+                raise Refused(f"refused: #{n}'s pull request #{pr} is not merged yet; leave the issue at fix-ready "
+                              "(GitHub closes it when the pull request is merged)")
     set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
     if not rehearsing():
         print(f"{repo}#{n}: {stage}")
