@@ -2170,6 +2170,109 @@ class CodeFix(Base):
         self.assertEqual((sorted(queue), queue["3"]["tries"], queue["3"]["sent"]), (["3"], 0, False))
         self.assertEqual(teams.bodies, [])                     # sent by the next check, not dropped by this one
 
+    # --- a reverted fix's issue stays a person's, whatever GitHub's answer or the clocks say (Task 2, round 2) -----
+
+    REVERT_STATES = ("reverting", "revert-failed", "reverted", "revert-closed")
+
+    def merged_7(self, merged_at="github's"):
+        """What GET pulls/7 answers for the pull request the poll merged an hour ago, with GitHub's merged_at by
+        default. merged_at "missing" drops the key; any other value (None included) replaces GitHub's time."""
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))
+        pr = {"number": 7, "state": "closed", "merged": True, "merged_at": at, "closed_at": at, "mergeable": None,
+              "mergeable_state": "unknown", "merged_by": user("rob"), "head": {"sha": "abc", "ref": "issue-it/3-fix"},
+              "base": {"ref": "main"}}
+        if merged_at == "missing":
+            del pr["merged_at"]
+        elif merged_at != "github's":
+            pr["merged_at"] = merged_at
+        return pr
+
+    def handed_over_after_a_revert(self, pr7, listed=()):
+        """The revert of test_a_reverted_fix_hands_the_issue_to_a_person, with alice to assign and a Teams address
+        (a local stand-in): GET pulls/7 answers pr7, and the visit's list of issues holds listed. Runs that one poll;
+        returns it and the Teams stand-in."""
+        teams = Teams()
+        self.addCleanup(teams.close)
+        self.ready(escalate_to=["alice"], teams_webhook=teams.url)
+        sha = self.main_commit()
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [], "POST repos/rob/app/pulls": {"number": 11, "html_url": "u"},
+            "GET repos/rob/app/pulls/7": dict(pr7, merge_commit_sha=sha), "GET repos/rob/app/issues": list(listed),
+            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure"}]}})
+        self.write_routes()
+        return self.run_it("poll"), teams
+
+    def still_a_persons(self, r):
+        """After poll r, #3 is as the handover left it: no line ends its stage, stage stuck, labels issue-it:stuck and
+        needs-human, the status says it needs a person, and its Teams message is still in the queue. Returns the
+        queue."""
+        self.assertEqual([x for x in r.stdout.splitlines()
+                          if re.search(r"was merged|the issue is done|closed by a person", x)], [], r.stdout)
+        self.assertEqual(json.loads((self.home / "state" / "problems.json").read_text())["rob/app#3"]["stage"], "stuck")
+        routes = self.read_routes()
+        self.assertEqual(sorted(x["name"] for x in routes["GET repos/rob/app/issues/3/labels"]),
+                         ["issue-it:stuck", "needs-human"])
+        [status] = [c["body"] for c in routes["GET repos/rob/app/issues/3/comments"] if "issue-it:status" in c["body"]]
+        self.assertIn("**Status:** This needs a person. Assigned to alice.", status)
+        self.assertNotIn("Done.", status)
+        self.assertNotIn("Closed by a person.", status)
+        queue = json.loads((self.sd / "escalations.json").read_text())
+        self.assertEqual(sorted(queue), ["3"], queue)           # never dropped
+        return queue
+
+    def no_merge_time_and_3_listed_closed(self, merged_at):
+        """Review round 2, Important 1, on the reviewer's inputs: GET pulls/7 says merged: true with merged_at
+        missing or null, and the visit's list of issues holds #3 closed (GitHub closed it on the merge of "Fixes #3",
+        before this poll reopens it). A merged pull request never leads to closed-by-person (Task 2, item 1)."""
+        closed_3 = dict(issue(3, "rob"), state="closed", created_at="2025-12-01T00:00:00Z", closed_at=NEW)
+        r, teams = self.handed_over_after_a_revert(self.merged_7(merged_at), listed=[closed_3])
+        self.assertIn("rob/app#3: stuck, labelled needs-human; assigned to alice; a Teams message is queued for the "
+                      "background check", r.stdout.splitlines())
+        queue = self.still_a_persons(r)
+        self.assertEqual((queue["3"]["tries"], queue["3"]["sent"]), (0, False))   # still queued, for the next check
+        self.assertEqual(teams.bodies, [])
+
+    def test_a_reverted_fix_stays_with_a_person_when_github_says_merged_with_no_merged_at_and_lists_it_closed(self):
+        self.no_merge_time_and_3_listed_closed("missing")
+
+    def test_a_reverted_fix_stays_with_a_person_when_github_says_merged_with_a_null_merged_at_and_lists_it_closed(self):
+        self.no_merge_time_and_3_listed_closed(None)
+
+    def test_after_a_revert_a_mac_clock_behind_githubs_never_ends_the_handover_in_any_revert_state(self):
+        """Review round 2, Minor 1, on the reviewer's inputs: after the revert, the stuck stage's `at` is set two
+        hours back (this Mac's clock two hours behind GitHub's), so it reads as earlier than #7's merge an hour ago.
+        The next poll leaves #3 a person's, for each revert state of #7's record in merged.json (Task 2, item 2)."""
+        r, teams = self.handed_over_after_a_revert(self.merged_7())
+        self.still_a_persons(r)
+        [m] = self.merged()
+        self.assertEqual(m["state"], "reverting")
+        self.set_route("GET repos/rob/app/issues/3", issue(3, "rob"))     # its Teams message is sent at the next check
+        self.set_route("GET repos/rob/app/pulls/11", {     # the revert: open, GitHub still working out if it merges
+            "number": 11, "state": "open", "merged": False, "mergeable": None, "mergeable_state": "unknown",
+            "head": {"sha": m["revert_sha"], "ref": m["revert_branch"]}, "base": {"ref": "main"}})
+        problems_f = self.home / "state" / "problems.json"
+        files = (problems_f, self.sd / "escalations.json", self.sd / "merged.json", self.sd / "cursor.json",
+                 self.ghd / "routes.json", self.home / "config.json")
+        after_revert = {f: f.read_bytes() for f in files}
+        slow = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 3600))
+        for state in self.REVERT_STATES:
+            with self.subTest(state=state):
+                for f, data in after_revert.items():
+                    f.write_bytes(data)
+                teams.bodies.clear()
+                merged = self.merged()
+                merged[0]["state"] = state
+                (self.sd / "merged.json").write_text(json.dumps(merged))
+                problems = json.loads(problems_f.read_text())
+                problems["rob/app#3"]["at"] = slow
+                problems_f.write_text(json.dumps(problems))
+                r = self.run_it("poll")
+                queue = self.still_a_persons(r)
+                self.assertTrue(queue["3"]["sent"], (queue, r.stdout))     # sent by this check, not dropped
+                self.assertEqual(len(teams.bodies), 1, r.stdout)
+
     def test_a_merged_fix_whose_test_check_passes_on_main_is_settled(self):
         (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "watching"}]))
         self.routes["GET repos/rob/app/pulls"] = []
@@ -7545,6 +7648,75 @@ class TrueStages(Base):
         part = design.split("\n## Stages\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("`closed-by-person`", part)
         self.assertIn("merged", part)
+
+    # --- review round 2: merged is never closed-by-person; true words for a failed write; the bad-stage list -------
+
+    SETTABLE = ("looking", "needs-answer", "cause-found", "fix-ready", "done", "nothing-wrong", "stuck")
+
+    def queue(self):
+        f = self.sd / "escalations.json"
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def test_merged_with_no_merged_at_and_the_issue_listed_closed_leaves_the_stage_as_it_is_with_no_line(self):
+        """Review round 2, Important 1: GitHub says merged: true with merged_at missing or null, and lists the issue
+        closed (as it closes it on the merge). A merged pull request never leads to closed-by-person; with no
+        merge time the stage is unchanged (Task 2, item 1). No merged.json record here, so item 2 plays no part. The
+        stuck case keeps needs-human and its Teams message's entry (sent at an earlier check; it goes with any
+        stage change)."""
+        for stage, value in (("fix-ready", "missing"), ("fix-ready", None), ("stuck", "missing"), ("stuck", None)):
+            with self.subTest(stage=stage, merged_at=value):
+                (self.sd / "escalations.json").unlink(missing_ok=True)
+                if stage == "stuck":
+                    self.stuck(7, pr=9)
+                    (self.sd / "escalations.json").write_text(json.dumps(
+                        {"7": {"at": time.time() - 600, "tries": 0, "sent": True}}))
+                else:
+                    self.at(7, stage, pr=9)
+                read = self.read_pr(9, state="closed", merged=True)
+                if value == "missing":
+                    del read["merged_at"]
+                else:
+                    read["merged_at"] = value
+                self.routes.update({"GET repos/rob/app/pulls": [self.pr(9, state="closed")],
+                                    "GET repos/rob/app/pulls/9": read,
+                                    "GET repos/rob/app/issues": [self.gh_issue(7, "closed")]})
+                self.write_routes()
+                self.cursor_back()
+                self.forget_calls()
+                before = (self.problems(), self.read_routes(), self.queue())
+                r = self.run_it("poll")
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual([x for x in r.stdout.splitlines() if "#7" in x], [], r.stdout)
+                self.assertEqual(self.writes(), [])
+                self.assertEqual((self.problems(), self.read_routes(), self.queue()), before)   # needs-human kept
+
+    def test_a_bad_stage_lists_only_the_stages_a_session_may_set(self):
+        """Review round 2, Minor 3: `status <repo> <n> <bad>` lists the stages a session may set, not
+        closed-by-person (Task 2, item 4). Nothing changes."""
+        self.at(7, "fix-ready")
+        self.write_routes()
+        before = (self.problems(), self.read_routes())
+        for who, env in (("the owner", None), ("a session", self.sess(7))):
+            with self.subTest(who=who):
+                self.forget_calls()
+                r = self.run_it("status", "rob/app", "7", "bogus", env=env)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                said = r.stderr.strip()
+                self.assertNotIn("closed-by-person", said)
+                for stage in self.SETTABLE:
+                    self.assertRegex(said, rf"(?<![\w-]){re.escape(stage)}(?![\w-])")
+                self.assertEqual(self.writes(), [])
+                self.assertEqual((self.problems(), self.read_routes()), before)
+
+    def test_design_md_says_a_failed_read_or_write_leaves_the_stage_as_it_was_and_an_edited_status_comment_stays(self):
+        """Review round 2, Minor 2: a failed write part-way leaves the status comment edited, so "leaves it
+        unchanged" is not true (Task 2, item 3). A light check of the Stages part of DESIGN.md."""
+        design = (ROOT / "docs" / "DESIGN.md").read_text()
+        part = " ".join(design.split("\n## Stages\n", 1)[1].split("\n## ", 1)[0].split())
+        self.assertNotRegex(part, r"(?i)\bfailed GitHub read or write\b[^.]*\bleaves it unchanged\b")
+        self.assertRegex(part, r"(?i)\bfailed\b[^.]{0,80}\b(read|write)\b[^.]{0,80}\bas it (was|is)\b")
+        self.assertRegex(part, r"(?i)\bstatus comment\b[^.]{0,80}\bedited\b")
+        self.assertRegex(part, r"(?i)\bstatus comment\b[^.]{0,80}\b(stays|remains|is left|is kept)\b")
 
 
 if __name__ == "__main__":
