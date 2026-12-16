@@ -80,6 +80,9 @@ turns it off. A session can't change it. With it on:
   wake fails. Then, for an issue with a pull request this skill opened, it fetches that branch's commit from
   GitHub, with no branch made for it, so a follow-up can build on it. Your local branches, stashes and unpushed
   commits are not in it, and nothing done in it can move or delete your branches. The session starts in that copy, detached.
+  The work folder itself is kept outside `~/.claude`, because Claude Code refuses a session's edits there when
+  nobody can approve; a wake refuses a work folder inside `~/.claude` instead of starting a session that could
+  change nothing.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
   `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal

@@ -380,6 +380,14 @@ def slug(repo):
     return repo.replace("/", "__")
 
 
+def inside_claude_home(path):
+    """True when path (links resolved) is ~/.claude or inside it: Claude Code refuses a session's edits there when
+    nobody can approve (see WORK above). One helper: every place a session works is checked the same way."""
+    claude = Path.home().resolve() / ".claude"
+    resolved = Path(path).resolve()
+    return resolved == claude or claude in resolved.parents
+
+
 def in_session():
     """True for a woken session: the variable wake() sets, or a working folder inside a session copy."""
     try:
@@ -2057,6 +2065,12 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                         pass
             elif not Path(rc["path"]).is_dir():
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
+                advance, rcode = False, 1
+                unwait(sd)
+            elif inside_claude_home(WORK):
+                print(f"{repo}: FAILED: the work folder {WORK} is inside ~/.claude, where Claude Code refuses a "
+                      f"session's edits when nobody can approve; nothing was woken. Point ISSUE_IT_WORK outside "
+                      f"~/.claude")
                 advance, rcode = False, 1
                 unwait(sd)
             else:
