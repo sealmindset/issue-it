@@ -1311,6 +1311,9 @@ def merged_file(repo):
     return repo_state(repo) / "merged.json"
 
 
+REVERT_STATES = ("reverting", "revert-failed", "reverted", "revert-closed")
+
+
 def all_green(repo, sha):
     """Every check run and commit status on sha finished green, there is at least one, and every workflow run on
     sha has finished. Returns the check runs, or None."""
@@ -1502,19 +1505,23 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
 
 
 def end_stages(repo, dry, states, open_prs):
-    """A stage says what is true. For each issue of this repo at an open stage: its recorded pull request is not
-    among open_prs (this visit's list of this skill's own open pull requests), one GET of it says merged, and the
-    stage's own `at` (in problems.json) is earlier than that pull request's `merged_at` (from the same GET) ->
-    `done`. A stage set at or after the merge (a handover after a reverted fix, or a reopened issue being worked
-    again) is left as it is, and so is one where `at` or `merged_at` is missing or unreadable. The issue's state in
-    states (read from the visit's list of issues, no extra call) is 'closed' and no recorded pull request was
-    merged -> `closed-by-person`; its pull request closed unmerged with the issue still open, or GitHub not saying
-    'closed' at all -> unchanged. Under --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one
-    consolidated REHEARSAL line, nothing reached. A failed read or write while ending one issue's stage leaves it
-    unchanged, with one FAILED line; the other issues still end. Returns FAILED lines (without the repo prefix,
-    added by the caller)."""
+    """A stage says what is true. For each issue of this repo at an open stage: if its recorded pull request has a
+    merged.json record in a revert state (reverting, revert-failed, reverted, revert-closed), it is skipped
+    entirely -- after a revert the issue is a person's, whatever the clocks say, with no line for it. Otherwise,
+    when that pull request is not among open_prs (this visit's list of this skill's own open pull requests), one
+    GET of it is read. GitHub saying `merged: true` is the only way to `done`, never `closed-by-person`: with the
+    stage's own `at` (in problems.json) earlier than that pull request's `merged_at` (from the same GET) -> `done`;
+    a stage set at or after the merge (a handover after a reverted fix, or a reopened issue being worked again), or
+    a missing or unreadable `at` or `merged_at`, is left as it is, with no line. Only when GitHub does not say
+    `merged: true` does the issue's state in states (read from the visit's list of issues, no extra call) matter:
+    'closed' -> `closed-by-person`; anything else (closed unmerged with the issue still open, or GitHub not saying
+    'closed' at all) -> unchanged. Under --dry-run, prints 'would end ...' instead of acting; under a rehearsal,
+    one consolidated REHEARSAL line, nothing reached. A failed read or write while ending one issue's stage leaves
+    it as it was (a status comment already edited stays edited), with one FAILED line; the other issues still end.
+    Returns FAILED lines (without the repo prefix, added by the caller)."""
     problems = read_json(STATE / "problems.json", {})
     recs = read_json(prs_file(repo), {})
+    reverting = {m.get("pr") for m in read_json(merged_file(repo), []) if m.get("state") in REVERT_STATES}
     failed = []
     for key in sorted(k for k in problems if k.startswith(f"{repo}#")):
         p = problems[key]
@@ -1522,7 +1529,9 @@ def end_stages(repo, dry, states, open_prs):
             continue
         n = int(key.split("#", 1)[1])
         pr = recs.get(str(n), {}).get("pr")
-        merged_at = None
+        if pr is not None and pr in reverting:
+            continue        # a revert is or was underway for this pull request: the issue is a person's, no line
+        merged, merged_at = False, None
         if pr is not None and pr not in open_prs:
             try:
                 info = gh(f"repos/{repo}/pulls/{pr}")
@@ -1530,8 +1539,9 @@ def end_stages(repo, dry, states, open_prs):
                 failed.append(f"FAILED to read #{n}'s pull request #{pr}, so its stage stays {p['stage']}: {e}")
                 continue
             if info.get("merged") is True:
+                merged = True
                 merged_at = info.get("merged_at")
-        if merged_at is not None:
+        if merged:
             stage_at, merge_time = when(p.get("at")), when(merged_at)
             if stage_at is None or merge_time is None or not stage_at < merge_time:
                 continue        # a stage set at or after the merge, or a time that can't be read: left as it is
@@ -2320,7 +2330,7 @@ def cmd_status(repo, n, stage, note):
     check_scope(repo, n)
     watched(config(), repo)
     if stage not in STAGES:
-        raise Refused(f"stage is one of: {', '.join(STAGES)}")
+        raise Refused(f"stage is one of: {', '.join(s for s in STAGES if s != 'closed-by-person')}")
     if stage == "closed-by-person":
         raise Refused("refused: closed-by-person is set only by the check, from GitHub's own facts")
     if stage == "stuck":
