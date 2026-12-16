@@ -153,7 +153,8 @@ SECRET_RE = re.compile(
 SESSION_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK")
 TEST_COMMAND_WARNING = "With a test command set, a session can run any code it writes. " \
                        "Restricted is only as safe as the text it reads."
-TEST_LIMIT = 30 * 60        # seconds a test command may run before it is stopped, with its process group (TEST_RUNNER)
+TEST_LIMIT = 30 * 60        # seconds issue.py waits on a test command's runner, then stops the runner's process
+                            # group (TEST_RUNNER says what is out of reach of that stop)
 TESTS_KEPT = 20             # test runs kept per issue in prs.json, newest last
 SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a full commit id, as git rev-parse prints it
 NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'     # npm init's test script: it tests nothing
@@ -1507,7 +1508,21 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
             REHEARSED_CODE_MERGES.add(repo)
         return None
     try:   # sha: GitHub refuses if the head moved since it was read
-        res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
+        if kind != "code-fix":
+            res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
+        else:
+            # keep_current read prs.json before the calls above: a failing test run, a push or a new verdict may have
+            # landed since. Read the record again under the lock they are all written under, and hold it through the
+            # merge call (only that call), so none lands between this check and the merge. Without the proof now, it
+            # waits like any code fix without it.
+            with open(STATE / "problems.lock", "w") as lk:
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                fresh = read_json(prs_file(repo), {})
+                fresh = fresh.get(str(issue_n)) if isinstance(fresh, dict) else None
+                if not (isinstance(fresh, dict) and fresh.get("ready") and fresh.get("sha") == sha
+                        and fresh.get("review") == {"sha": sha, "verdict": "pass"} and test_proof(fresh, sha)):
+                    return None
+                res = gh(f"repos/{repo}/pulls/{n}/merge", "PUT", {"merge_method": "squash", "sha": sha}) or {}
     except GhError as e:
         try:     # the answer was lost, not the merge? Then it is watched like any other
             after = gh(f"repos/{repo}/pulls/{n}")
@@ -2553,20 +2568,27 @@ def member_issue(repo, n):
     return not isinstance(rec, dict) or str(n) in rec
 
 
-# One test command (argv[1]), run by its own small Python process that leads a new process group (issue.py starts
-# it with start_new_session), so the command and everything it starts share that group. The run ends when the
-# command exits, not when its output closes: the runner writes the command's exit code on a pipe of its own
-# (argv[2], one only issue.py reads) and then kills its whole group, itself included, so whatever the command left
-# running (a test server, a background process still holding the output) is stopped before issue.py prints the
-# result. It is still alive, and leads the group, when it kills it: the group's id can't be anyone else's. Its
-# stdin is a pipe only issue.py holds: when issue.py goes away for any reason (the poll stops an over-time session
-# with SIGKILL, a Bash call that timed out), the pipe reaches its end and the whole group is killed the same way.
-# Out of reach: a process that leaves the group on purpose (setsid), and whatever is left by a command that kills
-# the runner itself (issue.py then counts the run as failed). Run with -I: nothing in the copy (a planted
-# subprocess.py, say) is imported by it. It kills only a group it leads: started any other way, it stops just
-# itself, never its caller's group.
+# One test command (argv[1]), run by its own small Python process that leads a new process group (issue.py starts it
+# with start_new_session), so the command and everything it starts share that group (unless it leaves it: see out of
+# reach, below). The run ends when the command exits, not when its output closes: the runner writes the command's exit
+# code on a pipe of its own (argv[2], one only issue.py reads) and then kills its whole group, itself included, so
+# whatever the command left running (a test server, a background process still holding the output) is stopped before
+# issue.py prints the result. It is still alive, and leads the group, when it kills it: the group's id can't be anyone
+# else's. Its stdin is a pipe only issue.py holds: when issue.py goes away for any reason (the poll stops an over-time
+# session with SIGKILL, a Bash call that timed out), the pipe reaches its end and the whole group is killed the same
+# way. SIGTERM, SIGHUP and SIGINT don't stop the runner (the command's own kill 0, from a script ending with trap
+# 'kill 0' EXIT, reaches it too): it catches them and does nothing, so it still writes the command's own exit status,
+# the one sh -c gives it (a shell killed by a signal counts as exit 1). Caught, not ignored: exec resets a caught
+# signal, so the command starts with the default for each. Out of reach: a process that leaves the group (setsid, or a
+# tool that moves to a group of its own, such as GNU timeout without --foreground or a shell with set -m), and a
+# command that kills the runner with SIGKILL (kill -9) or with another signal it does not catch (SIGQUIT or SIGUSR1,
+# say): issue.py then counts the run as failed, but that command and whatever it started run on, past TEST_LIMIT too.
+# Run with -I: nothing in the copy (a planted subprocess.py, say) is imported by it. It kills only a group it leads:
+# started any other way, it stops just itself, never its caller's group.
 TEST_RUNNER = (       # os.read, never sys.stdin: no buffered stdin a waiting thread holds; it never exits normally
     "import os, signal, subprocess, sys, threading\n"
+    "for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):\n"
+    "    signal.signal(s, lambda *_: None)\n"
     "def stop():\n"
     "    if os.getpgrp() == os.getpid():\n"
     "        os.killpg(0, signal.SIGKILL)\n"
@@ -2616,6 +2638,27 @@ def stop_group(p):
         pass
 
 
+def copy_files(top):
+    """Every file of the copy git lists (tracked, and new ones it does not ignore), each with its os.lstat size,
+    mtime, ctime and inode (a symlink as itself), or None when it is not there. Noted before a test run and again
+    after it: a file changed during the run and put back before it ended still shows, as its ctime (which ordinary
+    tools can't set back) or its inode differs. Raises OSError when git can't list them."""
+    r = subprocess.run(["git", "-C", str(top), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                       capture_output=True, timeout=300)
+    if r.returncode:
+        why = r.stderr.decode(errors="replace").strip().splitlines() or ["failed"]
+        raise OSError(f"git ls-files: {why[-1][:200]}")
+    noted, base = {}, os.fsencode(top)
+    for name in filter(None, r.stdout.split(b"\0")):
+        try:
+            s = os.lstat(os.path.join(base, name))
+        except (FileNotFoundError, NotADirectoryError):
+            noted[name] = None
+        else:
+            noted[name] = (s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino)
+    return noted
+
+
 def newest_red(top, runs, head):
     """The newest failing run whose commit is a strict ancestor of head, by this copy's own git, or None. A commit
     this copy lacks, or anything that is not a full commit id, is never one."""
@@ -2652,6 +2695,7 @@ def cmd_test(repo, n):
     if top is None:
         raise Refused(f"this runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
     try:      # untracked files count, whatever the copy's git config says: the result must belong to a commit
+        noted = copy_files(top)       # first: a change from here on, even one put back, shows after the run
         dirty = git("-C", str(top), "status", "--porcelain", "--untracked-files=all").strip()
         head = git("-C", str(top), "rev-parse", "--verify", "HEAD^{commit}").strip()
     except (OSError, subprocess.SubprocessError) as e:
@@ -2703,8 +2747,10 @@ def cmd_test(repo, n):
         print(f"FAILED: the copy's HEAD moved while the tests ran, so the result belongs to no one commit; nothing "
               f"was recorded for #{n}")
         return 1
-    try:      # the same check as before the run: a file changed, added or left by the run belongs to no commit
-        changed = git("-C", str(top), "status", "--porcelain", "--untracked-files=all").strip()
+    try:      # the same checks as before the run: a file changed, added or left by the run belongs to no commit, and
+        # so does one changed and put back before the run ended (or only touched: the same bytes count too)
+        changed = git("-C", str(top), "status", "--porcelain", "--untracked-files=all").strip() \
+            or copy_files(top) != noted
     except (OSError, subprocess.SubprocessError) as e:
         print(f"{repo}#{n}: FAILED to read the copy after the tests ran: {e}; nothing was recorded")
         return 1
