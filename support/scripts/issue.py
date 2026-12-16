@@ -63,6 +63,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -381,11 +382,41 @@ def slug(repo):
 
 
 def inside_claude_home(path):
-    """True when path (links resolved) is ~/.claude or inside it: Claude Code refuses a session's edits there when
-    nobody can approve (see WORK above). One helper: every place a session works is checked the same way."""
-    claude = Path.home().resolve() / ".claude"
-    resolved = Path(path).resolve()
-    return resolved == claude or claude in resolved.parents
+    """True when path is ~/.claude or inside it, however it is spelled: Claude Code refuses a session's edits there
+    when nobody can approve (see WORK above). One helper: every place a session works is checked the same way.
+    Folders, not text: True when ~/.claude (links followed) is the same folder as path (links resolved) or as any
+    parent of it that exists. That covers a ~/.claude that is a link, another letter case or Unicode form, and
+    macOS's /System/Volumes/Data path. For a ~/.claude not made yet, its name: path resolved is ~/.claude resolved or
+    under it, letter case ignored and Unicode NFC. Fails closed: an error while checking counts as inside."""
+    def folded(p):
+        return [unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold()) for part in p.parts]
+    try:
+        claude = Path.home() / ".claude"
+        resolved = Path(path).resolve()
+        try:
+            mark = os.stat(claude)
+        except (FileNotFoundError, NotADirectoryError):     # not there (yet): only its name can be compared
+            mark = None
+        if mark is not None:
+            for p in (resolved, *resolved.parents):
+                try:
+                    if os.path.samestat(os.stat(p), mark):
+                        return True
+                except (FileNotFoundError, NotADirectoryError):     # not made yet: its parents decide
+                    continue
+        name = folded(claude.resolve())
+        return folded(resolved)[:len(name)] == name
+    except (OSError, RuntimeError):     # can't tell (a link loop, a folder it may not read): refuse, the events wait
+        return True
+
+
+def work_refusal(repo):
+    """The poll's FAILED line when the work folder, or the repo's folder in it (where the copy is made), is inside
+    ~/.claude; None when neither is. A dry run prints the same line instead of saying it would wake."""
+    if inside_claude_home(WORK) or inside_claude_home(WORK / slug(repo)):
+        return (f"{repo}: FAILED: the work folder {WORK} is inside ~/.claude, where Claude Code refuses a session's "
+                f"edits when nobody can approve; nothing was woken. Point ISSUE_IT_WORK outside ~/.claude")
+    return None
 
 
 def in_session():
@@ -2049,6 +2080,9 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 if held_by:
                     print(f"{held_by} {len(to_wake)} event(s) would wait for a free one")
                     slots["held"] = True
+                elif refusal := work_refusal(repo):     # the real poll refuses it: say that, not "would wake"
+                    print(refusal)
+                    advance, rcode = False, 1
                 else:
                     if slots:     # counted for the rest of the pass, as a real wake is
                         slots["woken"].add(repo)
@@ -2067,10 +2101,8 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
                 print(f"{repo}: FAILED: the local checkout {rc['path']} is missing; nothing was woken")
                 advance, rcode = False, 1
                 unwait(sd)
-            elif inside_claude_home(WORK):
-                print(f"{repo}: FAILED: the work folder {WORK} is inside ~/.claude, where Claude Code refuses a "
-                      f"session's edits when nobody can approve; nothing was woken. Point ISSUE_IT_WORK outside "
-                      f"~/.claude")
+            elif refusal := work_refusal(repo):
+                print(refusal)
                 advance, rcode = False, 1
                 unwait(sd)
             else:
