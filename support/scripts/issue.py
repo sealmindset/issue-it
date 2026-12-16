@@ -173,6 +173,9 @@ REHEARSED_CODE_MERGES = set()  # repos a rehearsal 'merged' a code fix in, for t
                                 # here is written to merged.json, but merge_if_ready's one-at-a-time check reads it
                                 # exactly as it would read a real 'watching' record, so a second ready code fix in
                                 # the same repo is held the same way in a rehearsal as in a real poll
+WOULD_REVERT_PRS = set()       # (repo, pr) pairs a rehearsal or --dry-run said it would revert, for the rest of this
+                                # run only: nothing here is written to merged.json, but end_stages treats such a pull
+                                # request as in a revert state, so it never says it would end that issue as done
 
 
 def rehearsing():
@@ -903,8 +906,10 @@ def is_alert(user, labels, is_pr, alert_labels):
 
 def collect(repo, info, login, since):
     """Every candidate event since the cursor, the state ({number: "open"|"closed"}, issues only) GitHub's list of
-    issues gave for each, and the numbers of this skill's own currently-open pull requests. Raises GhError on any
-    failure. Text is read only to check the marker and the steer prefix; none is kept."""
+    issues gave for each, and the numbers of every pull request this visit's own pulls?state=open listing holds open
+    (by number alone, whatever a pull request's body now says: end_stages decides "open" from this list, never from
+    a fresh read). Raises GhError on any failure. Text is read only to check the marker and the steer prefix; none
+    is kept."""
     q = f"since={since}&per_page=100"
     events, parents, states = [], {}, {}
 
@@ -929,7 +934,8 @@ def collect(repo, info, login, since):
         events.append({"key": f"comment:{c['id']}", "kind": "comment", "number": n, "user": c.get("user"),
                        "marked": MARK in body, "steer": body.lstrip().lower().startswith("issue-it:"),
                        "parent": parent_of(n), "url": c["html_url"]})
-    mine = {p["number"]: p for p in gh(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True)
+    all_prs = list(gh(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True))
+    mine = {p["number"]: p for p in all_prs
             if (p.get("user") or {}).get("login", "").lower() == login.lower() and MARK in (p.get("body") or "")}
     if mine:
         for c in gh(f"repos/{repo}/pulls/comments?sort=updated&direction=asc&{q}", paginate=True):
@@ -953,7 +959,7 @@ def collect(repo, info, login, since):
             events.append({"key": f"run:{r['id']}:{r.get('run_attempt', 1)}", "kind": "failed-run", "number": None,
                            "event": r.get("event"), "actor": (r.get("triggering_actor") or {}).get("login"),
                            "workflow": r["name"], "url": r["html_url"], "sha": r.get("head_sha")})
-    open_prs = {n for n, p in mine.items() if p.get("state") == "open"}
+    open_prs = {p["number"] for p in all_prs if p.get("state") == "open"}
     return events, states, open_prs
 
 
@@ -1518,10 +1524,17 @@ def end_stages(repo, dry, states, open_prs):
     'closed' at all) -> unchanged. Under --dry-run, prints 'would end ...' instead of acting; under a rehearsal,
     one consolidated REHEARSAL line, nothing reached. A failed read or write while ending one issue's stage leaves
     it as it was (a status comment already edited stays edited), with one FAILED line; the other issues still end.
+    An unreadable problems.json ends no stage, with one FAILED line, and the rest of the visit carries on exactly as
+    it would without this step. A pull request the same run's watch_merged said it would revert (rehearsal or
+    --dry-run; nothing of that is written) is treated as in a revert state too, for the rest of this run.
     Returns FAILED lines (without the repo prefix, added by the caller)."""
-    problems = read_json(STATE / "problems.json", {})
+    try:
+        problems = read_json(STATE / "problems.json", {})
+    except (OSError, ValueError) as e:
+        return [f"FAILED to read problems.json, so no stage was ended: {e}"]
     recs = read_json(prs_file(repo), {})
     reverting = {m.get("pr") for m in read_json(merged_file(repo), []) if m.get("state") in REVERT_STATES}
+    reverting |= {pr for r, pr in WOULD_REVERT_PRS if r == repo}
     failed = []
     for key in sorted(k for k in problems if k.startswith(f"{repo}#")):
         p = problems[key]
@@ -2630,9 +2643,11 @@ def watch_merged(repo, rc, cfg, info, dry):
                 continue
             undoing.add(m["sha"])
             if dry:
+                WOULD_REVERT_PRS.add((repo, m["pr"]))
                 print(f"{repo}: would revert #{m['pr']}: its tests failed on {info['default_branch']}")
                 continue
             if rehearsing():
+                WOULD_REVERT_PRS.add((repo, m["pr"]))
                 rehearsal_line(f"revert pull request #{m['pr']} (push issue-it/{m['issue']}-revert-{m['pr']}, "
                                 f"open a pull request, reopen #{m['issue']})", repo=repo)
                 continue
@@ -2936,6 +2951,7 @@ def main(argv):
     cmd = a[0] if a and not a[0].startswith("-") else ""
     REHEARSE = os.environ.get("ISSUE_IT_REHEARSE") == "1" or (cmd == "poll" and "--rehearse" in a)
     REHEARSED_CODE_MERGES.clear()
+    WOULD_REVERT_PRS.clear()
     remote = None
     if cmd == "watch" and "--remote" in a:       # the one flag that takes a value
         i = a.index("--remote")
