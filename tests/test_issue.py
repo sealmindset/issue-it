@@ -8604,6 +8604,308 @@ class Proof(Base):
         r = self.run_it("poll")                                 # without rehearsal: the rebase extends it
         self.assertEqual(self.recs()["3"].get("lineage"), ["abc", "def"], r.stdout)
 
+    # --- changed by the coordinator after adversarial round 1 (brief, last section, items 1-4) ---
+
+    CHANGED = ("rob/app#3: FAILED: the copy changed while the tests ran, so the result belongs to no commit; nothing "
+               "was recorded. Commit first and run issue.py test again")
+    UNREAD = ("refused: could not read #{n}'s change in this copy, so it counts as code and needs a recorded test run; "
+              "run issue.py ready {repo} {n} inside your copy of the repo, or record the runs with issue.py test "
+              "{repo} {n}")
+
+    def set_test_commands(self, cmds):
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["repos"]["rob/app"]["test_commands"] = cmds
+        (self.home / "config.json").write_text(json.dumps(cfg))
+
+    @staticmethod
+    def runs_under(proc, command):
+        """Whether a process running exactly `command` runs under proc: its child, or a child of one."""
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+        parent, cmd = {}, {}
+        for line in out.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                parent[int(parts[0])], cmd[int(parts[0])] = int(parts[1]), (parts[2] if len(parts) > 2 else "").strip()
+        for pid in (p for p, c in cmd.items() if c == command):
+            seen = set()
+            while pid in parent and pid not in seen and pid > 1:
+                seen.add(pid)
+                pid = parent[pid]
+                if pid == proc.pid:
+                    return True
+        return False
+
+    def change_while_it_runs(self, cwd, env, command):
+        """Start issue.py test in the copy and, once its test command is running (its `command` process is seen
+        under it, so test's own check before the run has passed), write `fixed` into app.txt without committing it:
+        a session still editing while a long run goes on. Returns (exit code, everything it printed)."""
+        p = subprocess.Popen(["python3", str(SCRIPT), "test", "rob/app", "3"], cwd=cwd, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 15
+            while p.poll() is None and time.monotonic() < deadline and not self.runs_under(p, command):
+                time.sleep(0.05)
+            self.assertIsNone(p.poll(), "issue.py test ended before its test command was seen running")
+            self.assertTrue(self.runs_under(p, command), "the test command was never seen running")
+            (cwd / "app.txt").write_text("fixed\n")
+            out, err = p.communicate(timeout=60)
+            return p.returncode, out + err
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    @staticmethod
+    def alive(pid):
+        """pid still runs. One that ended and waits to be reaped (a zombie, state Z) does not."""
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+        return r.returncode == 0 and bool(r.stdout.strip()) and not r.stdout.strip().startswith("Z")
+
+    def gone_soon(self, pid, wait=2.0):
+        """pid is gone within wait seconds (time for a killed process to be reaped, not for it to end on its own)."""
+        deadline = time.monotonic() + wait
+        while self.alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not self.alive(pid)
+
+    @staticmethod
+    def kill_left(*pid_files):
+        """Kill any `sleep` a test command left behind, by the pid it wrote, so a red run leaves nothing running."""
+        for f in pid_files:
+            try:
+                pid = int(f.read_text().strip())
+            except (OSError, ValueError):
+                continue
+            what = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+            if what.strip().startswith("sleep"):
+                subprocess.run(["kill", "-KILL", str(pid)], capture_output=True)
+
+    # 1. A copy that changes while the tests run records nothing.
+
+    def test_a_copy_edited_while_the_tests_run_records_nothing_under_a_run_or_a_rehearsal(self):
+        # Counterexample 1, its input exactly but for the sleep: 2 s, not 3. app.txt is written as soon as the
+        # command is seen running (well under a second in), so the run still has about 2 s to go when it changes.
+        command = "sleep 2"
+        cmd = f"{command}; grep -q fixed app.txt"
+        cwd, env = self.session_copy(3, permission="full", merge_code_fixes=True, test_checks=["tests"],
+                                     test_commands=[cmd])
+        sh("git", "switch", "-q", "-c", "issue-it/3-fix", cwd=cwd)
+        t = self.commit(cwd, env, "tests/test_app.py", "app.txt", text="broken\n")
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)                  # (1) the red run
+        h = self.commit(cwd, env, "notes.py")                                  # (2) app.txt still says broken
+        self.assertEqual([(x["sha"], x["passed"]) for x in self.runs()], [(t, False)])
+        before = self.recs()
+        for why, environ in (("a run", env), ("a rehearsal", dict(env, ISSUE_IT_REHEARSE="1"))):
+            with self.subTest(why=why):
+                try:
+                    code, out = self.change_while_it_runs(cwd, environ, command)     # (3)
+                    self.assertEqual(code, 1, out)
+                    self.assertEqual(out.splitlines().count(self.CHANGED), 1, out)
+                    self.assertNotIn("(recorded)", out)
+                    self.assertEqual(self.recs(), before)                      # no pass, no fail: the runs unchanged
+                    self.assertEqual(self.head(cwd), h)                        # HEAD never moved: the tree did
+                finally:
+                    sh("git", "checkout", "-q", "--", "app.txt", cwd=cwd)      # back to the commit's own files
+
+    def test_a_test_command_that_changes_the_copy_records_nothing_and_a_file_git_ignores_does_not_count(self):
+        cwd, env = self.session_copy(3, test_commands=["true"])
+        self.commit(cwd, env, ".gitignore", text="*.log\n")
+        self.commit(cwd, env, "app.txt", text="broken\n")
+        changes = {"it edits a tracked file, and passes": "echo fixed > app.txt",
+                   "it adds a file, and passes": "echo made > made.txt",
+                   "it adds a file, and fails": "echo made > made.txt; exit 1"}
+        for why, cmd in changes.items():
+            with self.subTest(why=why):
+                self.set_test_commands([cmd])
+                try:
+                    r = self.run_tests(cwd, env)
+                    out = r.stdout + r.stderr
+                    self.assertEqual(r.returncode, 1, out)
+                    self.assertEqual(out.splitlines().count(self.CHANGED), 1, out)
+                    self.assertEqual(self.runs(), [])                          # no pass, no fail
+                finally:
+                    sh("git", "checkout", "-q", "--", "app.txt", cwd=cwd)
+                    (cwd / "made.txt").unlink(missing_ok=True)
+        self.set_test_commands(["echo made > made.log"])                       # ignored files don't count
+        before = self.runs()
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self.CHANGED, r.stdout + r.stderr)
+        self.assertEqual(self.runs()[:-1], before)                             # this run alone is recorded, passing
+        self.assertIs(self.runs()[-1]["passed"], True)
+
+    # 2. The newest run decides.
+
+    def test_a_later_failing_run_at_the_pushed_head_withdraws_its_pass_for_ready_until_it_passes_again(self):
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env = self.session_copy(3, permission="full", test_commands=[f"test ! -e '{flag}'"])
+        flag.touch()
+        t = self.commit(cwd, env, "tests/test_app.py")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)               # red at the test-only commit
+        flag.unlink()
+        h = self.commit(cwd, env, "app.py")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)               # green at the fix
+        flag.touch()
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)               # then failing at the same commit
+        self.assertEqual([(x["sha"], x["passed"], x["red"]) for x in self.runs()],
+                         [(t, False, None), (h, True, t), (h, False, None)])
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        recs = self.recs()
+        recs["3"]["pr"] = 7                                                     # as issue.py pr records it
+        self.recs(recs)
+        r = self.run_it("ready", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, self.NO_PROOF.format(repo="rob/app", n=3)), r.stdout)
+        self.assertNotIn("ready", self.recs()["3"])
+        flag.unlink()                                                           # passing again: the newest decides
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        self.assertEqual(self.runs()[-1]["red"], t)
+        r = self.run_it("ready", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIs(self.recs()["3"]["ready"], True)
+
+    def test_the_poll_merges_a_code_fix_only_when_the_newest_run_at_any_sha_of_its_lineage_is_the_proof(self):
+        t, other = "1" * 40, "2" * 40
+
+        def at(sha, passed, red=None):
+            return self.run_record(sha, passed, red)
+
+        red = at(t, False)
+        base = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                "review": {"sha": "abc", "verdict": "pass"}, "lineage": ["abc"]}
+        held = {"red, green at the head, then failing at the head (counterexample 1's runs)":
+                (["abc"], [red, at("abc", True, t), at("abc", False)]),
+                "red, green at the head, then a newer pass there that names no red":
+                (["abc"], [red, at("abc", True, t), at("abc", True)]),
+                "green at the pushed head, then failing at GitHub's rebase of it":
+                (["pushed1", "abc"], [red, at("pushed1", True, t), at("abc", False)])}
+        for why, (lin, runs) in held.items():
+            with self.subTest(held=why):
+                self.code_fix_scene(dict(base, lineage=lin, tests=runs))
+                r = self.run_it("poll", "--dry-run")                           # a dry run says what the check does
+                self.assertNotRegex(r.stdout, r"would merge pull request #7\b", why)
+                self.settle()
+                r = self.run_it("poll")
+                self.assertEqual(self.merges(), [], (why, r.stdout))
+                self.assertNotIn("merged pull request #7", r.stdout, why)
+                self.settle()
+        merged = {"failing at the head, then passing there again": [red, at("abc", True, t), at("abc", False),
+                                                                    at("abc", True, t)],
+                  "a newer failing run at a commit outside the lineage": [red, at("abc", True, t), at(other, False)]}
+        for why, runs in merged.items():
+            with self.subTest(merged=why):
+                self.code_fix_scene(dict(base, tests=runs))
+                r = self.run_it("poll")
+                self.assertEqual([m["body"] for m in self.merges()], [{"merge_method": "squash", "sha": "abc"}],
+                                 (why, r.stdout))
+                self.settle()
+
+    # 3. Nothing a test command started outlives it.
+
+    def test_a_process_a_test_command_leaves_running_is_stopped_when_the_command_ends(self):
+        left = {0: self.t / "left-0.pid", 1: self.t / "left-1.pid"}            # outside the copy: no change to it
+        # Counterexample 2's command, its sleep 20 s, not 90: still far past the check, which comes within 2 s
+        cmd = {code: f"sleep 20 >/dev/null 2>&1 & echo $! > '{f}'; exit {code}" for code, f in left.items()}
+        cwd, env = self.session_copy(3, test_commands=[cmd[0]])
+        head = self.commit(cwd, env, "a.txt")
+        try:
+            for code, want in ((0, 0), (1, 2)):                                # it passes; it fails
+                with self.subTest(exit=code):
+                    self.set_test_commands([cmd[code]])
+                    r = self.run_tests(cwd, env)
+                    self.assertEqual(r.returncode, want, r.stdout + r.stderr)
+                    self.assertTrue(left[code].exists(), r.stdout + r.stderr)
+                    pid = int(left[code].read_text())
+                    self.assertTrue(self.gone_soon(pid), f"after issue.py test returned, the process {cmd[code]!r} "
+                                                         f"left (pid {pid}) still runs")
+                    self.assert_run(self.runs()[-1], head, code == 0, None, [cmd[code]])
+        finally:
+            self.kill_left(*left.values())
+
+    def test_a_process_left_holding_the_output_never_keeps_test_waiting(self):
+        left = self.t / "left.pid"                                              # outside the copy: no change to it
+        cmd = f"sleep 25 & echo $! > '{left}'; echo started"                    # counterexample 2's aside, exactly
+        cwd, env = self.session_copy(3, test_commands=[cmd])
+        self.commit(cwd, env, "a.txt")
+        started = time.monotonic()
+        p = subprocess.Popen(["python3", str(SCRIPT), "test", "rob/app", "3"], cwd=cwd, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            try:
+                out, err = p.communicate(timeout=10)                           # read to the end, as a caller does
+            except subprocess.TimeoutExpired:
+                self.fail("issue.py test had not returned its output after 10 s: the child its command left (sleep 25)"
+                          " holds it open")
+            took = time.monotonic() - started
+            self.assertEqual(p.returncode, 0, out + err)
+            self.assertIn("started", out)                                       # its output still printed
+            self.assertLess(took, 10, out + err)
+            self.assertTrue(self.gone_soon(int(left.read_text())), "the child the command left still runs")
+            self.assertEqual([x["passed"] for x in self.runs()], [True])
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            for pipe in (p.stdout, p.stderr):
+                pipe.close()
+            self.kill_left(left)
+
+    # 4. ready that can't read the change says so; a change it can read keeps the no_proof words.
+
+    def test_ready_that_cannot_read_the_change_says_so_and_one_that_reads_a_code_change_keeps_the_old_words(self):
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env = self.session_copy(3, 5, permission="full", test_commands=[f"test ! -e '{flag}'"])
+        outside = {"the owner's checkout": self.checkout, "a folder that is no git repo": self.t}
+
+        def push(n):
+            r = self.run_it("push", "rob/app", str(n), "fix", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            recs = self.recs()
+            recs[str(n)]["pr"] = 70 + n                                         # as issue.py pr records it
+            self.recs(recs)
+
+        def ready(n, where):
+            return self.run_it("ready", "rob/app", str(n), cwd=where, env=env)
+
+        def refused(n, where, words):
+            r = ready(n, where)
+            self.assertEqual((r.returncode, r.stderr.strip()), (1, words), (str(where), r.stdout))
+            self.assertNotIn("ready", self.recs()[str(n)])
+
+        def unread(n):
+            return self.UNREAD.format(repo="rob/app", n=n)
+
+        # 5: documents only. Read in the copy it needs no run; from outside the copy it can't be read
+        self.commit(cwd, env, "docs/guide.md")
+        push(5)
+        for why, where in outside.items():
+            with self.subTest(documents=why):
+                refused(5, where, unread(5))
+        r = ready(5, cwd)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # 3: code: red at the test-only commit, the fix pushed with no green run
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        flag.touch()
+        t = self.commit(cwd, env, "tests/test_app.py")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)
+        flag.unlink()
+        self.commit(cwd, env, "app.py")
+        push(3)
+        with self.subTest(code="read in the copy"):
+            refused(3, cwd, self.NO_PROOF.format(repo="rob/app", n=3))         # it has code: today's words
+        for why, where in outside.items():
+            with self.subTest(code=why):
+                refused(3, where, unread(3))
+        sh("git", "update-ref", "-d", "refs/remotes/origin/main", cwd=cwd)     # origin/<default> missing in the copy
+        with self.subTest(code="origin/main missing"):
+            refused(3, cwd, unread(3))
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)               # with the proof, nothing to read
+        self.assertEqual(self.runs()[-1]["red"], t)
+        r = ready(3, self.t)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIs(self.recs()["3"]["ready"], True)
+
     # --- the documents ---
 
     def test_the_docs_say_it(self):
