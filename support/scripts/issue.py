@@ -176,6 +176,10 @@ REHEARSED_CODE_MERGES = set()  # repos a rehearsal 'merged' a code fix in, for t
 WOULD_REVERT_PRS = set()       # (repo, pr) pairs a rehearsal or --dry-run said it would revert, for the rest of this
                                 # run only: nothing here is written to merged.json, but end_stages treats such a pull
                                 # request as in a revert state, so it never says it would end that issue as done
+WOULD_MERGE_ISSUES = set()     # (repo, issue number) pairs a rehearsal or --dry-run said it would merge, for the
+                                # rest of this run only: nothing here is written anywhere, but end_stages skips such
+                                # an issue, so it never says it would end that issue as done or closed-by-person
+                                # when the same run's merge_if_ready would already have set it done
 
 
 def rehearsing():
@@ -1403,9 +1407,11 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         return None
     if dry:
         print(f"{repo}: would merge pull request #{n} ({kind})")
+        WOULD_MERGE_ISSUES.add((repo, int(issue_n)))
         return None
     if rehearsing():
         rehearsal_line(f"merge pull request #{n} ({kind}), delete its branch and set #{issue_n} done", repo=repo)
+        WOULD_MERGE_ISSUES.add((repo, int(issue_n)))
         if kind == "code-fix":
             REHEARSED_CODE_MERGES.add(repo)
         return None
@@ -1511,72 +1517,83 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
 
 
 def end_stages(repo, dry, states, open_prs):
-    """A stage says what is true. For each issue of this repo at an open stage: if its recorded pull request has a
+    """A stage says what is true. For each issue of this repo at an open stage: if the same run's merge_if_ready
+    already said (under rehearsal or --dry-run) it would merge this issue's pull request, it is skipped entirely,
+    in memory only -- no 'would end' line, no closed-by-person. Otherwise, if its recorded pull request has a
     merged.json record in a revert state (reverting, revert-failed, reverted, revert-closed), it is skipped
     entirely -- after a revert the issue is a person's, whatever the clocks say, with no line for it. Otherwise,
-    when that pull request is not among open_prs (this visit's list of this skill's own open pull requests), one
-    GET of it is read. GitHub saying `merged: true` is the only way to `done`, never `closed-by-person`: with the
-    stage's own `at` (in problems.json) earlier than that pull request's `merged_at` (from the same GET) -> `done`;
-    a stage set at or after the merge (a handover after a reverted fix, or a reopened issue being worked again), or
-    a missing or unreadable `at` or `merged_at`, is left as it is, with no line. Only when GitHub does not say
-    `merged: true` does the issue's state in states (read from the visit's list of issues, no extra call) matter:
-    'closed' -> `closed-by-person`; anything else (closed unmerged with the issue still open, or GitHub not saying
-    'closed' at all) -> unchanged. Under --dry-run, prints 'would end ...' instead of acting; under a rehearsal,
-    one consolidated REHEARSAL line, nothing reached. A failed read or write while ending one issue's stage leaves
-    it as it was (a status comment already edited stays edited), with one FAILED line; the other issues still end.
-    An unreadable problems.json ends no stage, with one FAILED line, and the rest of the visit carries on exactly as
-    it would without this step. A pull request the same run's watch_merged said it would revert (rehearsal or
-    --dry-run; nothing of that is written) is treated as in a revert state too, for the rest of this run.
-    Returns FAILED lines (without the repo prefix, added by the caller)."""
+    when that pull request is not among open_prs (every pull request this visit's own pulls?state=open listing
+    holds open, by number alone, whatever its body says), one GET of it is read. GitHub saying `merged: true` is
+    the only way to `done`, never `closed-by-person`: with the stage's own `at` (in problems.json) earlier than
+    that pull request's `merged_at` (from the same GET) -> `done`; a stage set at or after the merge (a handover
+    after a reverted fix, or a reopened issue being worked again), or a missing or unreadable `at` or `merged_at`,
+    is left as it is, with no line. Only when GitHub does not say `merged: true` does the issue's state in states
+    (read from the visit's list of issues, no extra call) matter: 'closed' -> `closed-by-person`; anything else
+    (closed unmerged with the issue still open, or GitHub not saying 'closed' at all) -> unchanged. Under
+    --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one consolidated REHEARSAL line,
+    nothing reached. A failed read or write while ending one issue's stage leaves it as it was (a status comment
+    already edited stays edited), with one FAILED line; the other issues still end. An unreadable problems.json
+    ends no stage, with one FAILED line, and the rest of the visit carries on exactly as it would without this
+    step. A pull request the same run's watch_merged said it would revert (rehearsal or --dry-run; nothing of
+    that is written) is treated as in a revert state too, for the rest of this run. Whatever else goes wrong in
+    here (a problems.json of the wrong shape, a pull-request read that answers something other than JSON, any
+    other local or GitHub-side error) never stops the visit either: it ends this step with one FAILED line and
+    the visit carries on exactly as before this step ran. Returns FAILED lines (without the repo prefix, added
+    by the caller)."""
     try:
         problems = read_json(STATE / "problems.json", {})
     except (OSError, ValueError) as e:
         return [f"FAILED to read problems.json, so no stage was ended: {e}"]
-    recs = read_json(prs_file(repo), {})
-    reverting = {m.get("pr") for m in read_json(merged_file(repo), []) if m.get("state") in REVERT_STATES}
-    reverting |= {pr for r, pr in WOULD_REVERT_PRS if r == repo}
     failed = []
-    for key in sorted(k for k in problems if k.startswith(f"{repo}#")):
-        p = problems[key]
-        if p.get("stage") not in OPEN_STAGES:
-            continue
-        n = int(key.split("#", 1)[1])
-        pr = recs.get(str(n), {}).get("pr")
-        if pr is not None and pr in reverting:
-            continue        # a revert is or was underway for this pull request: the issue is a person's, no line
-        merged, merged_at = False, None
-        if pr is not None and pr not in open_prs:
-            try:
-                info = gh(f"repos/{repo}/pulls/{pr}")
-            except GhError as e:
-                failed.append(f"FAILED to read #{n}'s pull request #{pr}, so its stage stays {p['stage']}: {e}")
+    try:
+        recs = read_json(prs_file(repo), {})
+        reverting = {m.get("pr") for m in read_json(merged_file(repo), []) if m.get("state") in REVERT_STATES}
+        reverting |= {pr for r, pr in WOULD_REVERT_PRS if r == repo}
+        for key in sorted(k for k in problems if k.startswith(f"{repo}#")):
+            p = problems[key]
+            if p.get("stage") not in OPEN_STAGES:
                 continue
-            if info.get("merged") is True:
-                merged = True
-                merged_at = info.get("merged_at")
-        if merged:
-            stage_at, merge_time = when(p.get("at")), when(merged_at)
-            if stage_at is None or merge_time is None or not stage_at < merge_time:
-                continue        # a stage set at or after the merge, or a time that can't be read: left as it is
-            new_stage = "done"
-            line = f"#{n}'s pull request #{pr} was merged; the issue is done"
-        elif states.get(n) == "closed":
-            new_stage = "closed-by-person"
-            line = f"#{n} was closed by a person"
-        else:
-            continue
-        if dry:
-            print(f"{repo}: would end #{n}'s stage ({p['stage']}): {line}")
-            continue
-        if rehearsing():
-            rehearsal_line(f"end #{n}'s stage ({p['stage']}): {line}", repo=repo)
-            continue
-        try:
-            set_status(repo, n, new_stage, status_body(STAGE_WORDS[new_stage], ""))
-        except GhError as e:
-            failed.append(f"FAILED to end #{n}'s stage: {e}")
-            continue
-        print(f"{repo}: {line}")
+            n = int(key.split("#", 1)[1])
+            if (repo, n) in WOULD_MERGE_ISSUES:
+                continue    # this run already would have merged its pull request and set it done: no line
+            pr = recs.get(str(n), {}).get("pr")
+            if pr is not None and pr in reverting:
+                continue    # a revert is or was underway for this pull request: the issue is a person's, no line
+            merged, merged_at = False, None
+            if pr is not None and pr not in open_prs:
+                try:
+                    info = gh(f"repos/{repo}/pulls/{pr}")
+                except GhError as e:
+                    failed.append(f"FAILED to read #{n}'s pull request #{pr}, so its stage stays {p['stage']}: {e}")
+                    continue
+                if info.get("merged") is True:
+                    merged = True
+                    merged_at = info.get("merged_at")
+            if merged:
+                stage_at, merge_time = when(p.get("at")), when(merged_at)
+                if stage_at is None or merge_time is None or not stage_at < merge_time:
+                    continue    # a stage set at or after the merge, or a time that can't be read: left as it is
+                new_stage = "done"
+                line = f"#{n}'s pull request #{pr} was merged; the issue is done"
+            elif states.get(n) == "closed":
+                new_stage = "closed-by-person"
+                line = f"#{n} was closed by a person"
+            else:
+                continue
+            if dry:
+                print(f"{repo}: would end #{n}'s stage ({p['stage']}): {line}")
+                continue
+            if rehearsing():
+                rehearsal_line(f"end #{n}'s stage ({p['stage']}): {line}", repo=repo)
+                continue
+            try:
+                set_status(repo, n, new_stage, status_body(STAGE_WORDS[new_stage], ""))
+            except GhError as e:
+                failed.append(f"FAILED to end #{n}'s stage: {e}")
+                continue
+            print(f"{repo}: {line}")
+    except Exception as e:
+        failed.append(f"FAILED to end stages: {type(e).__name__}: {e}")
     return failed
 
 
@@ -2952,6 +2969,7 @@ def main(argv):
     REHEARSE = os.environ.get("ISSUE_IT_REHEARSE") == "1" or (cmd == "poll" and "--rehearse" in a)
     REHEARSED_CODE_MERGES.clear()
     WOULD_REVERT_PRS.clear()
+    WOULD_MERGE_ISSUES.clear()
     remote = None
     if cmd == "watch" and "--remote" in a:       # the one flag that takes a value
         i = a.index("--remote")
