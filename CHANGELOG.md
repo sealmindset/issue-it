@@ -52,7 +52,8 @@ inside `~/.claude` is refused.
   recorded failing run at an earlier commit, and a passing run that names it at the head the session pushed (or
   GitHub's rebase of that head). The background check merges no code fix without the same proof, and wakes no
   review session for one that lacks it. A later failing run at that head withdraws an earlier pass; a later
-  passing run there does not.
+  passing run there does not. A pass at an older head of the line does not count once a run has failed at a newer
+  one.
 - On a restricted repo with no test command, `watch`, `set <owner/repo> permission restricted` and
   `set <owner/repo> test_commands` with no commands now say so, name what they find in your checkout
   (`python3 -m pytest`, `npm test` or `make test`), and print the `set` line that would allow one. Nothing is set
