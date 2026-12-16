@@ -51,7 +51,7 @@ https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 | `/issue-it set <owner/repo> teams_webhook <address>\|none` | The Teams address the background check tells when an issue there is stuck. It stays on this Mac |
 | `/issue-it model <id>\|none` | Pin the model woken sessions use, or remove the pin (unset: the default model can change without notice) |
 | `/issue-it on` / `off` | Turn the background check on or off (macOS only) |
-| `/issue-it poll [--dry-run \| --rehearse]` | Check GitHub once now. `--dry-run` says what it would do and does nothing; `--rehearse` wakes real sessions but nothing reaches GitHub, a git remote or Teams |
+| `/issue-it poll [--dry-run \| --rehearse]` | Check GitHub once now. `--dry-run` says what it would do and does nothing; `--rehearse` wakes real sessions but nothing issue.py does reaches GitHub, a git remote or Teams |
 | `/issue-it <issue link or owner/repo#n>` | Work one issue now, in this session |
 | `/issue-it lessons [list waiting \| confirm <id> \| ignore <id>]` | The lessons it has learned, for you to keep or drop |
 | `/issue-it update` | Update this skill and do nothing else |
@@ -401,8 +401,8 @@ the copy while a run goes on (no edit, no stash, even one you put back): a run t
 nothing, and a later failing run at a commit withdraws its pass. If the test command itself changes or leaves a
 file git does not ignore, no run can be recorded: say so in the pull request and the result, and the change waits
 for a person. Each command may run 30 minutes; past that it is stopped and counts as failed. Your Bash tool
-stops a call after 10 minutes, so start a run that may take longer in the background and wait for it to end,
-changing nothing in the copy meanwhile. Record the runs through `issue.py test`. You may still run a listed test command on its own, with arguments, to narrow down a failure; afterwards check `git status`: a file it left that git does not ignore (such as `__pycache__`) makes the next recorded run refuse, and if you can't remove it, say so in the pull request and the result, and the change waits for a person.
+stops a call after 2 minutes unless it asks for more, and after 10 minutes at most, so start a run that may take
+longer in the background and wait for it to end, changing nothing in the copy meanwhile. Record the runs through `issue.py test`. You may still run a listed test command on its own, with arguments, to narrow down a failure; afterwards check `git status`: a file it left that git does not ignore (such as `__pycache__`) makes the next recorded run refuse, and if you can't remove it, say so in the pull request and the result, and the change waits for a person.
 For a change with any file that is not a document (`.md`, `.markdown`, `.rst`), `issue.py ready` is refused
 without a failing run before the fix and a passing run at the commit you pushed, and the background check merges
 no code fix without them. Run `ready` with that issue's commit checked out: it reads the change from the commit
@@ -414,7 +414,9 @@ the pull request which command you ran. Only a command that runs the tests: neve
 names, and never a deploy, release, publish or data step (see Never). If you can find none, say plainly that the tests were not run.
 With no test command listed, `issue.py test` is refused, and so is `ready` for a change that is not documents
 only: both are optional steps then. Say in the pull request and the result that the tests were not recorded here
-and the change waits for a person.
+and the change waits for a person. After the background check has rebased your pull request, its failing run is no
+longer in the branch's line: for a follow-up push, run `issue.py test` on the test-only commit as it now is in the
+branch (it should fail), then on the new commit.
 
 **Limits.** You work on this repo and the issues in your batch only; the scripts refuse anything else. You can
 post at most 12 questions and results in one session (status changes don't count).
