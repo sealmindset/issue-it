@@ -23,8 +23,8 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py set <owner/repo> teams_webhook <url>|none        the Teams address the poll tells when an issue is stuck
   issue.py poll [--dry-run | --rehearse]            one check: repos with news or work in flight, then the next in
                                                    turn. --rehearse wakes real sessions (ISSUE_IT_REHEARSE=1) but
-                                                   nothing reaches GitHub, git remotes or Teams: each write prints
-                                                   what it would do instead
+                                                   nothing issue.py does reaches GitHub, a git remote or Teams:
+                                                   each write prints what it would do instead
   issue.py thread <owner/repo> <n>                 the issue and its comments from trusted logins only (JSON); with
                                                    members on, a member's issue and their own comments too
   issue.py status <owner/repo> <n> <stage> [note]  edit the one status comment and swap the stage label
@@ -1482,16 +1482,25 @@ def lineage(rec):
 
 def test_proof(rec, head):
     """The test proof a change with code needs before `ready` and before the poll merges a code fix: head is the
-    recorded head, and the newest of the issue's recorded test runs at the commit push published or at one of
-    GitHub's rebases of it passed, with a red naming a failing run before it. The newest run decides: a later
-    failing run there withdraws an earlier pass. A run at a commit outside that line (one not pushed) does not
-    count either way. A record of any other shape is no proof."""
+    recorded head, and the issue's recorded test runs at the commit push published or at one of GitHub's rebases
+    of it (its lineage), taken in the order they were recorded, end in a proof. A failing run there withdraws every
+    pass before it. The proof holds when, after the newest failing run there (if any), a passing run names a red
+    (a failing run before it). A passing run that names no red neither proves nor withdraws: after GitHub's
+    rebase, a run at the new head can't name the old test-only commit, so a pass there keeps the proof standing.
+    A run whose `passed` is anything but true counts as failing. A run at a commit outside that line (one not
+    pushed) does not count either way. A record of any other shape is no proof."""
     lin, runs = lineage(rec), rec.get("tests")
     if not (lin and head == lin[-1] and isinstance(runs, list)):
         return False
-    mine = [t for t in runs if isinstance(t, dict) and t.get("sha") in lin]
-    return bool(mine) and mine[-1].get("passed") is True and isinstance(mine[-1].get("red"), str) \
-        and bool(mine[-1]["red"])
+    proved = False
+    for t in runs:
+        if not (isinstance(t, dict) and t.get("sha") in lin):
+            continue
+        if t.get("passed") is not True:
+            proved = False                 # a failing run withdraws every pass before it
+        elif isinstance(t.get("red"), str) and t["red"]:
+            proved = True                  # a pass naming a red proves, until a later failing run
+    return proved
 
 
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
@@ -1692,8 +1701,11 @@ def end_stages(repo, dry, states, open_prs):
     that pull request's `merged_at` (from the same GET) -> `done`; a stage set at or after the merge (a handover
     after a reverted fix, or a reopened issue being worked again), or a missing or unreadable `at` or `merged_at`,
     is left as it is, with no line. Only when GitHub does not say `merged: true` does the issue's state in states
-    (read from the visit's list of issues, no extra call) matter: 'closed' -> `closed-by-person`; anything else
-    (closed unmerged with the issue still open, or GitHub not saying 'closed' at all) -> unchanged. Under
+    (read from the visit's list of issues, no extra call) matter: 'closed' -> `closed-by-person`, but only when no
+    pull request this skill opened for the issue is open (its recorded one among open_prs counts as open, and
+    nothing new is read for this): with one open, the issue is being worked again, and its stage is left as it
+    is, with no line, until that pull request merges and ends it `done` as above; anything else (closed unmerged
+    with the issue still open, or GitHub not saying 'closed' at all) -> unchanged. Under
     --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one consolidated REHEARSAL line,
     nothing reached. A GitHub error (GhError: gh failed a read or a write) while ending one issue's stage leaves
     it as it was (a status comment already edited stays edited), with one FAILED line, and skips only that issue;
@@ -1742,7 +1754,10 @@ def end_stages(repo, dry, states, open_prs):
                     continue    # a stage set at or after the merge, or a time that can't be read: left as it is
                 new_stage = "done"
                 line = f"#{n}'s pull request #{pr} was merged; the issue is done"
-            elif states.get(n) == "closed":
+            elif states.get(n) == "closed" and not (pr is not None and pr in open_prs):
+                # closed, and no pull request this skill opened for it is open (by the visit's own list, nothing
+                # new read). With one open, a session is working it again: the stage is left as it is, and when
+                # that pull request merges, the branch above ends it done
                 new_stage = "closed-by-person"
                 line = f"#{n} was closed by a person"
             else:

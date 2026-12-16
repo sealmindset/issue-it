@@ -85,7 +85,8 @@ turns it off. A session can't change it. With it on:
   change nothing.
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
-  `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
+  `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, `ISSUE_IT_REHEARSE` for a rehearsal, `ISSUE_IT_REVIEW`
+  for a review session, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
   - `issue.py` refuses watch, unwatch, trust add and remove, set, model, schedule and poll, and `lessons.py` refuses
@@ -125,8 +126,8 @@ turns it off. A session can't change it. With it on:
     (`kill -9`, say). It is refused when no test command is set, for a member's issue, and while the copy has a
     change not committed (a file git does not ignore counts). It records each run for that issue on this Mac (the
     commit, passed or not, the commands, the time; the newest 20 are kept), and a passing run names the newest
-    failing run at an earlier commit. Only the newest run at the pushed head counts, so a later failing run there withdraws
-    the pass. A run during which a file of the copy changed, even one put back before it ended, records nothing;
+    failing run at an earlier commit. A later failing run at the pushed head withdraws the pass; a later passing run
+    there does not. A run during which a file of the copy changed, even one put back before it ended, records nothing;
     so does a run whose test command itself changes, touches or leaves a file git does not ignore. `ready` and the
     merge of a code fix read those records (`low-risk.md`). It adds nothing a session could not already run: the
     same commands are on its allow list. The check for a change during a run does not look at files inside a submodule.

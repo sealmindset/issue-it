@@ -10,19 +10,21 @@ inside `~/.claude` is refused.
   `ISSUE_IT_REHEARSE=1` (any `issue.py` command run with that set rehearses too). Nothing `issue.py` does then
   reaches GitHub, a git remote or Teams: every comment, label, assignment, push, pull request, rebase, merge,
   revert, Teams message and subscribe prints a line starting `REHEARSAL:` instead. A commit is still a real local
-  commit, and `issue.py test` runs the tests but records nothing.
+  commit, and `issue.py test` runs the tests but records nothing. `lessons.py` saves no lesson either: with
+  `ISSUE_IT_REHEARSE=1`, `add`, `confirm`, `ignore` and `undo` still refuse what they refuse, then print one line
+  starting `REHEARSAL:` that says what they would save, and save nothing.
 - A rehearsal handles nothing. It saves no change to what the check has handled, to the members record, to a
-  repo's place in line for a free session, or to anything recorded about GitHub's side (stages, pull requests,
-  test runs, review verdicts, merges, the Teams queue), so the next real check works the same events for real. It
-  still writes the session's own record and output, and its sessions count toward `wakes_per_hour`. A repo whose
-  last real session's record is still there is not touched at all: the rehearsal prints
-  `REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it. `--rehearse` goes only
-  with `poll`, not with `--dry-run`, and is refused inside a session, like `poll`. The steps are in the README,
-  "Rehearse before you turn something on".
-- A rehearsal's limits. It holds only for `issue.py`: in full permission a session could still call `gh` or
-  `git push` itself, and its prompt tells it not to. A rehearsal session can't take a new fix past `ready`,
-  because `push` and `pr` record nothing, so only pull requests already open get a merge rehearsed. A session
-  woken for a member's issue that no real poll has recorded yet is told its text is hidden. With two ready
+  repo's place in line for a free session, to anything recorded about GitHub's side (stages, pull requests,
+  test runs, review verdicts, merges, the Teams queue), or to the lessons, so the next real check works the same
+  events for real. It still writes the session's own record and output, and its sessions count toward
+  `wakes_per_hour`. A repo whose last real session's record is still there is not touched at all: the rehearsal
+  prints `REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it. `--rehearse` goes
+  only with `poll`, not with `--dry-run`, and is refused inside a session, like `poll`. The steps are in the
+  README, "Rehearse before you turn something on".
+- A rehearsal's limits. It holds only for `issue.py` and `lessons.py`: in full permission a session could still
+  call `gh` or `git push` itself, and its prompt tells it not to. A rehearsal session can't take a new fix past
+  `ready`, because `push` and `pr` record nothing, so only pull requests already open get a merge rehearsed. A
+  session woken for a member's issue that no real poll has recorded yet is told its text is hidden. With two ready
   low-risk pull requests in one repo, a rehearsal says both would merge, while the real check merges one and the
   other waits for a later check, because the default branch moved.
 - New `issue.py model <id>|none` pins the model every woken session is started with, a review session too
@@ -33,8 +35,10 @@ inside `~/.claude` is refused.
   model <model id>".
 - A stage now ends from GitHub's own facts, at each visit. An issue at an open stage whose recorded pull request
   was merged after the stage was set ends `done`. One that was closed on GitHub, with no recorded pull request
-  merged, ends at the new closed stage `closed-by-person` (label `issue-it:closed-by-person`). A stage set at or
-  after the merge, and an issue whose merged fix the check reverted or tried to revert, are left as they are.
+  merged and none this skill opened for it still open, ends at the new closed stage `closed-by-person` (label
+  `issue-it:closed-by-person`). A closed issue whose pull request from this skill is still open is being worked
+  again: it keeps its stage, and once that pull request merges it ends `done`. A stage set at or after the merge,
+  and an issue whose merged fix the check reverted or tried to revert, are left as they are.
   This adds at most one GitHub read per such pull request, and none for one the visit already lists as open. A
   failure in this step never stops a visit; `docs/DESIGN.md` ("Stages") says what such a failure skips.
 - New `issue.py test <owner/repo> <n>`, on a restricted session's allow list: it runs the repo's set test
@@ -44,8 +48,8 @@ inside `~/.claude` is refused.
 - The proof rule. `ready` for a change with any file that is not a document (`.md`, `.markdown`, `.rst`) needs a
   recorded failing run at an earlier commit, and a passing run that names it at the head the session pushed (or
   GitHub's rebase of that head). The background check merges no code fix without the same proof, and wakes no
-  review session for one that lacks it. The newest run at that head decides: a later failing run there withdraws
-  an earlier pass.
+  review session for one that lacks it. A later failing run at that head withdraws an earlier pass; a later
+  passing run there does not.
 - On a restricted repo with no test command, `watch`, `set <owner/repo> permission restricted` and
   `set <owner/repo> test_commands` with no commands now say so, name what they find in your checkout
   (`python3 -m pytest`, `npm test` or `make test`), and print the `set` line that would allow one. Nothing is set
