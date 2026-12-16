@@ -9643,6 +9643,106 @@ class Proof(Base):
                 self.poll_merges_nothing()
                 self.settle()
 
+    # --- PR1 final review 2 (brief G4): the furthest failure in the lineage, not the newest -------------------------
+
+    def test_after_a_failure_at_the_rebased_head_then_at_the_older_head_a_pass_at_the_older_head_is_no_proof(self):
+        # Brief G4, through the command line: after the poll's rebase of P to Q, a run fails at Q, then a run fails in
+        # a copy standing on the old head P, then a run passes there and names R. That pass comes after the newest
+        # failing run and at its place, but before Q, the furthest place a run failed at: no proof. The check merges
+        # nothing, though #7 is still marked ready and reviewed at Q, and ready is refused. Then the control: a pass at
+        # Q naming a red (R', the test-only commit as it now is in the branch) is the proof again.
+        flag = self.t / "fail-now"
+        cwd, env, test_only, fix, test_only2, fix2 = self.proven_then_rebased(flag)
+        flag.touch()
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)               # failing at Q
+        self.git_in(cwd, "switch", "-q", "--detach", fix)                     # a copy standing on the old head P
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)               # failing at P too
+        flag.unlink()
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)               # then passing at P, naming R
+        self.assertEqual([(x["sha"], x["passed"], x["red"]) for x in self.runs()],
+                         [(test_only, False, None), (fix, True, test_only), (fix2, False, None), (fix, False, None),
+                          (fix, True, test_only)])
+        self.git_in(cwd, "switch", "-q", "--detach", fix2)
+        rec = self.recs()["3"]
+        self.assertEqual((rec.get("lineage"), rec.get("ready"), rec.get("review")),
+                         ([fix, fix2], True, {"sha": fix2, "verdict": "pass"}))
+        self.poll_merges_nothing()                          # marked ready and reviewed, but Q failed and P is before it
+        self.ready_refused(cwd, env)
+        self.git_in(cwd, "switch", "-q", "--detach", test_only2)              # the control: the playbook's way
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)
+        self.git_in(cwd, "switch", "-q", "--detach", fix2)
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)               # a pass at Q naming R'
+        self.assertEqual(self.runs()[-1]["red"], test_only2)
+        self.ready_accepted(cwd, env)
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        r = self.run_it("poll")
+        self.assertEqual([m["body"] for m in self.merges()], [{"merge_method": "squash", "sha": fix2}], r.stdout)
+
+    def test_a_pass_counts_for_the_polls_merge_only_at_or_after_the_furthest_failing_runs_place_in_the_lineage(self):
+        # Brief G4: a passing run counts only when it is recorded after the newest failing run at the lineage (F1) and
+        # its sha's place in the lineage is at or after the furthest place of any failing run there. pushed1 is the
+        # commit push published; mid1 and abc are GitHub's rebases of it, in order.
+        t, t2 = "1" * 40, "3" * 40
+
+        def at(sha, passed, red=None):
+            return self.run_record(sha, passed, red)
+
+        red, red2 = at(t, False), at(t2, False)
+        base = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                "review": {"sha": "abc", "verdict": "pass"}}
+        merged = {"a failure at GitHub's rebase, then one at the pushed head, then a pass at the rebase naming a red "
+                  "(the control)":
+                  (["pushed1", "abc"], [red, at("pushed1", True, t), at("abc", False), at("pushed1", False), red2,
+                                        at("abc", True, t2)]),
+                  "a failure at the pushed head, then one at GitHub's rebase, then a pass at the rebase naming a red":
+                  (["pushed1", "abc"], [red, at("pushed1", False), at("abc", False), at("abc", True, t)])}
+        held = {"a failure at GitHub's rebase, then one at the pushed head, then a pass at the pushed head naming the "
+                "red":
+                (["pushed1", "abc"], [red, at("pushed1", True, t), at("abc", False), at("pushed1", False),
+                                      at("pushed1", True, t)]),
+                "two rebases: a failure at the newest, then one at the one before it, then a pass there naming a red":
+                (["pushed1", "mid1", "abc"], [red, at("abc", False), at("mid1", False), at("mid1", True, t)]),
+                "a pass at the furthest failure's place, then a newer failure at the pushed head (F1 still holds)":
+                (["pushed1", "abc"], [red, at("abc", False), at("abc", True, t), at("pushed1", False)])}
+        for why, (lin, runs) in merged.items():
+            with self.subTest(merged=why):
+                self.code_fix_scene(dict(base, lineage=lin, tests=runs))
+                self.assertIn("rob/app: would merge pull request #7 (code-fix)", self.run_it("poll", "--dry-run").stdout)
+                r = self.run_it("poll")
+                self.assertEqual([m["body"] for m in self.merges()], [{"merge_method": "squash", "sha": "abc"}],
+                                 (why, r.stdout))
+                self.settle()
+        for why, (lin, runs) in held.items():
+            with self.subTest(held=why):
+                self.code_fix_scene(dict(base, lineage=lin, tests=runs))
+                self.poll_merges_nothing()
+                self.settle()
+
+    def test_the_docs_say_a_pass_at_an_older_head_does_not_count_once_a_run_failed_at_a_newer_one(self):
+        # Brief G4: the new sentence, word for word, right after the F1 sentence in low-risk.md rule 13, in the
+        # permissions.md `test` paragraph and in the CHANGELOG 0.16.0 proof bullet
+        said = "A pass at an older head of the line does not count once a run has failed at a newer one."
+
+        def flat(text):
+            return " ".join(text.split())
+
+        low = (ROOT / "support" / "references" / "low-risk.md").read_text()
+        rule_13 = low.split("## Low-risk is not enough to merge", 1)[1].split("\n13. ", 1)[1].split("\n\n", 1)[0]
+        perms = (ROOT / "support" / "references" / "permissions.md").read_text()
+        test_item = re.split(r"\n\s*- ", perms.split("- `test` runs only inside a copy", 1)[1], 1)[0]
+        entry = (ROOT / "CHANGELOG.md").read_text().split("\n## 0.16.0 -- ", 1)[1].split("\n## ", 1)[0]
+        [bullet] = [b for b in entry.split("\n- ") if b.startswith("The proof rule.")]
+        for where, part, f1 in (
+                ("low-risk.md rule 13", rule_13,
+                 "A later failing run at that head withdraws the pass; a later passing run there does not."),
+                ("permissions.md test", test_item,
+                 "A later failing run at the pushed head withdraws the pass; a later passing run there does not."),
+                ("CHANGELOG 0.16.0 proof bullet", bullet,
+                 "A later failing run at that head withdraws an earlier pass; a later passing run there does not.")):
+            with self.subTest(where=where):
+                self.assertIn(f"{f1} {said}", flat(part))
+                self.assertEqual(flat(part).count(said), 1, flat(part))
+
     # --- PR1 final review (brief F5): no review session is woken for a code fix without the recorded proof ---
 
     def reviews_woken(self):
