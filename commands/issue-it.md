@@ -30,7 +30,7 @@ every run with `/issue-it X.Y.Z` (`version unknown` when the file cannot be read
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.15.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.16.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |
@@ -400,11 +400,14 @@ once on the fix, where it should pass; a follow-up push needs a passing run at i
 the copy while a run goes on (no edit, no stash, even one you put back): a run that sees any change records
 nothing, and a later failing run at a commit withdraws its pass. If the test command itself changes or leaves a
 file git does not ignore, no run can be recorded: say so in the pull request and the result, and the change waits
-for a person. Each command may run 30 minutes; past that it is stopped and counts as failed, and a long run
-needs your Bash tool's longest timeout. For a change with any file that is not a document (`.md`, `.markdown`,
-`.rst`), `issue.py ready` is refused without a failing run before the fix and a passing run at the commit you
-pushed, and the background check merges no code fix without them. Run `ready` with that issue's commit checked
-out: it reads the change from the commit you are on. In restricted permission
+for a person. Each command may run 30 minutes; past that it is stopped and counts as failed. Your Bash tool
+stops a call after 10 minutes, so start a run that may take longer in the background and wait for it to end,
+changing nothing in the copy meanwhile. Run the test commands your prompt lists only through `issue.py test`,
+never on their own: running them directly can leave files (such as `__pycache__`) that make the next run refuse.
+For a change with any file that is not a document (`.md`, `.markdown`, `.rst`), `issue.py ready` is refused
+without a failing run before the fix and a passing run at the commit you pushed, and the background check merges
+no code fix without them. Run `ready` with that issue's commit checked out: it reads the change from the commit
+you are on. In restricted permission
 your prompt lists the only test commands you may run, exactly as they must be typed; with none listed, say
 plainly that the tests were not run. In full permission, run the commands your prompt lists; with none listed,
 use the repo's own test command (its README, its package or build file, or its CI file says which), and say in

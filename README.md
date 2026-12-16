@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.15.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.16.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -240,6 +240,8 @@ A session woken this way is told it is rehearsing, and that the rule holds only 
 
 A rehearsal session cannot take a new fix past `ready`: `push` and `pr` record nothing under rehearsal, so the
 merge rehearsal above covers only pull requests already open on GitHub, not a fix the rehearsal session makes.
+With two ready low-risk pull requests in one repo, a rehearsal (like a dry run) says both would merge, while the
+real check merges one and the other waits for a later check, because the default branch moved.
 
 A rehearsal saves no members record, so a rehearsal session woken for a member's issue that no real poll has
 recorded yet is told its text is hidden (as for someone not trusted); a rehearsal shows that a member's event
