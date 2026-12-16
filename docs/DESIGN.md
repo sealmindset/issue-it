@@ -244,12 +244,16 @@ it is `stuck`.
 At each visit, an issue at an open stage ends from GitHub's own facts: its recorded pull request merged, with the
 stage's own `at` earlier than that pull request's `merged_at`, ends `done` (a stage set at or after the merge --
 a handover after a reverted fix broke the default branch, or a reopened issue being worked again -- is left as it
-is, as is one where either time is missing or unreadable); its issue closed by a person, with no recorded pull
-request merged, ends `closed-by-person`. `status done` and `status nothing-wrong` are refused while the issue's
+is, as is one where either time is missing or unreadable). A merged pull request never ends `closed-by-person`,
+even when GitHub gives no `merged_at`: only its issue closed by a person, with no recorded pull request merged,
+ends `closed-by-person`. An issue whose recorded pull request has a `merged.json` record in a revert state
+(`reverting`, `revert-failed`, `reverted`, `revert-closed`) is skipped here entirely: after a revert the issue is
+a person's, whatever the clocks say. `status done` and `status nothing-wrong` are refused while the issue's
 pull request is still open (leave it at `fix-ready`; GitHub closes the issue itself once the pull request is
 merged). `status closed-by-person` is refused too: only the check sets it, from GitHub's own facts. A failed
-GitHub read or write while ending one issue's stage leaves it unchanged, with one `FAILED` line; the visit carries
-on with its other issues, waking and the cursor exactly as without the error.
+GitHub read or write while ending one issue's stage leaves its stage as it was (a status comment already edited
+stays edited), with one `FAILED` line; the visit carries on with its other issues, waking and the cursor exactly
+as without the error.
 
 ## Commands
 
