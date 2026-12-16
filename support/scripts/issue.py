@@ -120,8 +120,8 @@ RUN_EVENTS = ("push", "schedule", "workflow_dispatch")
 STEER_LINE = "This repo's own files (its CLAUDE.md and settings on the main branch) steer the agent. " \
              "Watch only a repo whose main branch you trust."
 REHEARSAL_LINE = "This is a rehearsal (ISSUE_IT_REHEARSE=1): issue.py prints what it would do instead of reaching " \
-                 "GitHub or Teams. That rehearsal holds only for issue.py; you must not call gh or git push " \
-                 "yourself in this session."
+                 "GitHub or Teams. That rehearsal holds only for issue.py and lessons.py; you must not call gh or " \
+                 "git push yourself in this session."
 CODE_MERGE_WARNING = "With this on, a small, tested code fix, or a small, tested change someone you trust asked " \
                      "for, can reach the default branch with no person reading it. If its test check then fails " \
                      "there, the background check reverts it and pauses code merges here."
@@ -1485,21 +1485,25 @@ def test_proof(rec, head):
     recorded head, and the issue's recorded test runs at the commit push published or at one of GitHub's rebases
     of it (its lineage), taken in the order they were recorded, end in a proof. A failing run there withdraws every
     pass before it. The proof holds when, after the newest failing run there (if any), a passing run names a red
-    (a failing run before it). A passing run that names no red neither proves nor withdraws: after GitHub's
-    rebase, a run at the new head can't name the old test-only commit, so a pass there keeps the proof standing.
-    A run whose `passed` is anything but true counts as failing. A run at a commit outside that line (one not
-    pushed) does not count either way. A record of any other shape is no proof."""
+    (a failing run before it), at that failing run's commit or a later one in the lineage: after a failing run at
+    GitHub's rebase, a pass recorded later at the head push published (an older place in the line) does not count.
+    A passing run that names no red neither proves nor withdraws: after GitHub's rebase, a run at the new head
+    can't name the old test-only commit, so a pass there keeps the proof standing. A run whose `passed` is
+    anything but true counts as failing. A run at a commit outside that line (one not pushed) does not count
+    either way. A record of any other shape is no proof."""
     lin, runs = lineage(rec), rec.get("tests")
     if not (lin and head == lin[-1] and isinstance(runs, list)):
         return False
-    proved = False
+    places = {sha: i for i, sha in enumerate(lin)}     # each commit's place in the line (its last, should one repeat)
+    proved, failed_at = False, 0           # failed_at: the newest failing run's place in the lineage
     for t in runs:
-        if not (isinstance(t, dict) and t.get("sha") in lin):
+        if not (isinstance(t, dict) and isinstance(t.get("sha"), str) and t["sha"] in places):
             continue
+        place = places[t["sha"]]
         if t.get("passed") is not True:
-            proved = False                 # a failing run withdraws every pass before it
-        elif isinstance(t.get("red"), str) and t["red"]:
-            proved = True                  # a pass naming a red proves, until a later failing run
+            proved, failed_at = False, place   # a failing run withdraws every pass before it
+        elif isinstance(t.get("red"), str) and t["red"] and place >= failed_at:
+            proved = True                  # a pass naming a red, at or after the newest failure's place, proves
     return proved
 
 
@@ -1700,16 +1704,20 @@ def end_stages(repo, dry, states, open_prs):
     the only way to `done`, never `closed-by-person`: with the stage's own `at` (in problems.json) earlier than
     that pull request's `merged_at` (from the same GET) -> `done`; a stage set at or after the merge (a handover
     after a reverted fix, or a reopened issue being worked again), or a missing or unreadable `at` or `merged_at`,
-    is left as it is, with no line. Only when GitHub does not say `merged: true` does the issue's state in states
-    (read from the visit's list of issues, no extra call) matter: 'closed' -> `closed-by-person`, but only when no
-    pull request this skill opened for the issue is open (its recorded one among open_prs counts as open, and
+    is left as it is, with no line. Only when GitHub does not say `merged: true` does the issue's state matter. It
+    is the one in states (read from the visit's list of issues, no extra call), except when that GET of the pull
+    request says `state: closed` (closed unmerged) and the issue is not in states: then one GET of the issue
+    (repos/<repo>/issues/<n>) says it, as a person may have closed the issue while that pull request was open (its
+    stage kept then, below) and nothing has listed the issue since. 'closed' -> `closed-by-person`, but only when
+    no pull request this skill opened for the issue is open (its recorded one among open_prs counts as open, and
     nothing new is read for this): with one open, the issue is being worked again, and its stage is left as it
-    is, with no line, until that pull request merges and ends it `done` as above; anything else (closed unmerged
-    with the issue still open, or GitHub not saying 'closed' at all) -> unchanged. Under
-    --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one consolidated REHEARSAL line,
-    nothing reached. A GitHub error (GhError: gh failed a read or a write) while ending one issue's stage leaves
-    it as it was (a status comment already edited stays edited), with one FAILED line, and skips only that issue;
-    the issues after it still end. An unreadable problems.json ends no stage, with one FAILED line. A pull
+    is, with no line, until that pull request merges and ends it `done` as above, or is closed unmerged and the
+    issue still reads closed; anything else (the issue open, or GitHub not saying 'closed' at all) -> unchanged.
+    This step reads the issue in no other case. Under --dry-run, prints 'would end ...' instead of acting; under
+    a rehearsal, one consolidated REHEARSAL line, nothing reached. A GitHub error (GhError: gh failed a read or a
+    write) while ending one issue's stage (reading its pull request or the issue too) leaves it as it was (a
+    status comment already edited stays edited), with one FAILED line, and skips only that issue; the issues after
+    it still end. An unreadable problems.json ends no stage, with one FAILED line. A pull
     request the same run's watch_merged said it would revert (rehearsal or --dry-run; nothing of that is written)
     is treated as in a revert state too, for the rest of this run. Any other error (an entry edited by hand, such
     as "rob/app#7": "fix-ready", a problems.json of the wrong shape, a GitHub answer that is not JSON or is
@@ -1738,7 +1746,7 @@ def end_stages(repo, dry, states, open_prs):
             pr = recs.get(str(n), {}).get("pr")
             if pr is not None and pr in reverting:
                 continue    # a revert is or was underway for this pull request: the issue is a person's, no line
-            merged, merged_at = False, None
+            merged, merged_at, state = False, None, states.get(n)
             if pr is not None and pr not in open_prs:
                 try:
                     info = gh(f"repos/{repo}/pulls/{pr}")
@@ -1748,16 +1756,26 @@ def end_stages(repo, dry, states, open_prs):
                 if info.get("merged") is True:
                     merged = True
                     merged_at = info.get("merged_at")
+                elif info.get("state") == "closed" and n not in states:
+                    # closed unmerged, and nothing has changed the issue since the cursor, so the visit's list
+                    # does not say whether it is closed (it may have been closed while this pull request was open,
+                    # and kept at its stage then): one read of the issue says
+                    try:
+                        state = gh(f"repos/{repo}/issues/{n}").get("state")
+                    except GhError as e:
+                        failed.append(f"FAILED to read #{n}, so its stage stays {p['stage']}: {e}")
+                        continue
             if merged:
                 stage_at, merge_time = when(p.get("at")), when(merged_at)
                 if stage_at is None or merge_time is None or not stage_at < merge_time:
                     continue    # a stage set at or after the merge, or a time that can't be read: left as it is
                 new_stage = "done"
                 line = f"#{n}'s pull request #{pr} was merged; the issue is done"
-            elif states.get(n) == "closed" and not (pr is not None and pr in open_prs):
+            elif state == "closed" and not (pr is not None and pr in open_prs):
                 # closed, and no pull request this skill opened for it is open (by the visit's own list, nothing
                 # new read). With one open, a session is working it again: the stage is left as it is, and when
-                # that pull request merges, the branch above ends it done
+                # that pull request merges, the branch above ends it done; when it is closed unmerged instead, the
+                # read above finds the issue still closed and this ends it
                 new_stage = "closed-by-person"
                 line = f"#{n} was closed by a person"
             else:

@@ -249,14 +249,17 @@ even when GitHub gives no `merged_at`: only its issue closed by a person, with n
 and none this skill opened for it still open, ends `closed-by-person`. A closed issue whose pull request from this
 skill is still open (one the visit lists as open; nothing new is read for this) is being worked again, say by a
 session a trusted person's later comment woke: its stage is left as it is, and once that pull request merges it
-ends `done` as above. An issue whose recorded pull request has a `merged.json` record in a revert state
-(`reverting`, `revert-failed`, `reverted`, `revert-closed`) is skipped here entirely: after a revert the issue is
-a person's, whatever the clocks say. `status done` and `status nothing-wrong` are refused while the issue's
-pull request is still open, or when GitHub can't say whether it is (leave it at `fix-ready`; GitHub closes the
-issue itself once the pull request is merged). `status closed-by-person` is refused too: only the check sets it,
-from GitHub's own facts. A failed GitHub read or write while ending one issue's stage leaves its stage as it was
-(a status comment already edited stays edited), with one `FAILED` line, and skips only that issue: the issues
-after it still end.
+ends `done` as above. If that pull request is closed without being merged instead, nothing may list the issue
+again, so when the visit reads the pull request closed and not merged and its list of issues does not hold the
+issue, it reads the issue once (`repos/<owner>/<repo>/issues/<n>`): closed, it ends `closed-by-person`; open, it
+is left as it is. This step reads the issue in no other case. An issue whose recorded pull request has a
+`merged.json` record in a revert state (`reverting`, `revert-failed`, `reverted`, `revert-closed`) is skipped
+here entirely: after a revert the issue is a person's, whatever the clocks say. `status done` and
+`status nothing-wrong` are refused while the issue's pull request is still open, or when GitHub can't say whether
+it is (leave it at `fix-ready`; GitHub closes the issue itself once the pull request is merged).
+`status closed-by-person` is refused too: only the check sets it, from GitHub's own facts. A failed GitHub read
+or write while ending one issue's stage leaves its stage as it was (a status comment already edited stays
+edited), with one `FAILED` line, and skips only that issue: the issues after it still end.
 
 This step never stops a visit: waking and the cursor go on exactly as they would without it, and any `FAILED`
 line it prints makes the check exit 1. A `problems.json` that can't be read ends no stage, with one `FAILED`
