@@ -8335,6 +8335,115 @@ class Proof(Base):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.origin_refs(), ["refs/heads/main"])
 
+    # --- settled by the coordinator before the implementer (brief, last section, items 1-4) ---
+
+    WOULD_RECORD = "REHEARSAL: would record the test run for #{n}"
+
+    def test_under_rehearsal_test_runs_and_prints_as_usual_records_nothing_and_says_it_would_record(self):
+        cwd, env = self.session_copy(3, test_commands=["echo OUTPUT-OF-THE-RUN", "grep -q fixed app.txt"])
+        reh = dict(env, ISSUE_IT_REHEARSE="1")
+        prs = self.home / "state" / "rob__app" / "prs.json"
+        self.recs({"3": {"tests": [self.run_record("e" * 40, False, None)]}, "4": {"pr": 8, "sha": "x"}})
+        before = prs.read_bytes()
+        self.commit(cwd, env, "tests/test_app.txt", text="expects fixed\n")
+        self.commit(cwd, env, "app.txt", text="not yet\n")
+        for exit_code, fix in ((2, None), (0, "fixed\n")):                     # failing, then passing
+            if fix:
+                self.commit(cwd, env, "app.txt", text=fix)
+            with self.subTest(exit=exit_code):
+                r = self.run_it("test", "rob/app", "3", cwd=cwd, env=reh)
+                out = r.stdout + r.stderr
+                self.assertEqual(r.returncode, exit_code, out)                 # exit codes as without rehearsal
+                self.assertIn("OUTPUT-OF-THE-RUN", r.stdout)                   # output printed as usual
+                self.assertEqual(out.splitlines().count(self.WOULD_RECORD.format(n=3)), 1, out)
+                self.assertEqual(prs.read_bytes(), before)                     # nothing recorded
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        r = self.run_tests(cwd, env)                                           # without rehearsal, it records
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("REHEARSAL", r.stdout + r.stderr)
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_a_rebase_of_a_record_with_no_lineage_starts_it_at_the_pushed_sha_and_that_proof_still_merges(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,     # no lineage: pushed before it
+               "review": {"sha": "abc", "verdict": "pass"},
+               "tests": [self.run_record("red1", False, None), self.run_record("abc", True, "red1")]}
+        self.code_fix_scene(rec)
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 1, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean",
+                                                          "head": {"sha": "def"}},
+                            "POST graphql": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "abc"}}}}})
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertIn("brought pull request #7 up to date", r.stdout)
+        rec = self.recs()["3"]
+        self.assertEqual((rec["sha"], rec.get("lineage")), ("def", ["abc", "def"]), r.stdout)
+        self.code_fix_at("def")                                 # the next check: current at GitHub's new head
+        r = self.run_it("poll")
+        [m] = self.merges()
+        self.assertEqual(m["body"], {"merge_method": "squash", "sha": "def"}, r.stdout)
+
+    def test_an_untracked_file_counts_as_uncommitted_and_one_git_ignores_does_not(self):
+        log = self.t / "ran.log"
+        cwd, env = self.session_copy(3, test_commands=[f"echo ran >> '{log}'"])
+        self.commit(cwd, env, "a.txt")
+        for untracked in ("notes.txt", "new/dir/file.py"):
+            with self.subTest(untracked=untracked):
+                (cwd / untracked).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / untracked).write_text("never added\n")
+                r = self.run_tests(cwd, env)
+                self.assertEqual((r.returncode, r.stderr.strip()), (1, self.DIRTY), r.stdout)
+                (cwd / untracked).unlink()
+                shutil.rmtree(cwd / "new", ignore_errors=True)
+        self.assertFalse(log.exists())
+        self.assertEqual(self.runs(), [])
+        (cwd / "pr.issue-it.tmp").write_text('{"title": "x", "body": "y"}\n')   # ignored: the copy's info/exclude
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(log.read_text(), "ran\n")
+        self.assertEqual(len(self.runs()), 1)
+
+    # A 30-minute limit can't be waited out in a test. The code does not exist yet, so no constant can be patched
+    # by name: this launcher shortens, to one second, any timeout of exactly 30 minutes (1800 s) that issue.py hands
+    # to subprocess.run, Popen.wait or Popen.communicate, and leaves every other timeout (git's 300 s) alone. It
+    # holds the implementer to passing the limit as that standard timeout; one timed another way must say so.
+    SHORT_LIMIT = (
+        "import runpy, subprocess, sys\n"
+        "def short(t):\n"
+        "    return 1 if t is not None and abs(t - 30 * 60) < 1 else t\n"
+        "run, wait, communicate = subprocess.run, subprocess.Popen.wait, subprocess.Popen.communicate\n"
+        "def run_(*a, timeout=None, **k):\n"
+        "    return run(*a, timeout=short(timeout), **k)\n"
+        "def wait_(self, timeout=None):\n"
+        "    return wait(self, timeout=short(timeout))\n"
+        "def communicate_(self, input=None, timeout=None):\n"
+        "    return communicate(self, input, timeout=short(timeout))\n"
+        "subprocess.run, subprocess.Popen.wait, subprocess.Popen.communicate = run_, wait_, communicate_\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+    def test_a_command_past_the_30_minute_limit_is_stopped_and_counts_as_failed(self):
+        child = self.t / "child.pid"
+        cmd = f"sleep 20 >/dev/null 2>&1 & echo $! > '{child}'; wait"         # a command that starts its own child
+        cwd, env = self.session_copy(3, test_commands=[cmd])
+        head = self.commit(cwd, env, "a.txt")
+        started = time.monotonic()
+        r = subprocess.run(["python3", "-c", self.SHORT_LIMIT, str(SCRIPT), "test", "rob/app", "3"], cwd=cwd, env=env,
+                           capture_output=True, text=True, timeout=60)
+        took = time.monotonic() - started
+        out = r.stdout + r.stderr
+        pid = int(child.read_text()) if child.exists() and child.read_text().strip() else None
+        if pid:
+            self.addCleanup(lambda: subprocess.run(["kill", str(pid)], capture_output=True))
+        self.assertEqual(r.returncode, 2, out)                                 # counts as failed
+        self.assertEqual(out.splitlines().count(f"{cmd}: stopped after 30 minutes"), 1, out)
+        self.assertLess(took, 15, out)                                         # stopped at the limit, not at its end
+        [run] = self.runs()
+        self.assert_run(run, head, False, None, [cmd])
+        self.assertIsNotNone(pid, out)
+        alive = subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+        self.assertFalse(alive, "the command was stopped but the child it started still runs")   # all of it stops
+
     def test_a_restricted_session_may_run_test_on_its_own_repo_and_a_review_session_may_not(self):
         mod = load_issue_py("issue_proof")
         self.assertIn("test {r} *", mod.ISSUE_ALLOW)
