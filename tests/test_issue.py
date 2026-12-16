@@ -7817,6 +7817,156 @@ class TrueStages(Base):
         self.assertEqual(cur["handled"], ["issue:12"])
         self.assertEqual(f.read_text(), "{not json")                    # left for the owner to put right
 
+    # --- adversarial round 2: the stage step never stops a visit; a would-merge ends no stage in a rehearsal --------
+
+    # The FAILED lines the brief allows for the stage step (adversarial round 2, item 1): its own `FAILED to end
+    # stages: <error type>: <message>`, or the existing problems.json or per-issue line where that one applies. Never
+    # the catch-all `rob/app: FAILED: ...`, which means the visit ended.
+    STAGE_STEP_FAILED = (r"^rob/app: FAILED to (end stages: [A-Za-z_][\w.]*: "
+                         r"|read problems\.json, so no stage was ended: |end #\S+'s stage: )\S")
+
+    def the_visit_still_woke_12_and_moved_on(self, r, failed_line):
+        """After poll r: one FAILED line, of a form failed_line allows, and the rest of the visit as before Task 2: a
+        session woken for the owner's new #12, and the cursor moved on."""
+        said = r.stdout.splitlines()
+        failed = [x for x in said if "FAILED" in x]
+        self.assertEqual(len(failed), 1, r.stdout)
+        self.assertRegex(failed[0], failed_line)
+        self.assertTrue(any(re.fullmatch(r"rob/app: woke a session \(pid \d+\) for 1 event\(s\)", x) for x in said),
+                        r.stdout)
+        [call] = self.wait_claude()
+        self.assertEqual((call["repo"], call["numbers"]), ("rob/app", "12"))
+        self.assertEqual(self.batch_numbers(), [12])
+        cur = self.cursor()
+        self.assertNotEqual(cur["since"], OLD)                          # moved on, as before Task 2
+        self.assertEqual(cur["handled"], ["issue:12"])
+
+    def a_visit_with_problems_json(self, text):
+        """Adversarial round 2, counterexample 2, on its input: problems.json is valid JSON of the wrong shape (text),
+        no pull request is recorded, there is no Teams queue, and the owner opened #12 since the cursor. The stage
+        step says so in one FAILED line and the visit carries on as a visit did before Task 2 (Task 2, adversarial
+        round 2, item 1). The owner's file is left as it is."""
+        f = self.home / "state" / "problems.json"
+        f.write_text(text)
+        self.routes["GET repos/rob/app/issues"] = [issue(12, "rob")]
+        r = self.run_it("poll")
+        self.the_visit_still_woke_12_and_moved_on(r, self.STAGE_STEP_FAILED)
+        self.assertEqual(f.read_text(), text)
+
+    def test_a_problems_json_that_is_null_ends_no_stage_says_so_once_and_the_visit_still_wakes_and_moves_on(self):
+        self.a_visit_with_problems_json("null")
+
+    def test_a_problems_json_entry_that_is_a_bare_word_ends_no_stage_says_so_once_and_the_visit_still_wakes(self):
+        self.a_visit_with_problems_json(json.dumps({"rob/app#7": "fix-ready"}))     # a hand edit: a stage as a word
+
+    def test_a_problems_json_key_with_no_number_ends_no_stage_says_so_once_and_the_visit_still_wakes(self):
+        self.a_visit_with_problems_json(json.dumps({"rob/app#x": {"stage": "looking", "at": NEW}}))
+
+    def its_pull_request_read_answers(self, answer):
+        """Adversarial round 2, counterexample 3, on its input: #7 at fix-ready, its recorded pull request #9 not
+        listed open, so the visit reads it once; that GET answers with exit 0 and answer as its body. The owner opened
+        #12 since the cursor. #7 is left as it is, with one FAILED line, and the visit wakes #12 and moves the cursor
+        (Task 2, first decisions: anything GitHub won't answer leaves the stage with one FAILED line; adversarial
+        round 2, item 1)."""
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls/9": {"__raw__": answer},
+                            "GET repos/rob/app/issues": [issue(12, "rob")]})
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertEqual(self.pr_reads(), ["repos/rob/app/pulls/9"], r.stdout)     # the one read was made
+        self.the_visit_still_woke_12_and_moved_on(r, r"^rob/app: FAILED to (end stages: [A-Za-z_][\w.]*: "
+                                                     r"|end #7's stage: |read #7's pull request #9, so its stage "
+                                                     r"stays fix-ready: )\S")
+        self.assertEqual(self.problems()["rob/app#7"], {"stage": "fix-ready", "at": NEW})
+        self.assertEqual(self.labels(7), ["bug", "issue-it:fix-ready"])
+        [status] = self.status_comments(7)
+        self.assertIn(self.WORDS["fix-ready"], status["body"])
+        self.assertEqual([c for c in self.writes() if "/issues/7/" in c["path"]
+                          or c["path"] == "repos/rob/app/issues/comments/507"], [])
+
+    def test_an_html_page_answering_the_pull_request_read_leaves_the_stage_says_so_once_and_the_visit_goes_on(self):
+        self.its_pull_request_read_answers("<html>Service Unavailable</html>")     # an error page from a proxy
+
+    def test_an_empty_answer_to_the_pull_request_read_leaves_the_stage_says_so_once_and_the_visit_goes_on(self):
+        self.its_pull_request_read_answers("")       # exit 0 and no body at all: gh() reads it as null
+
+    def ready_to_merge_and_3_closed_by_a_person(self, kind):
+        """Adversarial round 2, counterexample 1, on its input: the repo in full permission with low-risk merges on
+        (and code-fix merges, for a code fix). #3 is at fix-ready; its recorded pull request #7 is marked ready (and
+        reviewed, for a code fix), current, clean and green, and listed open. A person closed #3 with the Close
+        button and no comment, so no event names #3 and nothing holds the merge back: the visit's list of issues
+        gives #3 as closed. Returns the files a rehearsal or dry run must leave as they are."""
+        code = kind == "code-fix"
+        self.config({"rob/app": {"permission": "full", "merge_low_risk": True,
+                                 **({"merge_code_fixes": True, "test_commands": ["python3 -m unittest"],
+                                     "test_checks": ["tests"]} if code else {})}})
+        self.at(3, "fix-ready")
+        (self.sd / "prs.json").write_text(json.dumps({"3": {
+            "pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+            **({"review": {"sha": "abc", "verdict": "pass"}} if code else {})}}))
+        runs = ([{"name": "tests", "status": "completed", "conclusion": "success"}] if code else
+                [{"name": "ci", "status": "completed", "conclusion": "success"},
+                 {"name": "lint", "status": "completed", "conclusion": "skipped"}])
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr(7, issue_n=3)],
+            "GET repos/rob/app/pulls/7": dict(self.read_pr(7, issue_n=3), mergeable=True, mergeable_state="clean"),
+            "GET repos/rob/app/pulls/7/files": FIX if code else [{"filename": "docs/guide.md", "status": "modified",
+                                                                   "patch": "@@"}],
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": runs},
+            "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/7/merge": {"merged": True, "sha": "merged1"},
+            "GET repos/rob/app/commits/merged1/check-runs": {"check_runs": []},
+            "GET repos/rob/app/issues": [self.gh_issue(3, "closed")]})
+        self.write_routes()
+        return (self.home / "state" / "problems.json", self.sd / "prs.json", self.sd / "merged.json",
+                self.sd / "cursor.json", self.sd / "escalations.json", self.home / "config.json",
+                self.ghd / "routes.json")
+
+    def a_rehearsal_or_dry_run_that_would_merge_ends_no_stage(self, kind):
+        """Adversarial round 2, counterexample 1: the real check merges #7 and sets #3 done, so a rehearsal and a dry
+        run each say they would merge #7 and never that they would end #3's stage as closed by a person, and write
+        nothing (Task 2, adversarial round 2, item 2). Then the real check of the same scene, which the rehearsal
+        must match: it merges #7 and #3 ends done."""
+        files = self.ready_to_merge_and_3_closed_by_a_person(kind)
+        snap = lambda: {str(f): f.read_text() if f.exists() else None for f in files}  # noqa: E731
+        before, refs = snap(), self.origin_refs()
+
+        def restore():      # each run starts from the same scene, whatever the one before it did
+            for f, data in before.items():
+                if data is None:
+                    Path(f).unlink(missing_ok=True)
+                else:
+                    Path(f).write_text(data)
+            self.forget_calls()
+
+        for flag, merge in (("--rehearse", rf"REHEARSAL: rob/app: would merge pull request #7 \({kind}\)"),
+                            ("--dry-run", rf"rob/app: would merge pull request #7 \({kind}\)")):
+            with self.subTest(flag=flag):
+                restore()
+                r = self.run_it("poll", flag)
+                said = r.stdout.splitlines()
+                self.assertTrue([x for x in said if re.match(merge, x)], r.stdout)
+                self.assertEqual([x for x in said if re.search(r"closed by a person|would end #3\b", x)], [], r.stdout)
+                self.assertEqual(self.writes(), [])                 # nothing written
+                self.assertEqual(snap(), before)
+                self.assertEqual(self.origin_refs(), refs)
+        restore()
+        r = self.run_it("poll")                     # the real check of the same scene
+        said = r.stdout.splitlines()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue([x for x in said if x.startswith(f"rob/app: merged pull request #7 ({kind}, ")], r.stdout)
+        self.assertEqual([(c["path"], c["body"]) for c in self.writes() if c["method"] == "PUT"],
+                         [("repos/rob/app/pulls/7/merge", {"merge_method": "squash", "sha": "abc"})])
+        self.assertEqual([x for x in said if re.search(r"closed by a person|would end", x)], [], r.stdout)
+        self.assertEqual(self.stage(3), "done")
+        self.assertEqual(self.labels(3), ["bug", "issue-it:done"])
+
+    def test_a_rehearsal_or_dry_run_that_would_merge_a_low_risk_fix_never_says_its_issue_was_closed_by_a_person(self):
+        self.a_rehearsal_or_dry_run_that_would_merge_ends_no_stage("low-risk")     # the report's own scene
+
+    def test_a_rehearsal_or_dry_run_that_would_merge_a_code_fix_never_says_its_issue_was_closed_by_a_person(self):
+        self.a_rehearsal_or_dry_run_that_would_merge_ends_no_stage("code-fix")     # "the same happens for a code fix"
+
 
 if __name__ == "__main__":
     unittest.main()
