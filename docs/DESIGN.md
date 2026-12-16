@@ -277,7 +277,7 @@ end as usual. An entry edited by hand does this again at every visit until it is
     /issue-it set <owner/repo> members on|off   let organisation members and collaborators open requests
     /issue-it model <id>|none     pin or clear the model woken sessions use
     /issue-it on | off            the background job (macOS launchd)
-    /issue-it poll [--dry-run]    one check now
+    /issue-it poll [--dry-run | --rehearse]   one check now (--rehearse: nothing reaches GitHub, git remotes or Teams)
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session
     /issue-it lessons [list waiting | confirm <id> | ignore <id>]
     /issue-it update              the installer's --check, what is new, the installer, the check again

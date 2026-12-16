@@ -402,8 +402,7 @@ nothing, and a later failing run at a commit withdraws its pass. If the test com
 file git does not ignore, no run can be recorded: say so in the pull request and the result, and the change waits
 for a person. Each command may run 30 minutes; past that it is stopped and counts as failed. Your Bash tool
 stops a call after 10 minutes, so start a run that may take longer in the background and wait for it to end,
-changing nothing in the copy meanwhile. Run the test commands your prompt lists only through `issue.py test`,
-never on their own: running them directly can leave files (such as `__pycache__`) that make the next run refuse.
+changing nothing in the copy meanwhile. Record the runs through `issue.py test`. You may still run a listed test command on its own, with arguments, to narrow down a failure; afterwards check `git status`: a file it left that git does not ignore (such as `__pycache__`) makes the next recorded run refuse, and if you can't remove it, say so in the pull request and the result, and the change waits for a person.
 For a change with any file that is not a document (`.md`, `.markdown`, `.rst`), `issue.py ready` is refused
 without a failing run before the fix and a passing run at the commit you pushed, and the background check merges
 no code fix without them. Run `ready` with that issue's commit checked out: it reads the change from the commit
