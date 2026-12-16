@@ -153,7 +153,7 @@ SECRET_RE = re.compile(
 SESSION_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK")
 TEST_COMMAND_WARNING = "With a test command set, a session can run any code it writes. " \
                        "Restricted is only as safe as the text it reads."
-TEST_LIMIT = 30 * 60        # seconds each test command may run before it is stopped, with everything it started
+TEST_LIMIT = 30 * 60        # seconds a test command may run before it is stopped, with its process group (TEST_RUNNER)
 TESTS_KEPT = 20             # test runs kept per issue in prs.json, newest last
 SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a full commit id, as git rev-parse prints it
 NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'     # npm init's test script: it tests nothing
@@ -1424,12 +1424,16 @@ def lineage(rec):
 
 def test_proof(rec, head):
     """The test proof a change with code needs before `ready` and before the poll merges a code fix: head is the
-    recorded head, and the issue's recorded test runs hold a passing one whose red names a failing run before it,
-    at the commit push published or one of GitHub's rebases of it. A record of any other shape is no proof."""
+    recorded head, and the newest of the issue's recorded test runs at the commit push published or at one of
+    GitHub's rebases of it passed, with a red naming a failing run before it. The newest run decides: a later
+    failing run there withdraws an earlier pass. A run at a commit outside that line (one not pushed) does not
+    count either way. A record of any other shape is no proof."""
     lin, runs = lineage(rec), rec.get("tests")
-    return bool(lin) and head == lin[-1] and isinstance(runs, list) and any(
-        isinstance(t, dict) and t.get("passed") is True and isinstance(t.get("red"), str) and bool(t["red"])
-        and t.get("sha") in lin for t in runs)
+    if not (lin and head == lin[-1] and isinstance(runs, list)):
+        return False
+    mine = [t for t in runs if isinstance(t, dict) and t.get("sha") in lin]
+    return bool(mine) and mine[-1].get("passed") is True and isinstance(mine[-1].get("red"), str) \
+        and bool(mine[-1]["red"])
 
 
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
@@ -2549,28 +2553,59 @@ def member_issue(repo, n):
     return not isinstance(rec, dict) or str(n) in rec
 
 
-# One test command, run by its own small Python process that leads a new process group (issue.py starts it with
-# start_new_session), so the command and everything it starts share that group. Its stdin is a pipe only issue.py
-# holds: when issue.py goes away for any reason (the poll stops an over-time session with SIGKILL, a Bash call that
-# timed out), the pipe reaches its end and the whole group is killed, so no test command outlives the run that
-# started it. Run with -I: nothing in the copy (a planted subprocess.py, say) is imported by it. It kills only a
-# group it leads: started any other way, it stops just itself, never its caller's group.
-TEST_RUNNER = (       # os.read and os._exit: no buffered stdin a waiting thread holds at exit
+# One test command (argv[1]), run by its own small Python process that leads a new process group (issue.py starts
+# it with start_new_session), so the command and everything it starts share that group. The run ends when the
+# command exits, not when its output closes: the runner writes the command's exit code on a pipe of its own
+# (argv[2], one only issue.py reads) and then kills its whole group, itself included, so whatever the command left
+# running (a test server, a background process still holding the output) is stopped before issue.py prints the
+# result. It is still alive, and leads the group, when it kills it: the group's id can't be anyone else's. Its
+# stdin is a pipe only issue.py holds: when issue.py goes away for any reason (the poll stops an over-time session
+# with SIGKILL, a Bash call that timed out), the pipe reaches its end and the whole group is killed the same way.
+# Out of reach: a process that leaves the group on purpose (setsid), and whatever is left by a command that kills
+# the runner itself (issue.py then counts the run as failed). Run with -I: nothing in the copy (a planted
+# subprocess.py, say) is imported by it. It kills only a group it leads: started any other way, it stops just
+# itself, never its caller's group.
+TEST_RUNNER = (       # os.read, never sys.stdin: no buffered stdin a waiting thread holds; it never exits normally
     "import os, signal, subprocess, sys, threading\n"
-    "def gone():\n"
-    "    while os.read(0, 1):\n"
-    "        pass\n"
+    "def stop():\n"
     "    if os.getpgrp() == os.getpid():\n"
     "        os.killpg(0, signal.SIGKILL)\n"
     "    os.kill(os.getpid(), signal.SIGKILL)\n"
+    "def gone():\n"
+    "    while os.read(0, 1):\n"
+    "        pass\n"
+    "    stop()\n"
     "threading.Thread(target=gone, daemon=True).start()\n"
     "code = subprocess.call(sys.argv[1], shell=True, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)\n"
-    "os._exit(code if 0 <= code <= 255 else 1)\n")
+    "try:\n"
+    "    os.write(int(sys.argv[2]), str(code if 0 <= code <= 255 else 1).encode())\n"
+    "except (OSError, ValueError, IndexError):\n"
+    "    pass\n"
+    "stop()\n")
+
+
+def runner_code(fd):
+    """The exit code a TEST_RUNNER wrote on its pipe before it stopped its group, or None when it wrote none (it was
+    killed first). Read without waiting: the runner has ended, so anything it wrote is already there. Closes fd."""
+    data = b""
+    try:
+        os.set_blocking(fd, False)
+        while len(data) < 8:
+            chunk = os.read(fd, 8)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:       # BlockingIOError: nothing more was written
+        pass
+    finally:
+        os.close(fd)
+    return int(data) if data.isdigit() and len(data) <= 3 else None
 
 
 def stop_group(p):
-    """Stop a test command that ran past its limit, and everything it started (npm test or make test start others):
-    it leads its own process group, and the group is killed before the leader is reaped, so the id is still its."""
+    """Stop a test command that ran past its limit, and everything still in its process group (npm test or make test
+    start others): its runner leads that group, and the group is killed before the runner is reaped, so the id is
+    still its."""
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
@@ -2627,25 +2662,37 @@ def cmd_test(repo, n):
     passed = True
     for c in cmds:
         print(f"$ {c}", flush=True)
-        # Its own process group (TEST_RUNNER), so a command past its limit is stopped with everything it started. No
-        # Python __pycache__ folders: left in a copy without a .gitignore for them, they would refuse the next run.
+        # Its own process group (TEST_RUNNER): when the command ends, or is stopped at its limit, everything still in
+        # that group is stopped too, before its result is printed. Its exit code comes back on a pipe of its own: the
+        # runner ends by killing its group, itself included. No Python __pycache__ folders: left in a copy without a
+        # .gitignore for them, they would refuse the next run.
+        rd, wr = os.pipe()
         try:
-            p = subprocess.Popen([sys.executable or "python3", "-I", "-c", TEST_RUNNER, c], cwd=top,
-                                 stdin=subprocess.PIPE, start_new_session=True,
+            p = subprocess.Popen([sys.executable or "python3", "-I", "-c", TEST_RUNNER, c, str(wr)], cwd=top,
+                                 stdin=subprocess.PIPE, start_new_session=True, pass_fds=(wr,),
                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
         except OSError as e:
+            os.close(rd)
             print(f"{c}: could not start: {e}", flush=True)
             passed = False
             continue
+        finally:
+            os.close(wr)  # the runner holds the only other end
+        stopped = False
         try:
-            code = p.wait(timeout=TEST_LIMIT)
+            p.wait(timeout=TEST_LIMIT)
         except subprocess.TimeoutExpired:
             stop_group(p)
+            stopped = True
+        finally:
+            p.stdin.close()
+        code = runner_code(rd)
+        if stopped:
             print(f"{c}: stopped after 30 minutes", flush=True)
             passed = False
             continue
-        finally:
-            p.stdin.close()
+        if code is None:      # the runner was killed before it could say (by its own command, say): failed
+            code = p.returncode or 1
         print(f"{c}: {'passed' if code == 0 else f'failed (exit {code})'}", flush=True)
         passed = passed and code == 0
     try:
@@ -2655,6 +2702,15 @@ def cmd_test(repo, n):
     if moved:
         print(f"FAILED: the copy's HEAD moved while the tests ran, so the result belongs to no one commit; nothing "
               f"was recorded for #{n}")
+        return 1
+    try:      # the same check as before the run: a file changed, added or left by the run belongs to no commit
+        changed = git("-C", str(top), "status", "--porcelain", "--untracked-files=all").strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"{repo}#{n}: FAILED to read the copy after the tests ran: {e}; nothing was recorded")
+        return 1
+    if changed:
+        print(f"{repo}#{n}: FAILED: the copy changed while the tests ran, so the result belongs to no commit; nothing "
+              "was recorded. Commit first and run issue.py test again")
         return 1
     said = f"{repo}#{n}: the tests {'passed' if passed else 'failed'} at {head}"
     if rehearsing():      # a local run: it ran, but nothing is recorded
@@ -2995,17 +3051,17 @@ def merge_revert(repo, rc, info, m, dry):
 def change_has_code(repo, pushed):
     """Whether this session's copy shows a change with any file that is not a document (.md, .markdown or .rst, as
     ALLOW): the files `git diff --name-only origin/<default>...HEAD` names, and those up to the pushed head too when
-    the copy holds that commit. Raw names (-z) with renames off, so a code file renamed to a .md still counts. True
-    whenever it can't tell: not run inside one of this repo's copies, no such branch there, or git failing. GitHub
-    is asked only for the default branch; a failure there stops the command (FAILED)."""
+    the copy holds that commit. Raw names (-z) with renames off, so a code file renamed to a .md still counts. None
+    when it can't tell: not run inside one of this repo's copies, no such branch there, or git failing (the caller
+    counts that as code). GitHub is asked only for the default branch; a failure there stops the command (FAILED)."""
     try:
         if not Path.cwd().resolve().is_relative_to((WORK / slug(repo)).resolve()):
-            return True
+            return None
     except OSError:
-        return True
+        return None
     top = copy_top(repo)
     if top is None:
-        return True
+        return None
     base = f"origin/{gh(f'repos/{repo}')['default_branch']}"
     tips = ["HEAD"]
     if isinstance(pushed, str) and SHA_RE.fullmatch(pushed):
@@ -3021,7 +3077,7 @@ def change_has_code(repo, pushed):
         try:
             out = git("-C", str(top), "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", f"{base}...{tip}")
         except (OSError, subprocess.SubprocessError):
-            return True
+            return None
         names += [x for x in out.split("\0") if x]
     return any(not re.search(ALLOW, x.lower()) for x in names)
 
@@ -3042,8 +3098,14 @@ def cmd_ready(repo, n):
     if not rec.get("pr") or not rec.get("sha"):
         raise Refused(f"refused: #{n} has no pull request pushed and opened by this skill")
     proved = test_proof(rec, rec["sha"])
-    if not proved and change_has_code(repo, rec["sha"]):
-        raise Refused(no_proof)
+    if not proved:
+        code = change_has_code(repo, rec["sha"])
+        if code is None:      # it can't tell: that counts as code, and the words say why it was refused
+            raise Refused(f"refused: could not read #{n}'s change in this copy, so it counts as code and needs a "
+                          f"recorded test run; run issue.py ready {repo} {n} inside your copy of the repo, or record "
+                          f"the runs with issue.py test {repo} {n}")
+        if code:
+            raise Refused(no_proof)
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         recs = read_json(prs_file(repo), {})
