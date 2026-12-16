@@ -249,11 +249,22 @@ even when GitHub gives no `merged_at`: only its issue closed by a person, with n
 ends `closed-by-person`. An issue whose recorded pull request has a `merged.json` record in a revert state
 (`reverting`, `revert-failed`, `reverted`, `revert-closed`) is skipped here entirely: after a revert the issue is
 a person's, whatever the clocks say. `status done` and `status nothing-wrong` are refused while the issue's
-pull request is still open (leave it at `fix-ready`; GitHub closes the issue itself once the pull request is
-merged). `status closed-by-person` is refused too: only the check sets it, from GitHub's own facts. A failed
-GitHub read or write while ending one issue's stage leaves its stage as it was (a status comment already edited
-stays edited), with one `FAILED` line; the visit carries on with its other issues, waking and the cursor exactly
-as without the error.
+pull request is still open, or when GitHub can't say whether it is (leave it at `fix-ready`; GitHub closes the
+issue itself once the pull request is merged). `status closed-by-person` is refused too: only the check sets it,
+from GitHub's own facts. A failed GitHub read or write while ending one issue's stage leaves its stage as it was
+(a status comment already edited stays edited), with one `FAILED` line, and skips only that issue: the issues
+after it still end.
+
+This step never stops a visit: waking and the cursor go on exactly as they would without it, and any `FAILED`
+line it prints makes the check exit 1. A `problems.json` that can't be read ends no stage, with one `FAILED`
+line. An open pull request the visit already lists is never read again. When a dry run or a rehearsal says,
+earlier in the same visit, that it would revert an issue's fix or merge its pull request, this step skips that
+issue (in memory only), so it says nothing the real check would not. Any other error ends the step for that
+repo's remaining issues at that visit, with one `FAILED to end stages` line: anything but a GitHub error, such as
+a GitHub answer that is not JSON or is empty, or an entry edited by hand such as `"rob/app#7": "fix-ready"`.
+"Remaining" means the entry the error came from and the entries after it in the alphabetical order of the
+`problems.json` keys, so `rob/app#10` comes before `rob/app#7`, and `rob/app#8` after it; the issues before it
+end as usual. An entry edited by hand does this again at every visit until it is fixed.
 
 ## Commands
 

@@ -7,6 +7,7 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
                                                    that names the repo, default origin, on github.com or GHE)
   issue.py unwatch <owner/repo>
   issue.py repos                                   watched repos and their settings
+  issue.py model <id>|none                         the model sessions use (none: Claude Code's default)
   issue.py trust <owner/repo> add|remove <login>   add or remove a trusted login
   issue.py trust <owner/repo> list                 everyone trusted, and why
   issue.py set <owner/repo> test_commands "<cmd>" ...       commands a restricted session may run (none clears)
@@ -1694,15 +1695,18 @@ def end_stages(repo, dry, states, open_prs):
     (read from the visit's list of issues, no extra call) matter: 'closed' -> `closed-by-person`; anything else
     (closed unmerged with the issue still open, or GitHub not saying 'closed' at all) -> unchanged. Under
     --dry-run, prints 'would end ...' instead of acting; under a rehearsal, one consolidated REHEARSAL line,
-    nothing reached. A failed read or write while ending one issue's stage leaves it as it was (a status comment
-    already edited stays edited), with one FAILED line; the other issues still end. An unreadable problems.json
-    ends no stage, with one FAILED line, and the rest of the visit carries on exactly as it would without this
-    step. A pull request the same run's watch_merged said it would revert (rehearsal or --dry-run; nothing of
-    that is written) is treated as in a revert state too, for the rest of this run. Whatever else goes wrong in
-    here (a problems.json of the wrong shape, a pull-request read that answers something other than JSON, any
-    other local or GitHub-side error) never stops the visit either: it ends this step with one FAILED line and
-    the visit carries on exactly as before this step ran. Returns FAILED lines (without the repo prefix, added
-    by the caller)."""
+    nothing reached. A GitHub error (GhError: gh failed a read or a write) while ending one issue's stage leaves
+    it as it was (a status comment already edited stays edited), with one FAILED line, and skips only that issue;
+    the issues after it still end. An unreadable problems.json ends no stage, with one FAILED line. A pull
+    request the same run's watch_merged said it would revert (rehearsal or --dry-run; nothing of that is written)
+    is treated as in a revert state too, for the rest of this run. Any other error (an entry edited by hand, such
+    as "rob/app#7": "fix-ready", a problems.json of the wrong shape, a GitHub answer that is not JSON or is
+    empty, a local file error) ends this step for the repo's remaining issues at this visit, with one FAILED
+    line: the entry it came from and the keys after it in sorted (text) order, so rob/app#10 comes before
+    rob/app#7 and rob/app#8 after it. The issues before it have already ended as usual. An entry edited by hand
+    does this again at every visit until it is fixed. Either way the step never stops the visit: waking and the
+    cursor carry on exactly as without this step, and the caller prints each FAILED line and the poll exits 1.
+    Returns FAILED lines (without the repo prefix, added by the caller)."""
     try:
         problems = read_json(STATE / "problems.json", {})
     except (OSError, ValueError) as e:

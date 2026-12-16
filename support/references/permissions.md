@@ -88,7 +88,7 @@ turns it off. A session can't change it. With it on:
   `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
-  - `issue.py` refuses watch, unwatch, trust add and remove, set, schedule and poll, and `lessons.py` refuses
+  - `issue.py` refuses watch, unwatch, trust add and remove, set, model, schedule and poll, and `lessons.py` refuses
     confirm, ignore and undo;
   - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
     longer watched;
@@ -129,7 +129,7 @@ turns it off. A session can't change it. With it on:
     the pass. A run during which a file of the copy changed, even one put back before it ended, records nothing;
     so does a run whose test command itself changes, touches or leaves a file git does not ignore. `ready` and the
     merge of a code fix read those records (`low-risk.md`). It adds nothing a session could not already run: the
-    same commands are on its allow list.
+    same commands are on its allow list. Files inside a submodule are not watched.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more
