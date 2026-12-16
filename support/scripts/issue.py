@@ -386,26 +386,43 @@ def inside_claude_home(path):
     when nobody can approve (see WORK above). One helper: every place a session works is checked the same way.
     Folders, not text: True when ~/.claude (links followed) is the same folder as path (links resolved) or as any
     parent of it that exists. That covers a ~/.claude that is a link, another letter case or Unicode form, and
-    macOS's /System/Volumes/Data path. For a ~/.claude not made yet, its name: path resolved is ~/.claude resolved or
-    under it, letter case ignored and Unicode NFC. Fails closed: an error while checking counts as inside."""
-    def folded(p):
-        return [unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold()) for part in p.parts]
+    macOS's /System/Volumes/Data path. For a ~/.claude not made yet, the part of its path that is there (usually the
+    home folder; links followed) is compared as a folder, and only the rest by name: True when path resolved, or a
+    parent of it, is that same folder and the names after it begin with ~/.claude's names after it. And always by
+    name: path resolved is ~/.claude resolved or under it. Names are compared with letter case ignored and Unicode
+    NFC. Fails closed: an error while checking counts as inside."""
+    def folded(parts):
+        return [unicodedata.normalize("NFC", unicodedata.normalize("NFC", part).casefold()) for part in parts]
+
+    def stat_if_made(p):
+        try:
+            return os.stat(p)
+        except (FileNotFoundError, NotADirectoryError):     # not made yet: its parents decide
+            return None
+
     try:
         claude = Path.home() / ".claude"
         resolved = Path(path).resolve()
-        try:
-            mark = os.stat(claude)
-        except (FileNotFoundError, NotADirectoryError):     # not there (yet): only its name can be compared
-            mark = None
+        named = claude.resolve()
+        made = []       # (os.stat, the names after it) for path resolved and each parent of it that exists
+        for p in (resolved, *resolved.parents):
+            st = stat_if_made(p)
+            if st is not None:
+                made.append((st, resolved.parts[len(p.parts):]))
+        mark = stat_if_made(claude)
         if mark is not None:
-            for p in (resolved, *resolved.parents):
-                try:
-                    if os.path.samestat(os.stat(p), mark):
-                        return True
-                except (FileNotFoundError, NotADirectoryError):     # not made yet: its parents decide
-                    continue
-        name = folded(claude.resolve())
-        return folded(resolved)[:len(name)] == name
+            inside = any(os.path.samestat(st, mark) for st, _ in made)
+        else:       # not there (yet): the nearest part of its path that is there, then the names still to be made
+            for there in (named, *named.parents):
+                anchor = stat_if_made(there)
+                if anchor is not None:
+                    break
+            else:       # not even / is there: can't tell
+                return True
+            rest = folded(named.parts[len(there.parts):])
+            inside = any(os.path.samestat(st, anchor) and folded(after)[:len(rest)] == rest for st, after in made)
+        name = folded(named.parts)
+        return inside or folded(resolved.parts)[:len(name)] == name
     except (OSError, RuntimeError):     # can't tell (a link loop, a folder it may not read): refuse, the events wait
         return True
 
