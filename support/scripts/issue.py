@@ -1485,25 +1485,26 @@ def test_proof(rec, head):
     recorded head, and the issue's recorded test runs at the commit push published or at one of GitHub's rebases
     of it (its lineage), taken in the order they were recorded, end in a proof. A failing run there withdraws every
     pass before it. The proof holds when, after the newest failing run there (if any), a passing run names a red
-    (a failing run before it), at that failing run's commit or a later one in the lineage: after a failing run at
-    GitHub's rebase, a pass recorded later at the head push published (an older place in the line) does not count.
-    A passing run that names no red neither proves nor withdraws: after GitHub's rebase, a run at the new head
-    can't name the old test-only commit, so a pass there keeps the proof standing. A run whose `passed` is
-    anything but true counts as failing. A run at a commit outside that line (one not pushed) does not count
-    either way. A record of any other shape is no proof."""
+    (a failing run before it), at the furthest commit in the lineage any failing run there was at, or a later one:
+    once a run has failed at GitHub's rebase, a pass at the head push published (an older place in the line) does
+    not count, even after a newer failing run back at that older head. A passing run that names no red neither
+    proves nor withdraws: after GitHub's rebase, a run at the new head can't name the old test-only commit, so a
+    pass there keeps the proof standing. A run whose `passed` is anything but true counts as failing. A run at a
+    commit outside that line (one not pushed) does not count either way. A record of any other shape is no
+    proof."""
     lin, runs = lineage(rec), rec.get("tests")
     if not (lin and head == lin[-1] and isinstance(runs, list)):
         return False
     places = {sha: i for i, sha in enumerate(lin)}     # each commit's place in the line (its last, should one repeat)
-    proved, failed_at = False, 0           # failed_at: the newest failing run's place in the lineage
+    proved, failed_at = False, 0           # failed_at: the furthest place in the lineage any failing run was at
     for t in runs:
         if not (isinstance(t, dict) and isinstance(t.get("sha"), str) and t["sha"] in places):
             continue
         place = places[t["sha"]]
         if t.get("passed") is not True:
-            proved, failed_at = False, place   # a failing run withdraws every pass before it
+            proved, failed_at = False, max(failed_at, place)   # a failing run withdraws every pass before it
         elif isinstance(t.get("red"), str) and t["red"] and place >= failed_at:
-            proved = True                  # a pass naming a red, at or after the newest failure's place, proves
+            proved = True                  # a pass naming a red, at or after the furthest failure's place, proves
     return proved
 
 

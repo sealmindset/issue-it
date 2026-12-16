@@ -133,8 +133,9 @@ A **code-fix** also needs all of these:
     each run on this Mac for the commit it ran on; a passing run names the newest failing run at an earlier commit
     of the same line. The poll needs a passing run that names one, at the head the session pushed or a rebase of
     it the poll recorded; any push starts that again. A later failing run at that head withdraws the pass; a later
-    passing run there does not. A run during which the copy changed records nothing. Without it the fix waits for a
-    person, and no review session is woken for it.
+    passing run there does not. A pass at an older head of the line does not count once a run has failed at a newer
+    one. A run during which the copy changed records nothing. Without it the fix waits for a person, and no review
+    session is woken for it.
 
 While a revert (below) is pending, the poll merges nothing at all, documents included.
 

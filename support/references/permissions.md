@@ -127,10 +127,11 @@ turns it off. A session can't change it. With it on:
     change not committed (a file git does not ignore counts). It records each run for that issue on this Mac (the
     commit, passed or not, the commands, the time; the newest 20 are kept), and a passing run names the newest
     failing run at an earlier commit. A later failing run at the pushed head withdraws the pass; a later passing run
-    there does not. A run during which a file of the copy changed, even one put back before it ended, records nothing;
-    so does a run whose test command itself changes, touches or leaves a file git does not ignore. `ready` and the
-    merge of a code fix read those records (`low-risk.md`). It adds nothing a session could not already run: the
-    same commands are on its allow list. The check for a change during a run does not look at files inside a submodule.
+    there does not. A pass at an older head of the line does not count once a run has failed at a newer one. A run
+    during which a file of the copy changed, even one put back before it ended, records nothing; so does a run whose
+    test command itself changes, touches or leaves a file git does not ignore. `ready` and the merge of a code fix
+    read those records (`low-risk.md`). It adds nothing a session could not already run: the same commands are on
+    its allow list. The check for a change during a run does not look at files inside a submodule.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more
