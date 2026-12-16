@@ -9263,5 +9263,139 @@ class Proof(Base):
                       tests_paragraph)
 
 
+# The coordinator's line for Task 4, verbatim; {work} is the work folder as set, or as resolved (either is accepted).
+WORK_IN_CLAUDE = ("{repo}: FAILED: the work folder {work} is inside ~/.claude, where Claude Code refuses a session's "
+                  "edits when nobody can approve; nothing was woken. Point ISSUE_IT_WORK outside ~/.claude")
+
+
+class WorkOutsideClaude(Base):
+    """Task 4 (gap 2): Claude Code refuses a session's edits inside ~/.claude when nobody can approve, so a session
+    woken there stalls quietly. Before it makes a copy, the poll refuses a work folder (WORK, links resolved) that is
+    ~/.claude or inside it, as it refuses a missing checkout: no copy, no session, the events wait (cursor not moved,
+    nothing handled), exit 1, one FAILED line per repo. HOME here is a temporary folder reached through a link (as
+    /var/folders is on macOS), so the check has to resolve the home folder too."""
+
+    def setUp(self):
+        super().setUp()
+        real = self.t / "realhome"
+        (real / ".claude").mkdir(parents=True)              # a real user's ~/.claude exists
+        self.userhome = self.t / "userhome"
+        self.userhome.symlink_to(real, target_is_directory=True)
+        self.env["HOME"] = str(self.userhome)               # Path.home() in the poll: never the real home
+        self.env.pop("ISSUE_IT_WORK", None)
+
+    def watch(self, *numbers, repos=("rob/app",)):
+        if "rob/two" in repos:
+            self.add_repo("rob/two", "rob", "User", 101)
+        self.config({r: {} for r in repos})
+        for r in repos:
+            self.routes[f"GET repos/{r}/issues"] = [issue(n, "rob") for n in numbers]
+
+    def poll(self, work):
+        self.env["ISSUE_IT_WORK"] = str(work)
+        return self.run_it("poll")
+
+    def assert_refused(self, r, work, repos=("rob/app",)):
+        out = r.stdout + r.stderr
+        lines = r.stdout.splitlines()
+        for repo in repos:
+            said = {WORK_IN_CLAUDE.format(repo=repo, work=w) for w in (work, Path(work).resolve())}
+            self.assertEqual(len([x for x in lines if x in said]), 1, f"wanted one of {said} once in: {out}")
+            self.assertEqual(len([x for x in lines if x.startswith(f"{repo}: FAILED")]), 1, out)
+            self.assertFalse((Path(work) / repo.replace("/", "__")).exists(), f"a copy was made for {repo}: {out}")
+            self.assertEqual(self.cursor(repo), {"since": OLD, "handled": [], "labelled": []}, out)
+        self.assertEqual(r.returncode, 1, out)
+        self.assertEqual(self.batches(), [], out)                       # wake() writes the batch before claude
+        self.assertFalse(self.claude_calls.exists(), out)
+        self.assertEqual(list((self.home / "state").glob("*/session.json")), [], out)
+        self.assertEqual(self.log("wake"), [], out)
+
+    def assert_woke(self, r, work, numbers="3"):
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("FAILED", out)
+        self.assertNotIn("~/.claude", out)
+        self.assertIn("rob/app: woke a session (pid ", r.stdout)
+        [call] = self.wait_claude()
+        self.assertTrue(Path(call["cwd"]).resolve().is_relative_to(Path(work).resolve() / "rob__app"),
+                        f"{call['cwd']} is not under {work}")
+        self.assertEqual(call["numbers"], numbers)
+        self.assertIn("issue:3", self.cursor()["handled"])
+        self.assertNotEqual(self.cursor()["since"], OLD)
+
+    # Refused
+
+    def test_a_work_folder_inside_claude_wakes_nothing_and_the_events_wait(self):
+        work = self.userhome / ".claude" / "issue-it" / "work"     # not made yet: refused before it is made
+        self.watch(3, 4)                                            # two events, one line
+        self.assert_refused(self.poll(work), work)
+        self.assertFalse(work.exists())
+
+    def test_the_claude_folder_itself_is_refused(self):
+        work = self.userhome / ".claude"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+
+    def test_a_link_outside_claude_that_leads_inside_it_is_refused(self):
+        inside = self.userhome / ".claude" / "issue-it" / "work"
+        inside.mkdir(parents=True)
+        link = self.t / "elsewhere" / "work"
+        link.parent.mkdir()
+        link.symlink_to(inside, target_is_directory=True)
+        self.watch(3)
+        self.assert_refused(self.poll(link), link)
+        self.assertEqual(list(inside.iterdir()), [])
+
+    def test_each_repo_says_it_once_and_the_poll_goes_on_to_the_next_repo(self):
+        work = self.userhome / ".claude" / "issue-it" / "work"
+        self.watch(3, repos=("rob/app", "rob/two"))
+        self.assert_refused(self.poll(work), work, repos=("rob/app", "rob/two"))
+
+    # Not refused: wakes as today (controls)
+
+    def test_a_folder_beside_claude_whose_name_starts_the_same_wakes_as_today(self):
+        work = self.userhome / ".claudex" / "work"
+        self.watch(3)
+        self.assert_woke(self.poll(work), work)
+
+    def test_the_installs_own_layout_wakes_as_today(self):
+        # Data in ~/.claude/issue-it, copies in ~/.local/share/issue-it/work: only the work folder is checked.
+        self.home = self.userhome / ".claude" / "issue-it"
+        self.claude_calls = self.home / "claude-calls.jsonl"
+        self.env["ISSUE_IT_HOME"] = str(self.home)
+        work = self.userhome / ".local" / "share" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_woke(self.poll(work), work)
+
+    def test_a_link_inside_claude_that_leads_outside_it_wakes_as_today(self):
+        outside = self.userhome / ".local" / "share" / "issue-it" / "work"
+        outside.mkdir(parents=True)
+        link = self.userhome / ".claude" / "work"
+        link.symlink_to(outside, target_is_directory=True)
+        self.watch(3)
+        self.assert_woke(self.poll(link), outside)
+
+    # The events were not lost
+
+    def test_the_next_poll_after_the_folder_is_moved_out_wakes_the_events_that_waited(self):
+        inside = self.userhome / ".claude" / "issue-it" / "work"
+        outside = self.userhome / ".local" / "share" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(inside), inside)
+        self.assert_woke(self.poll(outside), outside)
+
+    # The page says why
+
+    def test_permissions_md_a_fresh_copy_says_a_wake_refuses_a_work_folder_inside_claude(self):
+        # Loose on purpose: the brief gives no exact words, only that the passage says why the work folder is
+        # outside ~/.claude and that a wake refuses one inside it.
+        text = (ROOT / "support" / "references" / "permissions.md").read_text()
+        either = text[text.index("## Either way"):]
+        start = either.index("- **A fresh copy.**")
+        passage = " ".join(either[start:either.index("\n- **", start + 1)].split())
+        self.assertIn("~/.claude", passage)
+        self.assertRegex(passage, r"\brefus(e|es|ed)\b")
+
+
 if __name__ == "__main__":
     unittest.main()
