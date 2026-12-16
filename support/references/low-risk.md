@@ -97,6 +97,8 @@ reads each one from GitHub or this Mac; no model judges any of them at merge tim
    not `stuck`.
 4. The session marked it ready (`issue.py ready`, refused outside `full`): its independent review (a separate
    subagent that did not write the fix) passed, and the project's own `CLAUDE.md` does not forbid the merge.
+   For a change with any file that is not a `.md`, `.markdown` or `.rst` document, `ready` is also refused
+   without the recorded test runs of rule 13.
    Publishing new commits clears it, and so does waking a session for that issue: whatever woke it may change the
    verdict. A change a trusted person asked for (a change request) is marked the same way and judged by the
    same rules: the script can't tell it from a bug fix, and since 0.11.0 it is not meant to.
@@ -126,13 +128,20 @@ A **code-fix** also needs all of these:
     carries it to the new head. A review session that ends without a verdict leaves the pull request for you,
     with a FAILED line.
 12. No earlier code fix on this repo is still being watched on the default branch: one at a time.
+13. Its tests were recorded failing before the fix and passing at the head the session pushed, or at GitHub's
+    rebase of that head. A session runs the repo's test commands through `issue.py test <repo> <n>`, which records
+    each run on this Mac for the commit it ran on; a passing run names the newest failing run at an earlier commit
+    of the same line. The poll needs a passing run that names one, at the head the session pushed or a rebase of
+    it the poll recorded; any push starts that again. Without it the fix waits for a person, and no review session
+    is woken for it.
 
 While a revert (below) is pending, the poll merges nothing at all, documents included.
 
 **What this is worth in full permission.** Code fixes merge only in `full` repos, where a fixing session runs with
 no limits as you. It could edit `~/.claude/issue-it/config.json` (`merge_code_fixes`, `test_checks`, the pause)
 or write a review record itself. So the switch, the named checks and the separate review are rules a session
-keeps, not walls. The walls are GitHub's: turn on branch protection for the default branch with your test checks
+keeps, not walls, and so are the recorded test runs (rule 13): a full session, or any test command, could write
+one. The walls are GitHub's: turn on branch protection for the default branch with your test checks
 **required**, and the poll can't merge past them (rule 9).
 
 It is squash-merged at the head it checked (GitHub refuses if the head moved since), its branch is deleted, and

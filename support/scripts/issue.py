@@ -32,9 +32,12 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py escalate <owner/repo> <n>               hand it to a person: post the brief (stdin), label needs-human,
                                                    assign escalate_to, stage stuck, queue a Teams message
   issue.py commit <owner/repo>                     commit what is staged, message on stdin (session copy only)
+  issue.py test <owner/repo> <n>                   run the repo's set test commands in the session copy and record
+                                                   the result for HEAD (exit 2: a command failed)
   issue.py push <owner/repo> <n> <words>           publish HEAD as a new branch issue-it/<n>-<words> (session copy only)
   issue.py pr <owner/repo> <n> <branch>            open the pull request; {"title", "body"} JSON on stdin
-  issue.py ready <owner/repo> <n>                  the independent review passed: the poll may merge it if low-risk
+  issue.py ready <owner/repo> <n>                  the independent review passed: the poll may merge it if low-risk;
+                                                   a change with any file but a document needs its recorded test runs
   issue.py review <owner/repo> <n> pass|fail       a review session's verdict on a code fix (reason on stdin)
   issue.py check-text                              text on stdin; exit 2 if it looks like it holds a secret
   issue.py problem list                            issues being worked, with their stage
@@ -56,6 +59,7 @@ import plistlib
 import shutil
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -149,6 +153,11 @@ SECRET_RE = re.compile(
 SESSION_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK")
 TEST_COMMAND_WARNING = "With a test command set, a session can run any code it writes. " \
                        "Restricted is only as safe as the text it reads."
+TEST_LIMIT = 30 * 60        # seconds each test command may run before it is stopped, with everything it started
+TESTS_KEPT = 20             # test runs kept per issue in prs.json, newest last
+SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")      # a full commit id, as git rev-parse prints it
+NPM_DEFAULT_TEST = 'echo "Error: no test specified" && exit 1'     # npm init's test script: it tests nothing
+CHECKOUT_READ = 1 << 20     # bytes read at most from a checkout file when suggesting a test command
 NUM_RE = re.compile(r"[0-9]{1,9}")      # ASCII digits only: "²".isdigit() is True and int("²") fails
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")     # ASCII letters and digits only, 1-100 characters
 MODEL_WARNING = ("No model is set: sessions use Claude Code's default model, which can change without notice. "
@@ -637,6 +646,56 @@ def resolve(repo, rc, login, notices=None):
 
 # --- watch, repos, trust, set ----------------------------------------------------------------------
 
+def checkout_text(p):
+    """A regular file's text from the owner's checkout (its first CHECKOUT_READ bytes), or None for anything else:
+    missing, a folder, a device, a pipe (opened without waiting, so a pipe named Makefile never hangs the command),
+    or unreadable. Read only to suggest a test command: nothing in it is run."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return None
+    try:
+        with open(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            return f.read(CHECKOUT_READ).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return None
+
+
+def suggest_tests(path):
+    """The test commands the owner's checkout at path suggests, in this order, each once: a pyproject.toml that
+    mentions pytest, or a setup.cfg with a [tool:pytest] section: python3 -m pytest; a package.json whose
+    scripts.test is not npm's default: npm test; a Makefile with a line starting test: make test. Only printed,
+    never set. A file it can't read or make sense of suggests nothing and never stops the command."""
+    if not path:
+        return []
+    d, found = Path(path), []
+    pyproject, setup_cfg = checkout_text(d / "pyproject.toml"), checkout_text(d / "setup.cfg")
+    if "pytest" in (pyproject or "").lower() or re.search(r"(?m)^[ \t]*\[tool:pytest\][ \t]*\r?$", setup_cfg or ""):
+        found.append("python3 -m pytest")
+    try:
+        script = json.loads(checkout_text(d / "package.json") or "null")["scripts"]["test"]
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        script = None
+    if isinstance(script, str) and script.strip() and script.strip() != NPM_DEFAULT_TEST:
+        found.append("npm test")
+    if re.search(r"(?m)^test:", checkout_text(d / "Makefile") or ""):
+        found.append("make test")
+    return found
+
+
+def say_no_test_command(repo, rc):
+    """A restricted repo with no test command: say so, with what the checkout suggests. Never sets one. A repo in
+    full permission, or with a test command, prints nothing. (A repo with no permission recorded is restricted.)"""
+    if rc.get("permission", "restricted") == "full" or rc.get("test_commands"):
+        return
+    found = suggest_tests(rc.get("path"))
+    allow = f'To allow one: issue.py set {repo} test_commands "<cmd>"'
+    print(f"{repo}: no test command is set, so a session here can't run the tests.")
+    print(f"Found in your checkout: {', '.join(found)}. {allow}" if found else f"None found in your checkout. {allow}")
+
+
 def cmd_watch(repo, path, flag, remote=None):
     print(STEER_LINE)
     cfg = config()
@@ -714,6 +773,7 @@ def cmd_watch(repo, path, flag, remote=None):
         fresh = {"handled": [], "labelled": []} | ({"host": host} if host != DEFAULT_HOST else {})
         write_json(cursor, (cur or fresh) | {"since": iso(now())})
     log("watch", repo)
+    say_no_test_command(repo, rc)      # before the watching line: the model line stays the only line after it
     where = "" if (name, host) == ("origin", DEFAULT_HOST) else f" through its {remote_words(name)} on {host}"
     print(f"watching {repo} at {p}{where}; owner trusted: {'yes' if owner_trusted else 'no'}; "
           f"permission: {rc.get('permission', 'restricted')}")
@@ -820,9 +880,12 @@ def cmd_set(repo, key, values, understood):
         print(f"{repo}: test commands: {', '.join(rc['test_commands']) or 'none'}")
         if rc["test_commands"]:
             print(TEST_COMMAND_WARNING)
+        else:
+            say_no_test_command(repo, rc)
     elif key == "permission" and values in (["restricted"], ["full"]):
         rc["permission"] = values[0]
         print(f"{repo}: permission {values[0]}")
+        say_no_test_command(repo, rc)
     elif key == "test_checks":
         if any(not v.strip() or "\n" in v for v in values):
             raise Refused("each test check is the name of one CI check, like \"tests\"")
@@ -1056,7 +1119,8 @@ GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git co
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
             "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
-               "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list")
+               "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list",
+               "test {r} *")     # runs only the set test commands, already allowed on their own (none: refused)
 LESSONS_ALLOW = ("search *", "add")
 SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
@@ -1348,6 +1412,26 @@ def tests_passed(rc, runs):
     return bool(names) and all(check_result(runs, x) == "success" for x in names)
 
 
+def lineage(rec):
+    """The commits its pull request's head has been, as this Mac knows them: the commit push published, then each of
+    GitHub's rebases of it the poll recorded, the last being the recorded head (rec's sha). A record with no lineage
+    (pushed before there was one), or one that does not end at its head, is its head alone."""
+    sha, lin = rec.get("sha"), rec.get("lineage")
+    if isinstance(lin, list) and lin and all(isinstance(x, str) for x in lin) and lin[-1] == sha:
+        return lin
+    return [sha] if isinstance(sha, str) and sha else []
+
+
+def test_proof(rec, head):
+    """The test proof a change with code needs before `ready` and before the poll merges a code fix: head is the
+    recorded head, and the issue's recorded test runs hold a passing one whose red names a failing run before it,
+    at the commit push published or one of GitHub's rebases of it. A record of any other shape is no proof."""
+    lin, runs = lineage(rec), rec.get("tests")
+    return bool(lin) and head == lin[-1] and isinstance(runs, list) and any(
+        isinstance(t, dict) and t.get("passed") is True and isinstance(t.get("red"), str) and bool(t["red"])
+        and t.get("sha") in lin for t in runs)
+
+
 FAILED_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 STALL_HOURS = 6
 
@@ -1387,11 +1471,14 @@ def merge_if_ready(repo, rc, p, issue_n, rec, dry, events):
         return None
     if kind == "code-fix" and (rc.get("merge_code_fixes") is not True or rc.get("code_merge_paused")
                                or not rc.get("test_commands") or not rc.get("test_checks")
+                               or not test_proof(rec, sha)
                                or any(m["state"] == "watching" for m in read_json(merged_file(repo), []))
                                or repo in REHEARSED_CODE_MERGES):
         return None                        # one code fix at a time: the last one must have passed on main first.
                                             # Under rehearsal, REHEARSED_CODE_MERGES stands in for a 'watching'
-                                            # record nothing wrote, so a second ready code fix is held the same way
+                                            # record nothing wrote, so a second ready code fix is held the same way.
+                                            # No recorded red-then-green test run (test_proof): it waits for a person,
+                                            # and no review session is woken for it
     if kind not in ("low-risk", "code-fix"):
         return None
     runs = all_green(repo, sha)
@@ -1500,7 +1587,8 @@ def keep_current(repo, rc, info, login, dry, waiting=frozenset()):
                         # GitHub's rebase replays the same change: a review of it carries over to the new head
                         review = ({"sha": new, "verdict": rec["review"]["verdict"]}
                                   if (rec.get("review") or {}).get("sha") == old else None)
-                        set_rec(repo, k, sha=new, redo=None, review=review)
+                        # and its test proof: the new head joins the lineage (one with none starts at the old head)
+                        set_rec(repo, k, sha=new, redo=None, review=review, lineage=lineage(rec) + [new])
                         log("rebased", repo, n)
                         print(f"{repo}: brought pull request #{n} up to date with {info['default_branch']}")
                         break
@@ -2438,6 +2526,165 @@ def cmd_commit(repo):
     return 0
 
 
+def copy_top(repo):
+    """The top folder of the session copy this runs in, or None. It must be one of this repo's copies (a folder right
+    under WORK/<owner>__<repo>, as fresh_copy makes them), so a git repo around the work folder (a home folder kept
+    in git, say) never counts as the copy."""
+    try:
+        top = Path(git("rev-parse", "--show-toplevel").strip()).resolve()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return top if top.parent == (WORK / slug(repo)).resolve() else None
+
+
+def member_issue(repo, n):
+    """A member's issue: the session was started for one (ISSUE_IT_MEMBER=1), or members.json records it. A
+    members.json that can't be read counts as recording it: the answer that runs nothing."""
+    if os.environ.get("ISSUE_IT_MEMBER") == "1":
+        return True
+    try:
+        rec = read_json(members_file(repo), {})
+    except (OSError, ValueError):
+        return True
+    return not isinstance(rec, dict) or str(n) in rec
+
+
+# One test command, run by its own small Python process that leads a new process group (issue.py starts it with
+# start_new_session), so the command and everything it starts share that group. Its stdin is a pipe only issue.py
+# holds: when issue.py goes away for any reason (the poll stops an over-time session with SIGKILL, a Bash call that
+# timed out), the pipe reaches its end and the whole group is killed, so no test command outlives the run that
+# started it. Run with -I: nothing in the copy (a planted subprocess.py, say) is imported by it. It kills only a
+# group it leads: started any other way, it stops just itself, never its caller's group.
+TEST_RUNNER = (       # os.read and os._exit: no buffered stdin a waiting thread holds at exit
+    "import os, signal, subprocess, sys, threading\n"
+    "def gone():\n"
+    "    while os.read(0, 1):\n"
+    "        pass\n"
+    "    if os.getpgrp() == os.getpid():\n"
+    "        os.killpg(0, signal.SIGKILL)\n"
+    "    os.kill(os.getpid(), signal.SIGKILL)\n"
+    "threading.Thread(target=gone, daemon=True).start()\n"
+    "code = subprocess.call(sys.argv[1], shell=True, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT)\n"
+    "os._exit(code if 0 <= code <= 255 else 1)\n")
+
+
+def stop_group(p):
+    """Stop a test command that ran past its limit, and everything it started (npm test or make test start others):
+    it leads its own process group, and the group is killed before the leader is reaped, so the id is still its."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def newest_red(top, runs, head):
+    """The newest failing run whose commit is a strict ancestor of head, by this copy's own git, or None. A commit
+    this copy lacks, or anything that is not a full commit id, is never one."""
+    for t in reversed(runs):
+        sha = t.get("sha") if isinstance(t, dict) else None
+        if not (isinstance(t, dict) and t.get("passed") is False and isinstance(sha, str) and SHA_RE.fullmatch(sha)
+                and sha != head):
+            continue
+        try:
+            r = subprocess.run(["git", "-C", str(top), "merge-base", "--is-ancestor", sha, head], capture_output=True,
+                               timeout=300)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0:
+            return sha
+    return None
+
+
+def cmd_test(repo, n):
+    """Run the repo's set test commands, exactly, one after another with the shell, at the top of this session's copy,
+    and record the result under the issue in prs.json for the commit it ran on. A passing run names the newest
+    failing run before it (red): that red-then-green is the proof `ready` and the poll's merge of a code fix need.
+    Exit 0: every command passed; 2: one failed or ran past its limit; 1: refused."""
+    check_scope(repo, n)
+    rc = watched(config(), repo)
+    in_copy(repo)
+    if member_issue(repo, n):
+        raise Refused(f"refused: #{n} was opened by a member, not a trusted person: its session runs no test command")
+    cmds = rc.get("test_commands")
+    if not (isinstance(cmds, list) and cmds and all(isinstance(c, str) and c.strip() for c in cmds)):
+        raise Refused(f"refused: no test command is set for {repo}, so the tests were not run here; say so in the "
+                      "pull request and the result")
+    top = copy_top(repo)
+    if top is None:
+        raise Refused(f"this runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
+    try:      # untracked files count, whatever the copy's git config says: the result must belong to a commit
+        dirty = git("-C", str(top), "status", "--porcelain", "--untracked-files=all").strip()
+        head = git("-C", str(top), "rev-parse", "--verify", "HEAD^{commit}").strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"FAILED to read the copy: {e}")
+        return 1
+    if dirty:
+        raise Refused("refused: commit first, so the result belongs to a commit")
+    passed = True
+    for c in cmds:
+        print(f"$ {c}", flush=True)
+        # Its own process group (TEST_RUNNER), so a command past its limit is stopped with everything it started. No
+        # Python __pycache__ folders: left in a copy without a .gitignore for them, they would refuse the next run.
+        try:
+            p = subprocess.Popen([sys.executable or "python3", "-I", "-c", TEST_RUNNER, c], cwd=top,
+                                 stdin=subprocess.PIPE, start_new_session=True,
+                                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        except OSError as e:
+            print(f"{c}: could not start: {e}", flush=True)
+            passed = False
+            continue
+        try:
+            code = p.wait(timeout=TEST_LIMIT)
+        except subprocess.TimeoutExpired:
+            stop_group(p)
+            print(f"{c}: stopped after 30 minutes", flush=True)
+            passed = False
+            continue
+        finally:
+            p.stdin.close()
+        print(f"{c}: {'passed' if code == 0 else f'failed (exit {code})'}", flush=True)
+        passed = passed and code == 0
+    try:
+        moved = git("-C", str(top), "rev-parse", "--verify", "HEAD^{commit}").strip() != head
+    except (OSError, subprocess.SubprocessError):
+        moved = True
+    if moved:
+        print(f"FAILED: the copy's HEAD moved while the tests ran, so the result belongs to no one commit; nothing "
+              f"was recorded for #{n}")
+        return 1
+    said = f"{repo}#{n}: the tests {'passed' if passed else 'failed'} at {head}"
+    if rehearsing():      # a local run: it ran, but nothing is recorded
+        print(said)
+        rehearsal_line(f"record the test run for #{n}")
+        return 0 if passed else 2
+    earlier = read_json(prs_file(repo), {})
+    earlier = earlier.get(str(n), {}) if isinstance(earlier, dict) else {}
+    earlier = earlier.get("tests") if isinstance(earlier, dict) else None
+    red = newest_red(top, earlier if isinstance(earlier, list) else [], head) if passed else None
+    with open(STATE / "problems.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        recs = read_json(prs_file(repo), {})
+        rec = recs.setdefault(str(n), {}) if isinstance(recs, dict) else None
+        if not isinstance(rec, dict):
+            print(f"FAILED: {prs_file(repo)} is not a record this script wrote; nothing was recorded for #{n}")
+            return 1
+        runs = rec.get("tests") if isinstance(rec.get("tests"), list) else []
+        rec["tests"] = (runs + [{"sha": head, "passed": passed, "commands": list(cmds), "at": time.time(),
+                                 "red": red}])[-TESTS_KEPT:]
+        write_json(prs_file(repo), recs)
+    log("test-passed" if passed else "test-failed", repo, n)
+    if passed and red:
+        said += f", after failing at {red}"
+    elif passed:
+        said += "; no failing run at an earlier commit is recorded, so this alone is not the proof a fix needs"
+    print(f"{said} (recorded)")
+    return 0 if passed else 2
+
+
 # Files that run on GitHub the moment a branch lands there, before anyone reads the pull request, with the
 # repo's own secrets. A session never publishes a change to one; the owner does that by hand.
 CI_PATH = re.compile(
@@ -2526,6 +2773,7 @@ def cmd_push(repo, n, words):
         recs = read_json(prs_file(repo), {})
         r = recs.setdefault(str(n), {})
         r.update(branch=branch, sha=sha)     # what this skill published: the poll rebases only a branch still here
+        r["lineage"] = [sha]                 # starts again at every push: test proof counts here or at a rebase of it
         r.pop("redo", None)
         r.pop("ready", None)                 # new commits need a new review before the poll may merge
         r.pop("review", None)
@@ -2744,6 +2992,40 @@ def merge_revert(repo, rc, info, m, dry):
     return None
 
 
+def change_has_code(repo, pushed):
+    """Whether this session's copy shows a change with any file that is not a document (.md, .markdown or .rst, as
+    ALLOW): the files `git diff --name-only origin/<default>...HEAD` names, and those up to the pushed head too when
+    the copy holds that commit. Raw names (-z) with renames off, so a code file renamed to a .md still counts. True
+    whenever it can't tell: not run inside one of this repo's copies, no such branch there, or git failing. GitHub
+    is asked only for the default branch; a failure there stops the command (FAILED)."""
+    try:
+        if not Path.cwd().resolve().is_relative_to((WORK / slug(repo)).resolve()):
+            return True
+    except OSError:
+        return True
+    top = copy_top(repo)
+    if top is None:
+        return True
+    base = f"origin/{gh(f'repos/{repo}')['default_branch']}"
+    tips = ["HEAD"]
+    if isinstance(pushed, str) and SHA_RE.fullmatch(pushed):
+        try:
+            held = subprocess.run(["git", "-C", str(top), "cat-file", "-e", f"{pushed}^{{commit}}"],
+                                  capture_output=True, timeout=300).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            held = False
+        if held:
+            tips.append(pushed)
+    names = []
+    for tip in tips:
+        try:
+            out = git("-C", str(top), "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", f"{base}...{tip}")
+        except (OSError, subprocess.SubprocessError):
+            return True
+        names += [x for x in out.split("\0") if x]
+    return any(not re.search(ALLOW, x.lower()) for x in names)
+
+
 def cmd_ready(repo, n):
     """The session's word that the independent review of what it pushed passed, and that the project's rules don't
     forbid merging it. The poll merges only on this, and only when everything in low-risk.md holds. Any later push
@@ -2754,12 +3036,25 @@ def cmd_ready(repo, n):
         raise Refused(f"refused: #{n} was opened by a member, not a trusted person: a trusted person merges it")
     if rc.get("permission") != "full":
         raise Refused("refused: only a session in full permission marks a pull request ready to merge")
+    no_proof = (f"refused: no recorded test run failing before the fix and passing at this commit; run issue.py test "
+                f"{repo} {n} on the commit with the test only, then on the fix")
+    rec = read_json(prs_file(repo), {}).get(str(n), {})
+    if not rec.get("pr") or not rec.get("sha"):
+        raise Refused(f"refused: #{n} has no pull request pushed and opened by this skill")
+    proved = test_proof(rec, rec["sha"])
+    if not proved and change_has_code(repo, rec["sha"]):
+        raise Refused(no_proof)
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         recs = read_json(prs_file(repo), {})
-        rec = recs.get(str(n), {})
-        if not rec.get("pr") or not rec.get("sha"):
+        fresh = recs.get(str(n), {})
+        if not fresh.get("pr") or not fresh.get("sha"):
             raise Refused(f"refused: #{n} has no pull request pushed and opened by this skill")
+        if fresh["sha"] != rec["sha"]:      # pushed again while this ran: what was checked is not what is there
+            raise Refused(f"refused: #{n}'s branch moved while this ran; run issue.py ready {repo} {n} again")
+        if proved and not test_proof(fresh, fresh["sha"]):
+            raise Refused(no_proof)
+        rec = fresh
         if rehearsing():
             rehearsal_line(f"mark #{n} (pull request #{rec['pr']}) ready to merge")
             return 0
@@ -3044,6 +3339,8 @@ def main(argv):
             return cmd_escalate(repo_arg(), num(1))
         if cmd == "commit" and len(rest) == 1:
             return cmd_commit(repo_arg())
+        if cmd == "test" and len(rest) == 2:
+            return cmd_test(repo_arg(), num(1))
         if cmd == "push" and len(rest) == 3:
             return cmd_push(repo_arg(), num(1), rest[2])
         if cmd == "pr" and len(rest) == 3:

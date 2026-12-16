@@ -89,9 +89,9 @@ turns it off. A session can't change it. With it on:
     confirm, ignore and undo;
   - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
     longer watched;
-  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `push`, `pr` and `lowrisk` refuse any repo but the
-    session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `push` and `pr`
-    refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
+  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `test`, `push`, `pr` and `lowrisk` refuse any repo
+    but the session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `test`,
+    `push` and `pr` refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
   - `lessons.py add` stores the session's repo, whatever the lesson says.
@@ -113,6 +113,14 @@ turns it off. A session can't change it. With it on:
   - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
     "Fixes #n" itself.
+  - `test` runs only inside a copy, and runs only the test commands you set for the repo, exactly as you set them,
+    one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is stopped,
+    with everything it started, and counts as failed. It is refused when no test command is set, for a member's
+    issue, and while the copy has a change not committed (a file git does not ignore counts). It records each run
+    for that issue on this Mac (the commit, passed or not, the commands, the time; the newest 20 are kept), and a
+    passing run names the newest failing run at an earlier commit. `ready` and the merge of a code fix read those
+    records (`low-risk.md`). It adds nothing a session could not already run: the same commands are on its allow
+    list.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more
@@ -173,8 +181,9 @@ Allowed:
   `git branch --show-current`, `git switch -c issue-it/...`, `git checkout -b issue-it/...`, and exactly
   `git fetch origin`;
 - `issue.py`, by its full path and with this repo written in: `thread <repo> ...`, `status <repo> ...`,
-  `ask <repo> ...`, `result <repo> ...`, `escalate <repo> ...`, `commit <repo>`, `push <repo> ...`,
-  `pr <repo> ...`, `lowrisk <repo> ...`, and `check-text` and `problem list`;
+  `ask <repo> ...`, `result <repo> ...`, `escalate <repo> ...`, `commit <repo>`, `test <repo> ...`,
+  `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`, and `check-text` and `problem list` (`test` runs
+  only the test commands below, and is refused with none set);
 - `lessons.py search ...` and `lessons.py add`;
 - the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments (none
   for a member's issue).
@@ -208,12 +217,12 @@ back.
 **With a test command set, a session can run any code it writes. Restricted is only as safe as the text it
 reads.** The session can change the tests before it runs them, and they run as you. That code can read your home
 folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change this
-skill's own settings and lessons in `~/.claude/issue-it/`. So "a session can't widen its own powers" and "a session
+skill's own settings, lessons and records (a recorded test run too) in `~/.claude/issue-it/`. So "a session can't widen its own powers" and "a session
 acts on its own repo and issues only" hold only for a restricted repo with no test command set.
 
 **In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
 bumps, not walls. That includes everything that lets a code fix merge: a full session could forge a review
-record or `ready` in `~/.claude/issue-it/state/`, or change `merge_code_fixes` and `test_checks` in
+record, a test run record or `ready` in `~/.claude/issue-it/state/`, or change `merge_code_fixes` and `test_checks` in
 `~/.claude/issue-it/config.json`. Only GitHub's own rules are walls: the poll merges only a `clean` pull request,
 so make your test checks **required** in the default branch's protection rules, and no merge gets past a red or
 missing one.
