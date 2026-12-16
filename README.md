@@ -235,8 +235,8 @@ run any real poll. Then go back to the wait for a running session to end, and ru
 turn the setting on. Once you have seen enough, set the setting back to what you want and turn the background
 check back on (`/issue-it on`).
 
-A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py`: it must not call
-`gh` or `git push` itself.
+A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py` and `lessons.py`: it
+must not call `gh` or `git push` itself.
 
 A rehearsal session cannot take a new fix past `ready`: `push` and `pr` record nothing under rehearsal, so the
 merge rehearsal above covers only pull requests already open on GitHub, not a fix the rehearsal session makes.

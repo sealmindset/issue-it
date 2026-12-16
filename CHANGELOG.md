@@ -37,10 +37,13 @@ inside `~/.claude` is refused.
   was merged after the stage was set ends `done`. One that was closed on GitHub, with no recorded pull request
   merged and none this skill opened for it still open, ends at the new closed stage `closed-by-person` (label
   `issue-it:closed-by-person`). A closed issue whose pull request from this skill is still open is being worked
-  again: it keeps its stage, and once that pull request merges it ends `done`. A stage set at or after the merge,
-  and an issue whose merged fix the check reverted or tried to revert, are left as they are.
-  This adds at most one GitHub read per such pull request, and none for one the visit already lists as open. A
-  failure in this step never stops a visit; `docs/DESIGN.md` ("Stages") says what such a failure skips.
+  again: it keeps its stage, and once that pull request merges it ends `done`; if that pull request is closed
+  without being merged instead, the issue ends `closed-by-person` once a check reads it still closed. A stage set
+  at or after the merge, and an issue whose merged fix the check reverted or tried to revert, are left as they are.
+  This adds at most one GitHub read per such pull request, and none for one the visit already lists as open; when
+  that read says it is closed and not merged and the visit's list of issues does not hold the issue, one read of
+  the issue too. A failure in this step never stops a visit; `docs/DESIGN.md` ("Stages") says what such a failure
+  skips.
 - New `issue.py test <owner/repo> <n>`, on a restricted session's allow list: it runs the repo's set test
   commands, exactly, in the session's copy, and records for that issue whether they passed at the commit it ran
   on (the newest 20 runs are kept). Each command may run 30 minutes; past that it is stopped and counts as
