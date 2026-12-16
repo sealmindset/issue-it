@@ -330,7 +330,7 @@ class TrustBoundary(Base):
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "issue.py" in a),
                          sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
                                  "escalate rob/app *", "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
-                                 "check-text", "problem list"]))
+                                 "check-text", "problem list", "test rob/app *"]))     # test: Task 3
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
         for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                   "Bash(git commit *)", "Bash(git branch -D *)", "Bash(git * --upload-pack*)"):
@@ -1336,9 +1336,11 @@ class KeepCurrent(Base):
         self.assertEqual(self.recs()["3"]["sha"], "abc")
 
     def test_the_redo_permission_ends_when_the_conflict_does(self):
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "redo": True}})
+        # lineage: what push records since Task 3, and the rebase appends GitHub's new head to it
+        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "redo": True, "lineage": ["abc"]}})
         self.run_it("poll")                                             # rebased cleanly after all
-        self.assertEqual(self.recs()["3"], {"pr": 7, "branch": "issue-it/3-fix", "sha": "def"})
+        self.assertEqual(self.recs()["3"], {"pr": 7, "branch": "issue-it/3-fix", "sha": "def",
+                                            "lineage": ["abc", "def"]})
         self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "redo": True}})
         self.set_route("GET repos/rob/app/compare/main...abc", {"behind_by": 0, "base_commit": {"sha": "m1"}})
         self.run_it("poll")                                             # current again
@@ -1436,7 +1438,8 @@ class KeepCurrent(Base):
         r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(remote(), head())
-        self.assertEqual(self.recs()["3"], {"branch": "issue-it/3-fix", "sha": head()})   # once only
+        self.assertEqual(self.recs()["3"], {"branch": "issue-it/3-fix", "sha": head(),
+                                            "lineage": [head()]})   # once only; every push starts lineage (Task 3)
         # someone else pushes to the branch after a conflict: the lease refuses
         sh("git", "-C", str(self.t / "origin.git"), "update-ref", "refs/heads/issue-it/3-fix", first)
         recs = self.recs()
@@ -1581,15 +1584,16 @@ class KeepCurrent(Base):
         self.recs({})
         cwd, env = self.woken_copy(3), self.sess(3)
         self.recs({"4": {"branch": "issue-it/4-x", "sha": "abc"}, "3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}})
-        r = self.run_it("ready", "rob/app", "3", env=self.sess(3))
+        # ready reads the copy's change since Task 3, so it runs where a session runs it: in its copy (no change yet)
+        r = self.run_it("ready", "rob/app", "3", env=self.sess(3), cwd=cwd)
         self.assertEqual(r.returncode, 1)                                            # restricted: never ready
         self.assertIn("full permission", r.stderr)
         cfg = json.loads((self.home / "config.json").read_text())
         cfg["repos"]["rob/app"]["permission"] = "full"
         (self.home / "config.json").write_text(json.dumps(cfg))
-        self.assertEqual(self.run_it("ready", "rob/app", "4", env=self.sess(4)).returncode, 1)   # no pull request
-        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(4)).returncode, 1)   # not its issue
-        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(3)).returncode, 0)
+        self.assertEqual(self.run_it("ready", "rob/app", "4", env=self.sess(4), cwd=cwd).returncode, 1)   # no pull request
+        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(4), cwd=cwd).returncode, 1)   # not its issue
+        self.assertEqual(self.run_it("ready", "rob/app", "3", env=self.sess(3), cwd=cwd).returncode, 0)
         self.assertIs(self.recs()["3"]["ready"], True)
         self.recs({})
         (cwd / "a.txt").write_text("fix\n")
@@ -1619,6 +1623,15 @@ def changed(name, added=(), removed=0, status="modified"):
 
 
 FIX = [changed("src/app.py", ["    return total + 1"]), changed("tests/test_app.py", ["    assert app.total() == 2"])]
+
+
+def proved(rec, red="feed0" * 8, commands=("python3 -m unittest",)):
+    """rec with the test proof a code fix needs before it is marked ready or merged (Task 3: "Existing tests that merge
+    or mark ready a code fix must gain proof records in their fixtures"): the lineage push records for its head, a
+    failing run at a commit before the fix, and a passing run at the pushed head whose red names that commit."""
+    return {**rec, "lineage": [rec["sha"]], "tests": [
+        {"sha": red, "passed": False, "commands": list(commands), "at": 1765000000, "red": None},
+        {"sha": rec["sha"], "passed": True, "commands": list(commands), "at": 1765000060, "red": red}]}
 
 
 class CodeFix(Base):
@@ -1735,8 +1748,8 @@ class CodeFix(Base):
     def ready(self, **extra):
         self.config({"rob/app": {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
                                  "test_commands": ["python3 -m unittest"], "test_checks": ["tests"], **extra}})
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
-                         "review": {"sha": "abc", "verdict": "pass"}}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                                "review": {"sha": "abc", "verdict": "pass"}})})
         self.routes.update({
             "GET repos/rob/app/pulls": [self.pr()], "GET repos/rob/app/pulls/comments": [],
             "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
@@ -1788,11 +1801,11 @@ class CodeFix(Base):
             "no test checks named": dict(extra={"test_checks": []}),
             "only a non-test check": dict(routes={"GET repos/rob/app/commits/abc/check-runs": only_guardian}),
             "the test check skipped": dict(routes={"GET repos/rob/app/commits/abc/check-runs": skipped}),
-            "not reviewed": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}),
-            "review failed": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
-                                       "review": {"sha": "abc", "verdict": "fail"}}),
-            "review of another commit": dict(rec={"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
-                                                  "review": {"sha": "old", "verdict": "pass"}}),
+            "not reviewed": dict(rec=proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})),
+            "review failed": dict(rec=proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                                              "review": {"sha": "abc", "verdict": "fail"}})),
+            "review of another commit": dict(rec=proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc",
+                                                         "ready": True, "review": {"sha": "old", "verdict": "pass"}})),
             "an earlier code fix still unsettled": dict(merged=[{"issue": "2", "pr": 6, "sha": "m0", "state": "watching"}]),
             "restricted permission": dict(extra={"permission": "restricted"}),
             "a revert still pending": dict(merged=[{"issue": "2", "pr": 6, "sha": "m0", "state": "reverting"}]),
@@ -1843,7 +1856,7 @@ class CodeFix(Base):
         for args in (["test_commands", "python3 -m unittest"], ["test_checks", "tests"],
                      ["merge_code_fixes", "on", "--i-understand"]):
             self.assertEqual(self.run_it("set", "rob/app", *args).returncode, 0, args)
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         self.run_it("poll")
         [call] = self.wait_claude()
         self.assertIn("ISSUE_IT_REVIEW", call["env"])
@@ -1861,7 +1874,7 @@ class CodeFix(Base):
         (self.home / "state" / "rob__two" / "cursor.json").write_text(json.dumps({"since": OLD, "handled": [],
                                                                                  "labelled": []}))
         busy = live_session(self, "rob/two")
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         for _ in range(2):
             r = self.run_it("poll")
             self.assertIn("rob/app: 1 sessions are running, the most allowed at once; 1 event(s) wait for a free one",
@@ -1876,7 +1889,7 @@ class CodeFix(Base):
         self.assertEqual(self.merges(), [])
 
     def test_a_ready_green_code_fix_without_a_review_wakes_a_read_only_review_session(self):
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         self.run_it("poll")
         self.assertEqual(self.merges(), [])
         [b] = self.batches()
@@ -1945,7 +1958,7 @@ class CodeFix(Base):
         self.assertNotIn("review", self.recs()["3"])           # whatever woke it may change the fix
 
     def test_a_review_waits_while_other_events_wake_a_session(self):
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         self.routes["GET repos/rob/app/issues"] = [issue(9, "rob")]
         self.write_routes()
         self.run_it("poll")
@@ -2037,18 +2050,18 @@ class CodeFix(Base):
         self.assertIs(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["merge_code_fixes"], False)
 
     def test_a_review_is_asked_again_after_a_fixing_wake_cleared_it(self):
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         self.run_it("poll")
         self.wait_claude()
         (self.sd / "session.json").unlink(missing_ok=True)
         self.claude_calls.unlink()
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})   # as wake + ready leave it
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})   # as wake + ready leave it
         self.run_it("poll")
         self.wait_claude()
         self.assertEqual(len(self.batches()), 2)
 
     def test_a_review_session_that_ends_without_a_verdict_is_reported_and_not_retried(self):
-        self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
+        self.recs({"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})})
         self.run_it("poll")
         self.wait_claude()                                       # the stand-in records nothing
         self.claude_calls.unlink()
@@ -2516,7 +2529,7 @@ class Method(unittest.TestCase):
     def test_the_method_adds_no_new_command_or_permission(self):
         cmds = set(re.findall(r"`(?:issue|lessons)\.py ([a-z-]+)", self.work))
         self.assertLessEqual(cmds, {"status", "ask", "commit", "push", "pr", "ready", "result", "add", "search",
-                                    "escalate"})
+                                    "escalate", "test"})     # test: the Tests paragraph names it since Task 3
 
 
 def load_issue_py(name):
@@ -3110,7 +3123,7 @@ class Escalate(Base):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertIn("escalate {r} *", mod.ISSUE_ALLOW)
-        self.assertEqual(len(mod.ISSUE_ALLOW), 11)
+        self.assertEqual(len(mod.ISSUE_ALLOW), 12)             # 11, and test {r} * since Task 3
         self.assertIn("`escalate <repo> ...`", " ".join((ROOT / "support" / "references" / "permissions.md")
                                                         .read_text().split()))
 
@@ -3402,9 +3415,17 @@ class FullByDefault(Base):
 
     def test_setting_the_permission_either_way_is_one_plain_command(self):
         watch_fresh(self)
+        # Task 3: restricted with no test command also says so and what the checkout suggests (here, nothing)
+        no_tests = ("rob/app: no test command is set, so a session here can't run the tests. None found in your "
+                    'checkout. To allow one: issue.py set rob/app test_commands "<cmd>"')
         for permission in ("restricted", "full", "restricted"):
             r = self.run_it("set", "rob/app", "permission", permission)
-            self.assertEqual((r.returncode, r.stdout, self.rc()["permission"]),
+            out = r.stdout
+            if permission == "restricted":
+                flat, said = " ".join(out.split()), f"rob/app: permission {permission}"
+                self.assertIn(flat, (f"{said} {no_tests}", f"{no_tests} {said}"), out)
+                out = f"{said}\n"
+            self.assertEqual((r.returncode, out, self.rc()["permission"]),
                              (0, f"rob/app: permission {permission}\n", permission), r.stderr)
         before = (self.home / "config.json").read_bytes()
         r = self.run_it("set", "rob/app", "permission", "full", "--i-understand")     # the flag where it means nothing
@@ -5140,7 +5161,8 @@ class ManyIssuesInWords(unittest.TestCase):
                          {"status", "diff", "log", "show", "rev-parse", "add", "branch", "switch", "checkout", "fetch"})
         self.assertEqual(set(mod.ISSUE_ALLOW), {"thread {r} *", "status {r} *", "ask {r} *", "result {r} *",
                                                 "escalate {r} *", "commit {r}", "push {r} *", "pr {r} *",
-                                                "lowrisk {r} *", "check-text", "problem list"})
+                                                "lowrisk {r} *", "check-text", "problem list",
+                                                "test {r} *"})                     # test: Task 3, not this feature
 
     def test_the_description_names_the_member_exception(self):
         description = self.text.split("description:", 1)[1].split("\n", 1)[0]
@@ -5313,7 +5335,7 @@ class Rehearse(Base):
     def real_review(self, **sess):
         """A code fix waiting for its review, and the record of a real (not rehearsal) review session for it that
         ended with no verdict, as adversarial round 1 found it. A value None drops that key from the record."""
-        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        rec = proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})     # proved: Task 3
         self.code_fix(rec)
         record = {"pid": 999999, "proc_start": "Thu Jan  1 00:00:00 1970", "started": time.time() - 60,
                   "copy": "/x", "sid": "s1", "review": True, "review_shas": {"3": "abc"}, "rehearsal": False} | sess
@@ -5498,8 +5520,9 @@ class Rehearse(Base):
         """The lines, with the text after `FAILED: JSONDecodeError` left out."""
         return [re.sub(r"(FAILED: JSONDecodeError):.*", r"\1", x) for x in lines]
 
-    REC7 = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True, "review": {"sha": "abc", "verdict": "pass"}}
-    REC8 = {"pr": 8, "branch": "issue-it/4-fix", "sha": "def", "ready": True}         # ready, no review yet
+    REC7 = proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                   "review": {"sha": "abc", "verdict": "pass"}})                   # proved: Task 3
+    REC8 = proved({"pr": 8, "branch": "issue-it/4-fix", "sha": "def", "ready": True})  # ready, no review yet
     REVIEWED8 = {**REC8, "review": {"sha": "def", "verdict": "pass"}}
 
     def two_fixes(self, rec8):
@@ -5631,7 +5654,7 @@ class Rehearse(Base):
         self.assertEqual(self.origin_refs(), ["refs/heads/main", "refs/heads/push"])
 
     def test_a_review_session_a_rehearsal_wakes_is_told_too(self):
-        self.code_fix({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})
+        self.code_fix(proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}))   # proved: Task 3
         r = self.run_it("poll", "--rehearse")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         [call] = self.wait_claude()
@@ -5727,7 +5750,7 @@ class Rehearse(Base):
                         busy.wait()
 
     def test_a_rehearsed_review_that_ends_records_no_verdict_and_the_next_real_poll_asks_again(self):
-        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}
+        rec = proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})     # proved: Task 3
         self.code_fix(rec)
         r = self.run_it("poll", "--rehearse")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -6050,16 +6073,18 @@ class Rehearse(Base):
 
     def test_ready_marks_nothing(self):
         rec = {"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}}
+        cwd = self.woken_copy(3)            # ready reads the copy's change since Task 3: run it in one, with no change
+        self.fresh_calls()
         self.config({"rob/app": {}})
         self.recs(rec)
         env = self.reh(self.sess(3))
-        r = self.run_it("ready", "rob/app", "3", env=env)
+        r = self.run_it("ready", "rob/app", "3", env=env, cwd=cwd)
         self.assertEqual(r.returncode, 1)                               # restricted: refused as normal, first
         self.assertIn("full permission", r.stderr)
         self.quiet(r)
         self.config({"rob/app": {"permission": "full"}})
         self.recs(rec)
-        r = self.run_it("ready", "rob/app", "3", env=env)
+        r = self.run_it("ready", "rob/app", "3", env=env, cwd=cwd)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.said(r, r"\b[37]\b")
         self.assertEqual(self.recs(), rec)
@@ -6209,8 +6234,8 @@ class Rehearse(Base):
                       [c["path"] for c in self.calls() if c["method"] == "DELETE"])
 
     def test_a_code_fix_merge_is_rehearsed_and_nothing_is_watched_on_main(self):
-        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
-               "review": {"sha": "abc", "verdict": "pass"}}
+        rec = proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                      "review": {"sha": "abc", "verdict": "pass"}})                    # proved: Task 3
         self.code_fix(rec)
         r = self.run_it("poll", "--rehearse")
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -7901,9 +7926,9 @@ class TrueStages(Base):
                                  **({"merge_code_fixes": True, "test_commands": ["python3 -m unittest"],
                                      "test_checks": ["tests"]} if code else {})}})
         self.at(3, "fix-ready")
-        (self.sd / "prs.json").write_text(json.dumps({"3": {
-            "pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
-            **({"review": {"sha": "abc", "verdict": "pass"}} if code else {})}}))
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+               **({"review": {"sha": "abc", "verdict": "pass"}} if code else {})}
+        (self.sd / "prs.json").write_text(json.dumps({"3": proved(rec) if code else rec}))     # proved: Task 3
         runs = ([{"name": "tests", "status": "completed", "conclusion": "success"}] if code else
                 [{"name": "ci", "status": "completed", "conclusion": "success"},
                  {"name": "lint", "status": "completed", "conclusion": "skipped"}])
@@ -7966,6 +7991,522 @@ class TrueStages(Base):
 
     def test_a_rehearsal_or_dry_run_that_would_merge_a_code_fix_never_says_its_issue_was_closed_by_a_person(self):
         self.a_rehearsal_or_dry_run_that_would_merge_ends_no_stage("code-fix")     # "the same happens for a code fix"
+
+
+PYTEST_PROJECT = '[project]\nname = "app"\n\n[tool.pytest.ini_options]\naddopts = "-q"\n'
+PYTEST_DEPENDENCY = '[project]\nname = "app"\n\n[project.optional-dependencies]\ntest = ["pytest>=7"]\n'
+PLAIN_PROJECT = '[project]\nname = "app"\nversion = "1.0"\n'
+SETUP_PYTEST = "[metadata]\nname = app\n\n[tool:pytest]\naddopts = -q\n"
+SETUP_NO_SECTION = "[metadata]\nname = app\n\n[options]\ntests_require = pytest\n"
+NPM_OWN_TEST = json.dumps({"name": "app", "scripts": {"test": "jest"}})
+NPM_DEFAULT_TEST = json.dumps({"name": "app", "scripts": {"test": 'echo "Error: no test specified" && exit 1'}})
+NPM_NO_TEST = json.dumps({"name": "app", "scripts": {"build": "tsc"}})
+MAKE_TEST = "all: build\n\nbuild:\n\tcc app.c\n\ntest: build\n\t./run-tests\n"
+MAKE_NO_TEST = "tests:\n\t./run\n\ntest-all:\n\techo test: all\n"
+
+
+class Proof(Base):
+    """Task 3: tests can run, and a merge needs proof they did. A restricted repo with no test command says so and
+    suggests what its checkout holds, never setting one; `issue.py test <repo> <n>` runs the set commands in the
+    session's copy and records each run under the issue in prs.json; push starts a lineage and the poll's rebase
+    extends it; `ready`, for a change with any file but a document, and the poll's merge of a code fix need a passing
+    run whose red names a failing one before it, at the pushed head or GitHub's rebase of it."""
+
+    NO_TEST = "{repo}: no test command is set, so a session here can't run the tests."
+    ALLOW = 'To allow one: issue.py set {repo} test_commands "<cmd>"'
+    NO_CMD = ("refused: no test command is set for {repo}, so the tests were not run here; say so in the pull request "
+              "and the result")
+    DIRTY = "refused: commit first, so the result belongs to a commit"
+    NO_PROOF = ("refused: no recorded test run failing before the fix and passing at this commit; run issue.py test "
+                "{repo} {n} on the commit with the test only, then on the fix")
+    KEYS = {"sha", "passed", "commands", "at", "red"}
+    CMD = "python3 -m unittest"
+
+    # --- helpers ---
+
+    def rc(self):
+        return json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]
+
+    def recs(self, data=None):
+        f = self.home / "state" / "rob__app" / "prs.json"
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def runs(self, n=3):
+        return self.recs().get(str(n), {}).get("tests", [])
+
+    def writes(self):
+        return [c for c in self.calls() if c["method"] != "GET"]
+
+    def merges(self):
+        return [c for c in self.calls() if c["method"] == "PUT" and c["path"].endswith("/merge")]
+
+    def found(self, out, repo="rob/app"):
+        """What a run printed about tests: the commands it found in the checkout, in its order ([] for none found), or
+        None when it printed nothing of it. Whatever it printed is the brief's words, whole, said once (one line or
+        two: the brief says "then")."""
+        flat = " ".join(out.split())
+        head = self.NO_TEST.format(repo=repo)
+        if "no test command is set" not in flat and "in your checkout" not in flat:
+            return None
+        self.assertEqual(flat.count(head), 1, out)
+        m = re.search(re.escape(head) + r" (?:Found in your checkout: (.+?)\.|None found in your checkout\.) "
+                      + re.escape(self.ALLOW.format(repo=repo)), flat)
+        self.assertTrue(m, out)
+        return m.group(1).split(", ") if m.group(1) else []
+
+    def checkout_holds(self, files):
+        """The owner's checkout (the repo's path) holds these files and README.md, and none of the others."""
+        for name in ("pyproject.toml", "setup.cfg", "package.json", "Makefile"):
+            (self.checkout / name).unlink(missing_ok=True)
+        for name, text in files.items():
+            (self.checkout / name).write_text(text)
+
+    def session_copy(self, *numbers, **rc):
+        """rob/app watched with these settings, and a session woken for the first of numbers (3 by default): returns
+        its copy and the environment wake() gives a session for all of numbers. The call record starts empty."""
+        numbers = numbers or (3,)
+        self.config({"rob/app": rc})
+        self.routes["GET repos/rob/app/issues"] = [issue(numbers[0], "rob")]
+        self.write_routes()
+        before = len(self.claude_calls.read_text().splitlines()) if self.claude_calls.exists() else 0
+        self.run_it("poll")
+        cwd = Path(self.wait_claude(before + 1)[-1]["cwd"])
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        return cwd, self.sess(*numbers)
+
+    def head(self, cwd):
+        return subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, cwd, env, *names, text="x\n"):
+        """Commit these files in the copy the way a session does (issue.py commit); returns the new HEAD."""
+        for name in names:
+            (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / name).write_text(text)
+            sh("git", "add", name, cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin=f"add {', '.join(names)}", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.head(cwd)
+
+    def run_tests(self, cwd, env, n=3):
+        return self.run_it("test", "rob/app", str(n), cwd=cwd, env=env)
+
+    def assert_run(self, run, sha, passed, red, commands):
+        """One recorded run, in the brief's shape exactly: {sha, passed, commands, at (seconds), red}."""
+        self.assertEqual(set(run), self.KEYS, run)
+        self.assertEqual((run["sha"], run["passed"], run["commands"], run["red"]), (sha, passed, commands, red), run)
+        self.assertIsInstance(run["at"], (int, float), run)
+        self.assertNotIsInstance(run["at"], bool, run)
+        self.assertLess(abs(time.time() - run["at"]), 120, run)
+
+    def run_record(self, sha, passed, red):
+        return {"sha": sha, "passed": passed, "commands": [self.CMD], "at": 1765000000, "red": red}
+
+    def pr(self, head):
+        return {"number": 7, "node_id": "PR_7", "user": user("rob"), "body": f"Fixes #3\n\n{MARK}", "state": "open",
+                "head": {"sha": head, "ref": "issue-it/3-fix", "repo": {"full_name": "rob/app"}},
+                "base": {"ref": "main"}, "html_url": "https://github.com/rob/app/pull/7"}
+
+    def code_fix_at(self, head):
+        """Routes for its own pull request #7 (issue #3) as a small tested code fix at head: current with main,
+        clean, its test check green."""
+        self.routes.update({
+            "GET repos/rob/app/pulls": [self.pr(head)], "GET repos/rob/app/pulls/comments": [],
+            f"GET repos/rob/app/compare/main...{head}": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": head}},
+            "GET repos/rob/app/pulls/7/files": FIX,
+            f"GET repos/rob/app/commits/{head}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"}]},
+            f"GET repos/rob/app/commits/{head}/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/7/merge": {"merged": True, "sha": "merged1"},
+            "GET repos/rob/app/commits/merged1/check-runs": {"check_runs": []},
+            "GET repos/rob/app/issues/3/labels": []})
+        self.write_routes()
+
+    def code_fix_scene(self, rec, head="abc"):
+        """rob/app merges code fixes; prs.json holds rec for issue #3; #7 is a code fix at head (code_fix_at)."""
+        self.config({"rob/app": {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
+                                 "test_commands": [self.CMD], "test_checks": ["tests"]}})
+        self.recs({"3": rec})
+        (self.home / "state" / "rob__app" / "merged.json").unlink(missing_ok=True)
+        self.code_fix_at(head)
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+
+    def settle(self):
+        """A session a poll woke must exit, or the next poll finds the repo busy."""
+        if self.claude_calls.exists():
+            self.wait_claude()
+            self.claude_calls.unlink()
+
+    # --- (a) a restricted repo with no test command says so and suggests what the checkout holds ---
+
+    def test_detection_reads_the_checkout_in_the_briefs_order_and_lists_every_one_found(self):
+        cases = {
+            "pyproject.toml with a pytest section": ({"pyproject.toml": PYTEST_PROJECT}, ["python3 -m pytest"]),
+            "pyproject.toml naming pytest as a dependency": ({"pyproject.toml": PYTEST_DEPENDENCY},
+                                                             ["python3 -m pytest"]),
+            "pyproject.toml that never mentions pytest": ({"pyproject.toml": PLAIN_PROJECT}, []),
+            "setup.cfg with a [tool:pytest] section": ({"setup.cfg": SETUP_PYTEST}, ["python3 -m pytest"]),
+            "setup.cfg naming pytest with no [tool:pytest] section": ({"setup.cfg": SETUP_NO_SECTION}, []),
+            "both pytest files: suggested once": ({"pyproject.toml": PYTEST_PROJECT, "setup.cfg": SETUP_PYTEST},
+                                                  ["python3 -m pytest"]),
+            "package.json with its own test script": ({"package.json": NPM_OWN_TEST}, ["npm test"]),
+            "package.json with npm's default test script": ({"package.json": NPM_DEFAULT_TEST}, []),
+            "package.json with no test script": ({"package.json": NPM_NO_TEST}, []),
+            "Makefile with a line starting test:": ({"Makefile": MAKE_TEST}, ["make test"]),
+            "Makefile with no line starting test:": ({"Makefile": MAKE_NO_TEST}, []),
+            "all three, in the brief's order": ({"Makefile": MAKE_TEST, "package.json": NPM_OWN_TEST,
+                                                 "setup.cfg": SETUP_PYTEST},
+                                                ["python3 -m pytest", "npm test", "make test"]),
+            "nothing to suggest": ({}, []),
+        }
+        for why, (files, want) in cases.items():
+            with self.subTest(why=why):
+                self.config({"rob/app": {}})                    # restricted, no test command
+                self.checkout_holds(files)
+                r = self.run_it("set", "rob/app", "permission", "restricted")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.found(r.stdout), want, r.stdout)
+                self.assertEqual((self.rc()["permission"], self.rc()["test_commands"]), ("restricted", []))
+
+    def test_watch_and_both_sets_say_it_only_for_a_restricted_repo_with_no_test_command_and_never_set_one(self):
+        self.checkout_holds({"pyproject.toml": PYTEST_PROJECT, "package.json": NPM_OWN_TEST})
+        said = (({"permission": "restricted"}, ["watch", "rob/app", str(self.checkout)]),
+                ({"permission": "full"}, ["set", "rob/app", "permission", "restricted"]),
+                ({"permission": "restricted", "test_commands": ["make check"]}, ["set", "rob/app", "test_commands"]))
+        for extra, args in said:
+            with self.subTest(said=args):
+                self.config({"rob/app": extra})
+                r = self.run_it(*args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)        # watch too: exit 0
+                self.assertEqual(self.found(r.stdout), ["python3 -m pytest", "npm test"], r.stdout)
+                self.assertEqual((self.rc()["permission"], self.rc()["test_commands"]), ("restricted", []))
+        quiet = (({"permission": "full"}, ["watch", "rob/app", str(self.checkout)]),
+                 ({"permission": "full"}, ["set", "rob/app", "test_commands"]),
+                 ({"permission": "full"}, ["set", "rob/app", "permission", "full"]),
+                 ({"permission": "restricted", "test_commands": ["make check"]}, ["watch", "rob/app", str(self.checkout)]),
+                 ({"permission": "full", "test_commands": ["make check"]}, ["set", "rob/app", "permission", "restricted"]),
+                 ({}, ["set", "rob/app", "test_commands", "python3 -m pytest"]),
+                 ({}, ["set", "rob/app", "test_checks", "tests"]))
+        for extra, args in quiet:
+            with self.subTest(quiet=(extra, args)):
+                self.config({"rob/app": extra})
+                r = self.run_it(*args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIsNone(self.found(r.stdout), r.stdout)
+        self.assertIsNone(self.found(watch_fresh(self)))         # a new watch starts in full: none of this
+
+    def test_a_checkout_file_it_cannot_read_never_stops_the_setting_or_the_other_suggestions(self):
+        for bad in ("{not json", json.dumps({"scripts": "jest"}), json.dumps(["test"])):
+            with self.subTest(bad=bad):
+                self.config({"rob/app": {}})
+                self.checkout_holds({"package.json": bad, "Makefile": MAKE_TEST})
+                r = self.run_it("set", "rob/app", "permission", "restricted")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(self.found(r.stdout), ["make test"], r.stdout)
+                self.assertEqual(self.rc()["permission"], "restricted")
+
+    # --- (b) issue.py test <repo> <n> ---
+
+    def test_test_runs_each_set_command_in_the_copy_prints_their_output_and_records_the_run(self):
+        log = self.t / "ran.log"
+        cmds = [f"pwd >> '{log}'", "echo OUTPUT-OF-THE-SECOND", "grep -q fixed app.txt"]
+        cwd, env = self.session_copy(3, test_commands=cmds)
+        test_only = self.commit(cwd, env, "tests/test_app.txt", text="expects fixed\n")
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)                  # a command failed
+        self.assertIn("OUTPUT-OF-THE-SECOND", r.stdout)
+        self.assertEqual([Path(x).resolve() for x in log.read_text().splitlines()], [cwd.resolve()])   # in the copy
+        [red] = self.runs()
+        self.assert_run(red, test_only, False, None, cmds)
+        fix = self.commit(cwd, env, "app.txt", text="fixed\n")
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)                  # all passed
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+        first, green = self.runs()                                            # newest last
+        self.assertEqual(first, red)
+        self.assert_run(green, fix, True, test_only, cmds)
+        self.assertEqual(set(self.recs()["3"]), {"tests"})                     # a run records nothing else
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+
+    def test_red_is_the_newest_failing_run_at_a_strict_ancestor_of_the_head(self):
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env = self.session_copy(3, test_commands=[f"test ! -e '{flag}'"])
+        flag.touch()
+        a = self.commit(cwd, env, "a.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)
+        b = self.commit(cwd, env, "b.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)
+        flag.unlink()
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        self.assertEqual(self.runs()[-1]["red"], a)            # b failed too, but b is the head: not a strict ancestor
+        c = self.commit(cwd, env, "c.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        self.assertEqual(self.runs()[-1]["red"], b)            # the newest failing ancestor, not the oldest
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        flag.touch()
+        d = self.commit(cwd, env, "d.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)  # the newest failing run, on another line of commits
+        flag.unlink()
+        sh("git", "switch", "-q", "--detach", c, cwd=cwd)
+        f = self.commit(cwd, env, "f.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        self.assertEqual(self.runs()[-1]["red"], b)            # d is newer, but not an ancestor of f
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        g = self.commit(cwd, env, "g.txt")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        self.assertIsNone(self.runs()[-1]["red"])              # no failing run before it
+        self.assertEqual([(x["sha"], x["passed"]) for x in self.runs()],
+                         [(a, False), (b, False), (b, True), (c, True), (d, False), (f, True), (g, True)])
+        self.assertEqual([x["red"] for x in self.runs() if not x["passed"]], [None, None, None])
+
+    def test_at_most_20_runs_are_kept_newest_last_and_a_commit_this_copy_lacks_is_never_red(self):
+        cwd, env = self.session_copy(3, test_commands=["true"])
+        old = [{"sha": f"{i:040x}", "passed": i % 2 == 0, "commands": ["true"], "at": 1765000000 + i, "red": None}
+               for i in range(1, 21)]                           # the failing ones name commits this copy never had
+        self.recs({"3": {"tests": old}})
+        x = self.commit(cwd, env, "x.txt")
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        runs = self.runs()
+        self.assertEqual(len(runs), 20)
+        self.assertEqual(runs[:-1], old[1:])                   # the oldest goes
+        self.assert_run(runs[-1], x, True, None, ["true"])
+
+    def test_test_is_refused_outside_its_scope_for_a_member_and_with_changes_not_committed(self):
+        log = self.t / "ran.log"
+        cwd, env = self.session_copy(3, test_commands=[f"echo ran >> '{log}'"])
+        self.commit(cwd, env, "a.txt")
+        refused = [("outside a session copy", ["test", "rob/app", "3"], dict(cwd=self.checkout, env=env)),
+                   ("not this session's issue", ["test", "rob/app", "3"], dict(cwd=cwd, env=self.sess(4))),
+                   ("another repo", ["test", "rob/two", "3"], dict(cwd=cwd, env=env)),
+                   ("a word after the number", ["test", "rob/app", "3", "rm -rf ."], dict(cwd=cwd, env=env)),
+                   ("a flag", ["test", "rob/app", "3", "--all"], dict(cwd=cwd, env=env)),
+                   ("a member's session", ["test", "rob/app", "3"], dict(cwd=cwd, env=dict(env, ISSUE_IT_MEMBER="1")))]
+        for why, args, kw in refused:
+            with self.subTest(why=why):
+                r = self.run_it(*args, **kw)
+                self.assertEqual(r.returncode, 1, (why, r.stdout, r.stderr))
+                self.assertNotIn("Traceback", r.stderr)
+        members = self.home / "state" / "rob__app" / "members.json"
+        members.write_text(json.dumps({"3": {"login": "pal", "id": 8}}))      # a member's issue, by its record
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        members.unlink()
+        (cwd / "README.md").write_text("changed, not committed\n")
+        r = self.run_tests(cwd, env)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, self.DIRTY), r.stdout)
+        sh("git", "checkout", "-q", "--", "README.md", cwd=cwd)
+        (cwd / "new.txt").write_text("staged, not committed\n")
+        sh("git", "add", "new.txt", cwd=cwd)
+        r = self.run_tests(cwd, env)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, self.DIRTY), r.stdout)
+        sh("git", "rm", "-q", "--cached", "new.txt", cwd=cwd)
+        (cwd / "new.txt").unlink()
+        self.assertFalse(log.exists())                          # no refused run ran anything
+        self.assertEqual(self.runs(), [])                      # or recorded anything
+        for permission in ("restricted", "full"):
+            with self.subTest(no_test_command=permission):
+                cfg = json.loads((self.home / "config.json").read_text())
+                cfg["repos"]["rob/app"].update(permission=permission, test_commands=[])
+                (self.home / "config.json").write_text(json.dumps(cfg))
+                r = self.run_tests(cwd, env)
+                self.assertEqual((r.returncode, r.stderr.strip()), (1, self.NO_CMD.format(repo="rob/app")), r.stdout)
+                self.assertEqual(self.runs(), [])
+        self.assertEqual(self.writes(), [])
+
+    def test_under_rehearsal_test_refuses_first_then_runs_and_writes_nothing_to_github_or_a_remote(self):
+        log = self.t / "ran.log"
+        cwd, env = self.session_copy(3, test_commands=[f"echo ran >> '{log}'", "grep -q fixed app.txt"])
+        reh = dict(env, ISSUE_IT_REHEARSE="1")
+        (cwd / "README.md").write_text("changed, not committed\n")
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=reh)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, self.DIRTY), r.stdout)   # every refusal applies first
+        self.assertFalse(log.exists())
+        sh("git", "checkout", "-q", "--", "README.md", cwd=cwd)
+        self.commit(cwd, env, "tests/test_app.txt")
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=reh)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)                  # a local run: it still runs
+        self.assertEqual(log.read_text(), "ran\n")
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+
+    def test_a_restricted_session_may_run_test_on_its_own_repo_and_a_review_session_may_not(self):
+        mod = load_issue_py("issue_proof")
+        self.assertIn("test {r} *", mod.ISSUE_ALLOW)
+        argv = mod.claude_cmd("p", {}, {"permission": "restricted", "test_commands": ["npm test"]}, "rob/app")
+        allow = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
+        self.assertIn(f"Bash(python3 {mod.SCRIPTS}/issue.py test rob/app *)", allow)
+        review = mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app", review=True)
+        allow = review[review.index("--allowedTools") + 1:review.index("--disallowedTools")]
+        self.assertFalse([a for a in allow if "issue.py test" in a], allow)
+
+    # --- (c) lineage, ready and the merge ---
+
+    def test_push_starts_the_lineage_again_at_every_push_and_keeps_the_test_runs(self):
+        cwd, env = self.session_copy(3)
+        runs = [self.run_record("t" * 40, False, None)]
+        self.recs({"3": {"tests": runs}})                       # recorded before the first push, as a session does
+        a = self.commit(cwd, env, "a.txt")
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
+        rec = self.recs()["3"]
+        self.assertEqual((rec["sha"], rec.get("lineage"), rec["tests"]), (a, [a], runs))
+        rec["lineage"] = [a, "rebased1"]                       # as the poll leaves it after GitHub rebased it
+        self.recs({"3": rec})
+        b = self.commit(cwd, env, "b.txt")
+        self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
+        rec = self.recs()["3"]
+        self.assertEqual((rec["sha"], rec.get("lineage"), rec["tests"]), (b, [b], runs))
+
+    def test_the_polls_rebase_extends_the_lineage_and_a_proof_at_the_pushed_head_merges_the_rebase(self):
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+               "review": {"sha": "abc", "verdict": "pass"}, "lineage": ["pushed1", "abc"],    # rebased once already
+               "tests": [self.run_record("red1", False, None), self.run_record("pushed1", True, "red1")]}
+        self.code_fix_scene(rec)
+        self.routes.update({"GET repos/rob/app/compare/main...abc": {"behind_by": 1, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean",
+                                                          "head": {"sha": "def"}},
+                            "POST graphql": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "abc"}}}}})
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertIn("brought pull request #7 up to date", r.stdout)
+        rec = self.recs()["3"]
+        self.assertEqual((rec["sha"], rec.get("lineage")), ("def", ["pushed1", "abc", "def"]), r.stdout)
+        self.assertEqual(self.merges(), [])
+        self.code_fix_at("def")                                 # the next check: current at GitHub's new head
+        r = self.run_it("poll")
+        [m] = self.merges()
+        self.assertEqual(m["body"], {"merge_method": "squash", "sha": "def"}, r.stdout)
+
+    def test_the_poll_merges_a_code_fix_only_with_a_red_run_and_a_green_one_naming_it_at_its_head(self):
+        r0 = "red0" * 10
+        base = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True,
+                "review": {"sha": "abc", "verdict": "pass"}, "lineage": ["abc"]}
+        red, green = self.run_record(r0, False, None), self.run_record("abc", True, r0)
+        cases = {"no run recorded": [], "a red run only": [red],
+                 "a green run with no red before it": [self.run_record("abc", True, None)],
+                 "a red run, then a green one that names none": [red, self.run_record("abc", True, None)],
+                 "red, then green at an older head": [red, self.run_record("old", True, r0)],
+                 "red, then red again at the head": [red, self.run_record("abc", False, None)]}
+        for why, runs in cases.items():
+            with self.subTest(why=why):
+                self.code_fix_scene(dict(base, tests=runs))
+                for flag in ("--dry-run", "--rehearse"):        # a dry run and a rehearsal say what the real check does
+                    r = self.run_it("poll", flag)
+                    self.assertNotRegex(r.stdout, r"would merge pull request #7\b", (why, flag))
+                    self.settle()
+                r = self.run_it("poll")
+                self.assertEqual(self.merges(), [], (why, r.stdout))
+                self.assertNotIn("merged pull request #7", r.stdout, why)
+                self.settle()
+        self.code_fix_scene(dict(base, tests=[red, green]))
+        for flag, said in (("--dry-run", "rob/app: would merge pull request #7 (code-fix)"),
+                           ("--rehearse", "REHEARSAL: rob/app: would merge pull request #7 (code-fix")):
+            self.assertIn(said, self.run_it("poll", flag).stdout)
+        r = self.run_it("poll")
+        [m] = self.merges()
+        self.assertEqual(m["body"], {"merge_method": "squash", "sha": "abc"}, r.stdout)
+
+    def test_ready_needs_a_red_run_then_a_green_one_at_the_pushed_head_for_any_change_but_documents(self):
+        cwd, env = self.session_copy(3, 4, 5, 6, permission="full", test_commands=["grep -q fixed app.txt"])
+
+        def start():
+            sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+
+        def push(n):
+            r = self.run_it("push", "rob/app", str(n), "fix", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            recs = self.recs()
+            recs[str(n)]["pr"] = 70 + n                         # as issue.py pr records it
+            self.recs(recs)
+
+        def ready(n, environ=env):
+            return self.run_it("ready", "rob/app", str(n), cwd=cwd, env=environ)
+
+        def refused(n, environ=env):
+            r = ready(n, environ)
+            self.assertEqual((r.returncode, r.stderr.strip()), (1, self.NO_PROOF.format(repo="rob/app", n=n)), r.stdout)
+            self.assertNotIn("REHEARSAL", r.stdout + r.stderr)
+            self.assertNotIn("ready", self.recs()[str(n)])
+
+        def accepted(n):
+            r = ready(n)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIs(self.recs()[str(n)]["ready"], True)
+
+        # 3: the test and the fix in one commit, pushed with no run, then with a green run that names no red
+        start()
+        self.commit(cwd, env, "tests/test_app.txt", "app.txt", text="fixed\n")
+        push(3)
+        refused(3)
+        refused(3, dict(env, ISSUE_IT_REHEARSE="1"))            # a rehearsal refuses first, as normal
+        self.assertEqual(self.run_tests(cwd, env, 3).returncode, 0)
+        refused(3)
+        # 4: red at the test-only commit, the fix pushed with no run: refused; green at it: ready
+        start()
+        test_only = self.commit(cwd, env, "tests/test_app.txt", text="expects fixed\n")
+        self.assertEqual(self.run_tests(cwd, env, 4).returncode, 2)
+        self.commit(cwd, env, "app.txt", text="fixed\n")
+        push(4)
+        refused(4)
+        self.assertEqual(self.run_tests(cwd, env, 4).returncode, 0)
+        self.assertEqual(self.runs(4)[-1]["red"], test_only)
+        accepted(4)
+        # a follow-up pushed after it: the green run is at an older head, until it runs again at the new one
+        self.commit(cwd, env, "app2.txt", text="fixed\n")
+        push(4)
+        refused(4)
+        self.assertEqual(self.run_tests(cwd, env, 4).returncode, 0)
+        accepted(4)
+        # 5: only documents (.md, .markdown, .rst): no run needed
+        start()
+        self.commit(cwd, env, "docs/guide.md", "notes.markdown", "docs/api.rst")
+        push(5)
+        accepted(5)
+        # 6: a document and any other file: the proof is needed
+        start()
+        self.commit(cwd, env, "docs/guide.md", "notes.txt")
+        push(6)
+        refused(6)
+
+    def test_under_rehearsal_neither_push_nor_the_polls_rebase_records_a_lineage(self):
+        cwd, env = self.session_copy(3)
+        self.commit(cwd, env, "a.txt")
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=dict(env, ISSUE_IT_REHEARSE="1"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.recs(), {})
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        rec = {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "lineage": ["abc"]}
+        self.recs({"3": rec})
+        self.routes.update({"GET repos/rob/app/pulls": [self.pr("abc")], "GET repos/rob/app/pulls/comments": [],
+                            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": []},
+                            "GET repos/rob/app/compare/main...abc": {"behind_by": 2, "base_commit": {"sha": "m2"}},
+                            "GET repos/rob/app/pulls/7": {"mergeable": True, "head": {"sha": "def"}},
+                            "POST graphql": {"data": {"updatePullRequestBranch": {"pullRequest": {"headRefOid": "abc"}}}}})
+        self.write_routes()
+        r = self.run_it("poll", "--rehearse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.recs(), {"3": rec})
+        self.assertEqual(self.writes(), [])
+        r = self.run_it("poll")                                 # without rehearsal: the rebase extends it
+        self.assertEqual(self.recs()["3"].get("lineage"), ["abc", "def"], r.stdout)
+
+    # --- the documents ---
+
+    def test_the_docs_say_it(self):
+        play = (ROOT / "commands" / "issue-it.md").read_text()
+        tests_paragraph = " ".join(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0].split())
+        self.assertIn("issue.py test", tests_paragraph)        # run through issue.py test, so the run is recorded
+        perms = " ".join((ROOT / "support" / "references" / "permissions.md").read_text().split())
+        allowed = perms.split("Allowed:", 1)[1].split("Denied even where", 1)[0]
+        self.assertIn("`test <repo> ...`", allowed)            # on the restricted allow list
+        low = (ROOT / "support" / "references" / "low-risk.md").read_text()
+        part = " ".join(low.split("## Low-risk is not enough to merge", 1)[1].split("\n## ", 1)[0].split())
+        self.assertIn("issue.py test", part)                   # the proof rule for a code fix
 
 
 if __name__ == "__main__":
