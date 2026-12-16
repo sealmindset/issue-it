@@ -9245,8 +9245,8 @@ class Proof(Base):
             "**The poll keeps its pull requests current.**", 1)[0]               # the `test` paragraph
         self.assertIn("before its result is printed. Out of reach: a process that leaves the group (`setsid`, or a "
                       "tool that moves to a group of its own, such as GNU `timeout` without `--foreground` or a shell "
-                      "with `set -m`), and whatever is left by a command that kills the small process running it with "
-                      "`kill -9`. It is refused when no test command is set", para)
+                      "with `set -m`), and whatever is left by a command that kills the small process running it "
+                      "(`kill -9`, say). It is refused when no test command is set", para)
         self.assertEqual(para.count("Out of reach:"), 1, para)                 # it replaces the old sentence
         self.assertNotIn("leaves the group on purpose", para)
         self.assertIn("at an earlier commit. Only the newest run at the pushed head counts, so a later failing run "
@@ -9256,7 +9256,7 @@ class Proof(Base):
         play = (ROOT / "commands" / "issue-it.md").read_text()
         tests_paragraph = flat(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0])
         self.assertIn("a follow-up push needs a passing run at its own new commit. Don't change the copy while a run "
-                      "goes on (no edit, no `git stash`, even one you put back): a run that sees any change records "
+                      "goes on (no edit, no stash, even one you put back): a run that sees any change records "
                       "nothing, and a later failing run at a commit withdraws its pass. If the test command itself "
                       "changes or leaves a file git does not ignore, no run can be recorded: say so in the pull "
                       "request and the result, and the change waits for a person. Each command may run 30 minutes",
