@@ -9572,6 +9572,135 @@ class WorkOutsideClaude(Base):
         self.watch(3)
         self.assert_woke(self.poll(work), work)
 
+    # Fix round 2 (adversarial round 2, counterexample 1 and its variants). The brief's binding item 4: when
+    # ~/.claude does not exist, the nearest folder on its path that does exist (links followed) is compared by
+    # identity with the work folder and its parents, and only the rest by name. Path.resolve() does not turn macOS's
+    # /System/Volumes/Data spelling back into the usual one, so a name check alone lets these through.
+
+    def data_volume(self, folder):
+        """folder (links resolved) spelled through macOS's /System/Volumes/Data. Skips where that is not the same
+        folder here."""
+        plain = Path(folder).resolve()
+        data = Path("/System/Volumes/Data" + str(plain))
+        if not self.same_folder(data, plain):
+            self.skipTest("no /System/Volumes/Data path to this folder here (not macOS 10.15+, or not on the data "
+                          "volume)")
+        return data
+
+    def claude_is_a_broken_link(self, target):
+        """~/.claude made a link to target, which is not made yet."""
+        claude = self.t / "realhome" / ".claude"
+        claude.rmdir()
+        claude.symlink_to(target, target_is_directory=True)
+
+    def no_claude_yet_and_work_through_the_data_volume(self):
+        # Counterexample 1: no ~/.claude; ISSUE_IT_WORK=/System/Volumes/Data<home>/.claude/issue-it/work.
+        self.no_claude_yet()
+        return self.data_volume(self.userhome) / ".claude" / "issue-it" / "work"
+
+    def no_claude_yet_and_work_through_a_link_to_the_data_volume_home(self):
+        # Counterexample 1b: no ~/.claude; <t>/hl -> /System/Volumes/Data<home>; ISSUE_IT_WORK=<t>/hl/.claude/
+        # issue-it/work.
+        self.no_claude_yet()
+        hl = self.t / "hl"
+        hl.symlink_to(self.data_volume(self.userhome), target_is_directory=True)
+        return hl / ".claude" / "issue-it" / "work"
+
+    def broken_claude_link_and_work_through_the_data_volume(self):
+        # Counterexample 1c: ~/.claude -> <t>/dotfiles/claude, not made yet;
+        # ISSUE_IT_WORK=/System/Volumes/Data<t>/dotfiles/claude/issue-it/work.
+        dotfiles = self.t / "dotfiles"
+        dotfiles.mkdir()
+        self.claude_is_a_broken_link(dotfiles / "claude")
+        return self.data_volume(dotfiles) / "claude" / "issue-it" / "work"
+
+    def broken_claude_link_spelled_through_the_data_volume(self):
+        # The same pair the other way round: ~/.claude -> /System/Volumes/Data<t>/dotfiles/claude, not made yet;
+        # ISSUE_IT_WORK=<t>/dotfiles/claude/issue-it/work.
+        dotfiles = self.t / "dotfiles"
+        dotfiles.mkdir()
+        self.claude_is_a_broken_link(self.data_volume(dotfiles) / "claude")
+        return dotfiles / "claude" / "issue-it" / "work"
+
+    def assert_claude_not_made(self):
+        self.assertFalse((self.userhome / ".claude").exists(), "~/.claude (or its link's target) was made")
+
+    def assert_poll_refuses(self, work):
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertFalse(work.exists(), "the work folder was made")
+        self.assert_claude_not_made()
+
+    def assert_dry_run_refuses(self, work):
+        # As round 1's dry-run test: the brief gives no exit code for a dry run, so none is asserted.
+        self.watch(3)
+        self.env["ISSUE_IT_WORK"] = str(work)
+        r = self.run_it("poll", "--dry-run")
+        self.assert_said_once_and_the_events_wait(r, work)
+        self.assertNotIn("would wake", r.stdout + r.stderr)
+        self.assertFalse(work.exists(), "a dry run made the work folder")
+        self.assert_claude_not_made()
+
+    def assert_woke_in_the_same_folder(self, r, work):
+        """assert_woke, with the session's folder compared as a folder: a session's os.getcwd() gives macOS's usual
+        spelling, not the /System/Volumes/Data one the work folder was set in."""
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        self.assertNotIn("FAILED", out)
+        self.assertNotIn("~/.claude", out)
+        self.assertIn("rob/app: woke a session (pid ", r.stdout)
+        [call] = self.wait_claude()
+        cwd = Path(call["cwd"])
+        self.assertTrue(any(self.same_folder(p, work / "rob__app") for p in (cwd, *cwd.parents)),
+                        f"{cwd} is not under {work}")
+        self.assertEqual(call["numbers"], "3")
+        self.assertIn("issue:3", self.cursor()["handled"])
+        self.assertNotEqual(self.cursor()["since"], OLD)
+
+    # 4. A ~/.claude not made yet, reached by another spelling of its parent: refused, and a dry run says the same
+
+    def test_no_claude_yet_a_work_folder_through_the_data_volume_is_refused(self):
+        self.assert_poll_refuses(self.no_claude_yet_and_work_through_the_data_volume())
+
+    def test_no_claude_yet_a_work_folder_through_the_data_volume_is_refused_in_a_dry_run(self):
+        self.assert_dry_run_refuses(self.no_claude_yet_and_work_through_the_data_volume())
+
+    def test_no_claude_yet_a_work_folder_through_a_link_to_the_data_volume_home_is_refused(self):
+        self.assert_poll_refuses(self.no_claude_yet_and_work_through_a_link_to_the_data_volume_home())
+
+    def test_no_claude_yet_a_work_folder_through_a_link_to_the_data_volume_home_is_refused_in_a_dry_run(self):
+        self.assert_dry_run_refuses(self.no_claude_yet_and_work_through_a_link_to_the_data_volume_home())
+
+    def test_a_broken_claude_link_refuses_its_target_spelled_through_the_data_volume(self):
+        self.assert_poll_refuses(self.broken_claude_link_and_work_through_the_data_volume())
+
+    def test_a_broken_claude_link_refuses_its_target_spelled_through_the_data_volume_in_a_dry_run(self):
+        self.assert_dry_run_refuses(self.broken_claude_link_and_work_through_the_data_volume())
+
+    def test_a_broken_claude_link_spelled_through_the_data_volume_refuses_its_target_spelled_plainly(self):
+        self.assert_poll_refuses(self.broken_claude_link_spelled_through_the_data_volume())
+
+    def test_a_broken_claude_link_spelled_through_the_data_volume_refuses_its_target_in_a_dry_run(self):
+        self.assert_dry_run_refuses(self.broken_claude_link_spelled_through_the_data_volume())
+
+    # Controls: with no ~/.claude yet, other folders through the data volume still wake
+
+    def test_with_no_claude_yet_a_folder_beside_it_through_the_data_volume_still_wakes(self):
+        # ISSUE_IT_WORK=/System/Volumes/Data<home>/.claudex/work.
+        self.no_claude_yet()
+        work = self.data_volume(self.userhome) / ".claudex" / "work"
+        self.watch(3)
+        self.assert_woke_in_the_same_folder(self.poll(work), work)
+        self.assert_claude_not_made()
+
+    def test_with_no_claude_yet_a_folder_in_the_home_through_the_data_volume_still_wakes(self):
+        # ISSUE_IT_WORK=/System/Volumes/Data<home>/work.
+        self.no_claude_yet()
+        work = self.data_volume(self.userhome) / "work"
+        self.watch(3)
+        self.assert_woke_in_the_same_folder(self.poll(work), work)
+        self.assert_claude_not_made()
+
 
 if __name__ == "__main__":
     unittest.main()
