@@ -9396,6 +9396,182 @@ class WorkOutsideClaude(Base):
         self.assertIn("~/.claude", passage)
         self.assertRegex(passage, r"\brefus(e|es|ed)\b")
 
+    # Fix round 1 (review 1 and adversarial round 1). The brief's binding items: 1, the same folder in any
+    # spelling (identity when ~/.claude exists, its name with letter case ignored and Unicode NFC when it does not);
+    # 2, the per-repo folder WORK/<owner>__<repo> too; 3, a dry run prints the same FAILED line.
+
+    @staticmethod
+    def same_folder(a, b):
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
+
+    def claude_is_a_link(self):
+        """~/.claude made a link into a dotfiles folder, as GNU Stow leaves it. Returns the link's target."""
+        claude = self.t / "realhome" / ".claude"
+        claude.rmdir()
+        target = self.t / "dotfiles" / "claude"
+        target.mkdir(parents=True)
+        claude.symlink_to(target, target_is_directory=True)
+        return target
+
+    def no_claude_yet(self):
+        (self.t / "realhome" / ".claude").rmdir()
+
+    def assert_said_once_and_the_events_wait(self, r, work, repo="rob/app"):
+        """The coordinator's line once (<WORK> as set, or resolved), and nothing moved: cursor as it was, no batch,
+        no claude call, no session, no wake logged."""
+        out = r.stdout + r.stderr
+        lines = r.stdout.splitlines()
+        said = {WORK_IN_CLAUDE.format(repo=repo, work=w) for w in (work, Path(work).resolve())}
+        self.assertEqual(len([x for x in lines if x in said]), 1, f"wanted one of {said} once in: {out}")
+        self.assertEqual(len([x for x in lines if x.startswith(f"{repo}: FAILED")]), 1, out)
+        self.assertEqual(self.cursor(repo), {"since": OLD, "handled": [], "labelled": []}, out)
+        self.assertEqual(self.batches(), [], out)
+        self.assertFalse(self.claude_calls.exists(), out)
+        self.assertEqual(list((self.home / "state").glob("*/session.json")), [], out)
+        self.assertEqual(self.log("wake"), [], out)
+
+    # 1. Same folder, any spelling: refused
+
+    def test_a_claude_folder_that_is_a_link_refuses_a_work_folder_under_it(self):
+        # Adversarial 1, counterexample 1 (review 1, I-1): ~/.claude -> <t>/dotfiles/claude.
+        target = self.claude_is_a_link()
+        work = self.userhome / ".claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertEqual(list(target.iterdir()), [], "something was made at the link's target")
+
+    def test_a_claude_folder_that_is_a_link_is_refused_as_the_work_folder_itself(self):
+        # Adversarial 1, counterexample 1b: ISSUE_IT_WORK=$HOME/.claude, with ~/.claude a link.
+        target = self.claude_is_a_link()
+        work = self.userhome / ".claude"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertEqual(list(target.iterdir()), [], "something was made at the link's target")
+
+    def test_the_same_claude_folder_spelled_in_other_letter_case_is_refused(self):
+        # Adversarial 1, counterexample 2 (review 1, M-1): ISSUE_IT_WORK=$HOME/.Claude/issue-it/work.
+        if not self.same_folder(self.userhome / ".Claude", self.userhome / ".claude"):
+            self.skipTest("this volume tells letter case apart, so ~/.Claude is another folder here")
+        work = self.userhome / ".Claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertEqual(list((self.userhome / ".claude").iterdir()), [], "something was made inside ~/.claude")
+
+    def test_the_same_home_spelled_in_another_unicode_form_is_refused(self):
+        # Adversarial 1, counterexample 2b: HOME=<t>/josé written NFC, ISSUE_IT_WORK=<t>/josé/.claude/issue-it/work
+        # with josé written NFD.
+        nfc = self.t / "jos\u00e9"
+        (nfc / ".claude").mkdir(parents=True)
+        nfd = Path(str(self.t) + "/jose\u0301")
+        if not self.same_folder(nfd, nfc):
+            self.skipTest("this volume tells Unicode forms apart, so the NFD name is another folder here")
+        self.env["HOME"] = str(nfc)
+        work = nfd / ".claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertEqual(list((nfc / ".claude").iterdir()), [], "something was made inside ~/.claude")
+
+    def test_the_same_claude_folder_through_the_macos_data_volume_path_is_refused(self):
+        # Adversarial 1, counterexample 3: ISSUE_IT_WORK=/System/Volumes/Data<resolved home>/.claude/issue-it/work.
+        claude = (self.userhome / ".claude").resolve()
+        data = Path("/System/Volumes/Data" + str(claude))
+        if not self.same_folder(data, claude):
+            self.skipTest("no /System/Volumes/Data path to this folder here (not macOS 10.15+, or not on the data "
+                          "volume)")
+        work = data / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertEqual(list(claude.iterdir()), [], "something was made inside ~/.claude")
+
+    def test_a_claude_folder_that_does_not_exist_yet_is_refused_by_its_name(self):
+        # Item 1(b): no ~/.claude yet, ISSUE_IT_WORK=$HOME/.claude/issue-it/work.
+        self.no_claude_yet()
+        work = self.userhome / ".claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertFalse((self.userhome / ".claude").exists())
+
+    def test_a_claude_folder_that_does_not_exist_yet_is_refused_in_other_letter_case(self):
+        # Item 1(b), "compared with letter case ignored": no ~/.claude yet, ISSUE_IT_WORK=$HOME/.Claude/issue-it/work.
+        self.no_claude_yet()
+        work = self.userhome / ".Claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertFalse((self.userhome / ".claude").exists())
+
+    def test_a_claude_folder_that_does_not_exist_yet_is_refused_under_a_home_in_another_unicode_form(self):
+        # Item 1(b), "Unicode normalised (NFC)": HOME=<t>/josé written NFC, with no .claude in it yet;
+        # ISSUE_IT_WORK=<t>/josé/.claude/issue-it/work with josé written NFD.
+        nfc = self.t / "jos\u00e9"
+        nfc.mkdir()
+        self.env["HOME"] = str(nfc)
+        work = Path(str(self.t) + "/jose\u0301") / ".claude" / "issue-it" / "work"
+        self.watch(3)
+        self.assert_refused(self.poll(work), work)
+        self.assertFalse((nfc / ".claude").exists())
+
+    # 2. The per-repo folder too: refused
+
+    def test_a_per_repo_folder_that_is_a_link_into_claude_is_refused_while_work_is_outside(self):
+        # Review 1, M-3: WORK outside ~/.claude, WORK/rob__app a link to a folder inside it. The line names WORK.
+        work = self.t / "elsewhere" / "work"
+        work.mkdir(parents=True)
+        inside = self.userhome / ".claude" / "issue-it" / "copies"
+        inside.mkdir(parents=True)
+        (work / "rob__app").symlink_to(inside, target_is_directory=True)
+        self.watch(3)
+        r = self.poll(work)
+        self.assert_said_once_and_the_events_wait(r, work)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(list(inside.iterdir()), [], "a copy was made inside ~/.claude")
+
+    # 3. A dry run says the same
+
+    def test_a_dry_run_with_the_work_folder_inside_claude_prints_the_failed_line_and_not_would_wake(self):
+        # Review 1, M-2. The brief gives no exit code for a dry run, so none is asserted.
+        work = self.userhome / ".claude" / "issue-it" / "work"
+        self.watch(3)
+        self.env["ISSUE_IT_WORK"] = str(work)
+        r = self.run_it("poll", "--dry-run")
+        self.assert_said_once_and_the_events_wait(r, work)
+        self.assertNotIn("would wake", r.stdout + r.stderr)
+        self.assertFalse(work.exists(), "a dry run made the work folder")
+
+    # Controls: still wake (or would)
+
+    def test_a_dry_run_with_the_work_folder_outside_still_says_it_would_wake(self):
+        work = self.userhome / ".local" / "share" / "issue-it" / "work"
+        self.watch(3)
+        self.env["ISSUE_IT_WORK"] = str(work)
+        r = self.run_it("poll", "--dry-run")
+        out = r.stdout + r.stderr
+        self.assertIn("rob/app: would wake a session for 1 event(s): issue:3", r.stdout.splitlines(), out)
+        self.assertNotIn("FAILED", out)
+        self.assertEqual(r.returncode, 0, out)
+        self.assertFalse(self.claude_calls.exists(), out)
+        self.assertEqual(self.cursor(), {"since": OLD, "handled": [], "labelled": []}, out)
+
+    def test_with_claude_a_link_a_folder_beside_it_whose_name_starts_the_same_still_wakes(self):
+        self.claude_is_a_link()
+        work = self.userhome / ".claudex" / "work"
+        self.watch(3)
+        self.assert_woke(self.poll(work), work)
+
+    def test_with_claude_a_link_a_folder_beside_the_links_target_still_wakes(self):
+        self.claude_is_a_link()
+        work = self.t / "dotfiles" / "work"
+        self.watch(3)
+        self.assert_woke(self.poll(work), work)
+
+    def test_with_no_claude_yet_a_folder_whose_name_starts_the_same_still_wakes(self):
+        self.no_claude_yet()
+        work = self.userhome / ".claudex" / "work"
+        self.watch(3)
+        self.assert_woke(self.poll(work), work)
+
 
 if __name__ == "__main__":
     unittest.main()
