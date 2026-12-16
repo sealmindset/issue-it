@@ -8906,6 +8906,317 @@ class Proof(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIs(self.recs()["3"]["ready"], True)
 
+    # --- changed by the coordinator after adversarial round 2 (brief, last section, items A-D) ---
+
+    SLOW = "sleep 2; grep -q fixed app.txt; r=$?; sleep 3; exit $r"           # counterexample 1's command, exactly
+
+    @staticmethod
+    def descendants(pid):
+        """Every process under pid: its children, and theirs."""
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+        kids = {}
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+        found, todo = [], [pid]
+        while todo:
+            for k in kids.get(todo.pop(), []):
+                if k not in found:
+                    found.append(k)
+                    todo.append(k)
+        return found
+
+    def stop_all(self, p):
+        """Kill an issue.py still running and everything under it, so a red run leaves nothing behind."""
+        under = self.descendants(p.pid)
+        if under:
+            subprocess.run(["kill", "-KILL", *map(str, under)], capture_output=True)
+        p.kill()
+        p.wait()
+
+    def at_each_step_of_the_run(self, cwd, env, steps):
+        """Start issue.py test in the copy and, for each (command, act) in turn, wait until `command` is seen running
+        under it (so test's own check before the run has passed), act on the copy, and check `command` still runs
+        once the act is done: every change lands while the test command runs. Returns (exit code, all it printed)."""
+        p = subprocess.Popen(["python3", str(SCRIPT), "test", "rob/app", "3"], cwd=cwd, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for command, act in steps:
+                deadline = time.monotonic() + 15
+                while p.poll() is None and time.monotonic() < deadline and not self.runs_under(p, command):
+                    time.sleep(0.05)
+                self.assertTrue(p.poll() is None and self.runs_under(p, command),
+                                f"{command!r} was never seen running under issue.py test")
+                act()
+                self.assertTrue(self.runs_under(p, command),
+                                f"{command!r} had ended before the change to the copy was done")
+            out, err = p.communicate(timeout=60)
+            return p.returncode, out + err
+        finally:
+            if p.poll() is None:
+                self.stop_all(p)
+            for pipe in (p.stdout, p.stderr):
+                pipe.close()
+
+    # A. Any change during the run records nothing, even one put back before it ends.
+
+    def test_a_change_put_back_before_the_run_ends_records_nothing_three_ways_and_under_a_rehearsal(self):
+        # Counterexample 1, its inputs exactly. app.txt is set to `fixed` once `sleep 2` is seen running (before the
+        # grep reads it), and put back once `sleep 3` is seen running (after the grep read it, before the end).
+        cwd, env = self.session_copy(3, permission="full", merge_code_fixes=True, test_checks=["tests"],
+                                     test_commands=[self.SLOW])
+        sh("git", "switch", "-q", "-c", "issue-it/3-fix", cwd=cwd)
+        t = self.commit(cwd, env, "tests/test_app.py", "app.txt", text="broken\n")      # (1) T
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)                          # the red run
+        h = self.commit(cwd, env, "notes.py")                                          # (2) H: app.txt still broken
+        self.assertEqual([(x["sha"], x["passed"]) for x in self.runs()], [(t, False)])
+        app = cwd / "app.txt"
+
+        def git(*args):
+            return lambda: sh("git", *args, cwd=cwd)
+
+        checkout = git("checkout", "-q", "--", "app.txt")
+        cases = (("put back by git checkout -- app.txt", env, checkout, None),
+                 ("put back by writing broken back, as the Edit tool would", env,
+                  lambda: app.write_text("broken\n"), None),
+                 ("put back by git stash, then git stash pop after the run", env, git("stash", "-q"),
+                  git("stash", "pop", "-q")),
+                 ("put back by git checkout -- app.txt, under a rehearsal", dict(env, ISSUE_IT_REHEARSE="1"),
+                  checkout, None))
+        for why, environ, put_back, after in cases:
+            with self.subTest(why=why):
+                before = self.recs()
+                try:
+                    code, out = self.at_each_step_of_the_run(                   # (3)
+                        cwd, environ, [("sleep 2", lambda: app.write_text("fixed\n")), ("sleep 3", put_back)])
+                    if after:
+                        after()
+                    self.assertEqual(code, 1, out)
+                    self.assertEqual(out.splitlines().count(self.CHANGED), 1, out)   # item 1's line, word for word
+                    self.assertNotIn("(recorded)", out)
+                    self.assertNotRegex(out, r"the tests (passed|failed) at")        # the check comes before the result
+                    self.assertEqual(self.recs(), before)                          # no pass, no fail: the runs unchanged
+                    self.assertEqual(self.head(cwd), h)
+                finally:
+                    sh("git", "stash", "clear", cwd=cwd)
+                    sh("git", "checkout", "-q", "--", "app.txt", cwd=cwd)          # back to the commit's own files
+
+    def test_a_change_put_back_before_the_run_ends_never_records_a_red_at_a_commit_whose_own_files_pass(self):
+        # Counterexample 1's "red that never was": the test and the fix in one commit, app.txt set to broken while the
+        # grep reads it and back to fixed before the run ends. X on its own files passes, so no failing run may land.
+        cwd, env = self.session_copy(3, permission="full", merge_code_fixes=True, test_checks=["tests"],
+                                     test_commands=[self.SLOW])
+        sh("git", "switch", "-q", "-c", "issue-it/3-fix", cwd=cwd)
+        x = self.commit(cwd, env, "tests/test_app.py", "app.txt", text="fixed\n")
+        app = cwd / "app.txt"
+        try:
+            code, out = self.at_each_step_of_the_run(cwd, env, [("sleep 2", lambda: app.write_text("broken\n")),
+                                                                 ("sleep 3", lambda: app.write_text("fixed\n"))])
+            self.assertEqual(code, 1, out)
+            self.assertEqual(out.splitlines().count(self.CHANGED), 1, out)
+            self.assertNotIn("(recorded)", out)
+            self.assertEqual(self.runs(), [])                                      # no failing run at X
+            self.assertEqual(self.head(cwd), x)
+        finally:
+            sh("git", "checkout", "-q", "--", "app.txt", cwd=cwd)
+
+    def test_a_test_command_that_touches_or_rewrites_a_tracked_file_records_nothing_even_with_the_same_bytes(self):
+        # The brief's accepted trade-off: each of these leaves the tree clean for git status (round 2's TRIED list
+        # recorded a pass for each), but a size, mtime, ctime or inode noted before the run differs after it.
+        cwd, env = self.session_copy(3, test_commands=["true"])
+        h = self.commit(cwd, env, "app.txt", text="broken\n")
+        changes = {"it touches a tracked file": "touch app.txt",
+                   "it writes a tracked file's own bytes back": "printf 'broken\\n' > app.txt",
+                   "it changes a tracked file's mode and puts it back": "chmod +x app.txt && chmod -x app.txt"}
+        for why, cmd in changes.items():
+            with self.subTest(why=why):
+                self.set_test_commands([cmd])
+                before = self.runs()
+                try:
+                    r = self.run_tests(cwd, env)
+                    out = r.stdout + r.stderr
+                    self.assertEqual(subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                                                    cwd=cwd, capture_output=True, text=True).stdout, "")
+                    self.assertEqual(r.returncode, 1, out)
+                    self.assertEqual(out.splitlines().count(self.CHANGED), 1, out)
+                    self.assertNotIn("(recorded)", out)
+                    self.assertEqual(self.runs(), before)
+                finally:
+                    sh("git", "checkout", "-q", "--", "app.txt", cwd=cwd)
+        control = "grep -q broken app.txt && git status --porcelain >/dev/null"   # reads the copy, changes nothing
+        self.set_test_commands([control])
+        r = self.run_tests(cwd, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self.CHANGED, r.stdout + r.stderr)
+        self.assert_run(self.runs()[-1], h, True, None, [control])
+
+    # B. A failing run recorded during the poll's merge stops it.
+
+    # A gh first on the poll's PATH: at the first call whose arguments hold cfg's `on`, it notes whether cfg's
+    # `probe` file is locked by someone else (flock, without waiting) and runs each command of cfg's `run` in cfg's
+    # `cwd` with cfg's `env` to its end, its output kept off the poll's; then that call, like every other, goes on
+    # unchanged to the stand-in gh. Its report says what it did.
+    GH_WRAPPER = (
+        "#!/usr/bin/env python3\n"
+        "import fcntl, json, os, subprocess, sys\n"
+        "cfg = json.load(open(@CFG@))\n"
+        "if any(cfg['on'] in a for a in sys.argv[1:]):\n"
+        "    try:\n"
+        "        os.close(os.open(cfg['mark'], os.O_CREAT | os.O_EXCL | os.O_WRONLY))\n"
+        "        first = True\n"
+        "    except FileExistsError:\n"
+        "        first = False\n"
+        "    if first:\n"
+        "        report = {'argv': sys.argv[1:], 'ran': []}\n"
+        "        if cfg['probe']:\n"
+        "            fd = os.open(cfg['probe'], os.O_RDWR | os.O_CREAT, 0o600)\n"
+        "            try:\n"
+        "                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "                report['lock'] = 'free'\n"
+        "                fcntl.flock(fd, fcntl.LOCK_UN)\n"
+        "            except BlockingIOError:\n"
+        "                report['lock'] = 'held'\n"
+        "            os.close(fd)\n"
+        "        for argv in cfg['run']:\n"
+        "            r = subprocess.run(argv, cwd=cfg['cwd'], env=cfg['env'], stdin=subprocess.DEVNULL,\n"
+        "                               capture_output=True, text=True, timeout=60)\n"
+        "            report['ran'].append({'argv': argv, 'code': r.returncode, 'out': r.stdout + r.stderr})\n"
+        "        with open(cfg['report'], 'w') as f:\n"
+        "            json.dump(report, f)\n"
+        "os.execv(cfg['gh'], [cfg['gh']] + sys.argv[1:])\n")
+
+    def wrap_gh(self, on, run=(), probe=None, cwd=None, env=None):
+        """GH_WRAPPER set up for one poll: returns (the poll's environment, the report file)."""
+        d = self.t / "wrap"                                                     # outside the copy: no change to it
+        d.mkdir(exist_ok=True)
+        cfg, report = d / "wrap.json", d / "report.json"
+        cfg.write_text(json.dumps({"on": on, "run": [list(a) for a in run], "probe": str(probe) if probe else None,
+                                   "cwd": str(cwd) if cwd else None, "env": env, "mark": str(d / "fired"),
+                                   "report": str(report), "gh": str(STANDIN / "gh")}))
+        gh = d / "gh"
+        gh.write_text(self.GH_WRAPPER.replace("@CFG@", repr(str(cfg))))
+        gh.chmod(0o755)
+        return dict(self.env, PATH=f"{d}:{self.env['PATH']}"), report
+
+    def proven_fix_pushed(self, flag):
+        """Counterexample 2's scene: rob/app in full permission merging code fixes, test check `tests`, test command
+        `test ! -e '<flag>'`. A red run at the test-only commit T, a green one naming it at the fix H, H pushed as
+        pull request #7, ready, reviewed (pass), and #7 a current code fix at H on GitHub. Returns (copy, env, T, H)."""
+        cwd, env = self.session_copy(3, permission="full", merge_code_fixes=True, test_checks=["tests"],
+                                     test_commands=[f"test ! -e '{flag}'"])
+        flag.touch()
+        t = self.commit(cwd, env, "tests/test_app.py")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 2)
+        flag.unlink()
+        h = self.commit(cwd, env, "app.py")
+        self.assertEqual(self.run_tests(cwd, env).returncode, 0)
+        r = self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        recs = self.recs()
+        recs["3"]["pr"] = 7                                                     # as issue.py pr records it
+        self.recs(recs)
+        r = self.run_it("ready", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        recs = self.recs()
+        recs["3"]["review"] = {"sha": h, "verdict": "pass"}                      # the review record for H
+        self.recs(recs)
+        self.code_fix_at(h)
+        self.settle()
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        return cwd, env, t, h
+
+    def watched_merges(self):
+        """The code fixes merged.json says the poll merged and now watches on the default branch."""
+        f = self.home / "state" / "rob__app" / "merged.json"
+        return [m for m in (json.loads(f.read_text()) if f.exists() else []) if m.get("state") == "watching"]
+
+    def test_a_failing_run_recorded_while_the_poll_reads_the_pull_request_stops_its_merge(self):
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env, t, h = self.proven_fix_pushed(flag)
+        flag.touch()                                    # the tests now fail at H: a rerun found a regression
+        poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/files", cwd=cwd, env=env,
+                                        run=[["python3", str(SCRIPT), "test", "rob/app", "3"]])
+        r = self.run_it("poll", env=poll_env)
+        self.assertTrue(report.exists(), r.stdout + r.stderr)                   # the wrapper fired, mid-poll
+        [ran] = json.loads(report.read_text())["ran"]
+        self.assertEqual(ran["code"], 2, ran["out"])                            # the session's run failed, recorded
+        self.assertEqual([(x["sha"], x["passed"], x["red"]) for x in self.runs()],
+                         [(t, False, None), (h, True, t), (h, False, None)])
+        self.assertEqual(self.merges(), [], r.stdout)                           # the newest run failed: no merge
+        self.assertNotIn("merged pull request #7", r.stdout)
+        self.assertEqual(self.watched_merges(), [])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)                  # the poll goes on, as for a code fix
+        self.assertNotIn("FAILED", r.stdout + r.stderr)                         # without proof: exit 0, no FAILED
+
+    def test_a_push_while_the_poll_reads_the_pull_request_stops_its_merge(self):
+        # Item B's other fresh checks: a follow-up push lands mid-poll, so the record's sha moves and ready and the
+        # review go. The poll read the record before it; the merge must not go ahead on that old read.
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env, t, h = self.proven_fix_pushed(flag)
+        h2 = self.commit(cwd, env, "app2.py")                                  # the follow-up, pushed mid-poll
+        poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/files", cwd=cwd, env=env,
+                                        run=[["python3", str(SCRIPT), "push", "rob/app", "3", "fix"]])
+        r = self.run_it("poll", env=poll_env)
+        self.assertTrue(report.exists(), r.stdout + r.stderr)
+        [ran] = json.loads(report.read_text())["ran"]
+        self.assertEqual(ran["code"], 0, ran["out"])
+        rec = self.recs()["3"]
+        self.assertEqual(rec["sha"], h2, rec)
+        self.assertNotIn("ready", rec)
+        self.assertEqual(self.merges(), [], r.stdout)
+        self.assertNotIn("merged pull request #7", r.stdout)
+        self.assertEqual(self.watched_merges(), [])
+
+    def test_the_poll_holds_problems_lock_through_the_merge_call_of_a_code_fix(self):
+        # The lock cmd_test appends under is held from the fresh check through the merge call, so no run lands between
+        # them. With the proof standing, the wrapper in place changes nothing else: the fix merges.
+        flag = self.t / "fail-now"                                              # outside the copy: no change to it
+        cwd, env, t, h = self.proven_fix_pushed(flag)
+        poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/merge", probe=self.home / "state" / "problems.lock")
+        r = self.run_it("poll", env=poll_env)
+        self.assertEqual([m["body"] for m in self.merges()], [{"merge_method": "squash", "sha": h}],
+                         r.stdout + r.stderr)
+        self.assertTrue(report.exists(), r.stdout + r.stderr)
+        self.assertEqual(json.loads(report.read_text())["lock"], "held",
+                         "the merge call was made without problems.lock held, so a test run could land between the "
+                         "fresh check and the merge")
+
+    # C. The runner survives the test command's own signals.
+
+    def test_a_test_script_that_ends_by_killing_its_own_group_records_the_exit_status_sh_gives_it(self):
+        left = self.t / "left.pid"                                              # outside the copy: no change to it
+        start = f"sleep 20 >/dev/null 2>&1 & echo $! > '{left}'; true"          # counterexample 5's, sleep 20 not 30
+        cases = {"trap 'kill 0' EXIT (SIGTERM): counterexample 5": f"trap 'kill 0' EXIT; {start}",
+                 "trap 'kill -HUP 0' EXIT": f"trap 'kill -HUP 0' EXIT; {start}",
+                 "trap 'kill -INT 0' EXIT": f"trap 'kill -INT 0' EXIT; {start}",
+                 "control: the same command without the trap": start}
+        cwd, env = self.session_copy(3, test_commands=["true"])
+        head = self.commit(cwd, env, "a.txt")
+        for why, cmd in cases.items():
+            with self.subTest(why=why):
+                try:
+                    # Run directly, in a session of its own (kill 0 must not reach this test): what sh -c gives
+                    direct = subprocess.run(["sh", "-c", cmd], cwd=self.t, start_new_session=True,
+                                            capture_output=True, timeout=30).returncode
+                    self.kill_left(left)
+                    left.unlink(missing_ok=True)
+                    self.assertGreaterEqual(direct, 0, f"sh -c {cmd!r} was itself killed by signal {-direct}")
+                    self.set_test_commands([cmd])
+                    r = self.run_tests(cwd, env)
+                    out = r.stdout + r.stderr
+                    said = f"{cmd}: passed" if direct == 0 else f"{cmd}: failed (exit {direct})"
+                    self.assertEqual(out.splitlines().count(said), 1, (direct, out))
+                    self.assertEqual(r.returncode, 0 if direct == 0 else 2, out)
+                    self.assert_run(self.runs()[-1], head, direct == 0, None, [cmd])
+                    self.assertTrue(left.exists(), out)
+                    pid = int(left.read_text())
+                    self.assertTrue(self.gone_soon(pid), f"after issue.py test returned, the sleep {cmd!r} left "
+                                                         f"(pid {pid}) still runs")
+                finally:
+                    self.kill_left(left)
+
     # --- the documents ---
 
     def test_the_docs_say_it(self):
@@ -8918,6 +9229,38 @@ class Proof(Base):
         low = (ROOT / "support" / "references" / "low-risk.md").read_text()
         part = " ".join(low.split("## Low-risk is not enough to merge", 1)[1].split("\n## ", 1)[0].split())
         self.assertIn("issue.py test", part)                   # the proof rule for a code fix
+
+    def test_the_docs_say_what_holds_after_adversarial_round_2(self):
+        # Item D: each sentence word for word, where the brief puts it, with the text around it kept
+        def flat(text):
+            return " ".join(text.split())
+
+        low = (ROOT / "support" / "references" / "low-risk.md").read_text()
+        part = flat(low.split("## Low-risk is not enough to merge", 1)[1].split("\n## ", 1)[0])
+        self.assertIn("any push starts that again. Only the newest run at that head counts: a later failing run there "
+                      "withdraws the pass. A run during which the copy changed records nothing. Without it the fix "
+                      "waits for a person", part)                              # rule 13
+        perms = flat((ROOT / "support" / "references" / "permissions.md").read_text())
+        para = perms.split("`test` runs only inside a copy", 1)[1].split(
+            "**The poll keeps its pull requests current.**", 1)[0]               # the `test` paragraph
+        self.assertIn("before its result is printed. Out of reach: a process that leaves the group (`setsid`, or a "
+                      "tool that moves to a group of its own, such as GNU `timeout` without `--foreground` or a shell "
+                      "with `set -m`), and whatever is left by a command that kills the small process running it with "
+                      "`kill -9`. It is refused when no test command is set", para)
+        self.assertEqual(para.count("Out of reach:"), 1, para)                 # it replaces the old sentence
+        self.assertNotIn("leaves the group on purpose", para)
+        self.assertIn("at an earlier commit. Only the newest run at the pushed head counts, so a later failing run "
+                      "there withdraws the pass. A run during which a file of the copy changed, even one put back "
+                      "before it ended, records nothing; so does a run whose test command itself changes, touches or "
+                      "leaves a file git does not ignore. `ready` and the merge of a code fix read those records", para)
+        play = (ROOT / "commands" / "issue-it.md").read_text()
+        tests_paragraph = flat(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0])
+        self.assertIn("a follow-up push needs a passing run at its own new commit. Don't change the copy while a run "
+                      "goes on (no edit, no `git stash`, even one you put back): a run that sees any change records "
+                      "nothing, and a later failing run at a commit withdraws its pass. If the test command itself "
+                      "changes or leaves a file git does not ignore, no run can be recorded: say so in the pull "
+                      "request and the result, and the change waits for a person. Each command may run 30 minutes",
+                      tests_paragraph)
 
 
 if __name__ == "__main__":
