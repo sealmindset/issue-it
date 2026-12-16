@@ -132,8 +132,9 @@ A **code-fix** also needs all of these:
     rebase of that head. A session runs the repo's test commands through `issue.py test <repo> <n>`, which records
     each run on this Mac for the commit it ran on; a passing run names the newest failing run at an earlier commit
     of the same line. The poll needs a passing run that names one, at the head the session pushed or a rebase of
-    it the poll recorded; any push starts that again. Without it the fix waits for a person, and no review session
-    is woken for it.
+    it the poll recorded; any push starts that again. Only the newest run at that head counts: a later failing run
+    there withdraws the pass. A run during which the copy changed records nothing. Without it the fix waits for a
+    person, and no review session is woken for it.
 
 While a revert (below) is pending, the poll merges nothing at all, documents included.
 

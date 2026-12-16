@@ -396,12 +396,15 @@ Any brief with a pull request link also says that the pull request is not kept u
 at the top of this copy, and records for that issue whether they passed at the commit you are on. Commit first:
 it refuses while any file is changed, staged or new and not committed (files git ignores, such as your
 `.issue-it.tmp` files, don't count). Use it once on the commit with the test only, where it should fail, and
-once on the fix, where it should pass; a follow-up push needs a passing run at its own new commit. Each command
-may run 30 minutes; past that it is stopped and counts as failed, and a long run needs your Bash tool's longest
-timeout. For a change with any file that is not a document (`.md`, `.markdown`, `.rst`), `issue.py ready` is
-refused without a failing run before the fix and a passing run at the commit you pushed, and the background
-check merges no code fix without them. Run `ready` with that issue's commit checked out: it reads the change
-from the commit you are on. In restricted permission
+once on the fix, where it should pass; a follow-up push needs a passing run at its own new commit. Don't change
+the copy while a run goes on (no edit, no stash, even one you put back): a run that sees any change records
+nothing, and a later failing run at a commit withdraws its pass. If the test command itself changes or leaves a
+file git does not ignore, no run can be recorded: say so in the pull request and the result, and the change waits
+for a person. Each command may run 30 minutes; past that it is stopped and counts as failed, and a long run
+needs your Bash tool's longest timeout. For a change with any file that is not a document (`.md`, `.markdown`,
+`.rst`), `issue.py ready` is refused without a failing run before the fix and a passing run at the commit you
+pushed, and the background check merges no code fix without them. Run `ready` with that issue's commit checked
+out: it reads the change from the commit you are on. In restricted permission
 your prompt lists the only test commands you may run, exactly as they must be typed; with none listed, say
 plainly that the tests were not run. In full permission, run the commands your prompt lists; with none listed,
 use the repo's own test command (its README, its package or build file, or its CI file says which), and say in
