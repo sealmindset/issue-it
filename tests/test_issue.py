@@ -2273,6 +2273,56 @@ class CodeFix(Base):
                 self.assertTrue(queue["3"]["sent"], (queue, r.stdout))     # sent by this check, not dropped
                 self.assertEqual(len(teams.bodies), 1, r.stdout)
 
+    # --- a rehearsal's and a dry run's lines say what the real check does (Task 2, adversarial round 1) -----------
+
+    def test_a_rehearsal_or_dry_run_that_would_revert_a_fix_never_says_it_would_end_its_issue_as_done(self):
+        """Adversarial round 1, counterexample 3, on its input: the poll merged code fix #7 (for #3) an hour ago, its
+        clean-up after the merge failed, so #3 is still at fix-ready (set two hours ago) and prs.json still records
+        #7. merged.json watches it, and its tests check has now failed on main. GET pulls/7 says merged, with
+        GitHub's merged_at; the visit lists no open pull request. Alice to assign and a Teams address, as above.
+        A rehearsal and a dry run each say they would revert #7 and never that they would end #3's stage, and write
+        nothing (Task 2, adversarial item 3). Then the real check, as before: it reverts, with no done line."""
+        teams = Teams()
+        self.addCleanup(teams.close)
+        self.ready(escalate_to=["alice"], teams_webhook=teams.url)
+        sha = self.main_commit()
+        (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": sha, "state": "watching"}]))
+        set_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 3600))
+        problems_f = self.home / "state" / "problems.json"
+        problems_f.write_text(json.dumps({"rob/app#3": {"stage": "fix-ready", "at": set_at}}))
+        self.routes.update({
+            "GET repos/rob/app/pulls": [], "POST repos/rob/app/pulls": {"number": 11, "html_url": "u"},
+            "GET repos/rob/app/pulls/7": dict(self.merged_7(), merge_commit_sha=sha),
+            f"GET repos/rob/app/commits/{sha}/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "failure"}]}})
+        self.write_routes()
+        files = (problems_f, self.sd / "prs.json", self.sd / "merged.json", self.sd / "cursor.json",
+                 self.sd / "escalations.json", self.home / "config.json", self.ghd / "routes.json")
+        snap = lambda: {str(f): f.read_text() if f.exists() else None for f in files}  # noqa: E731
+        before, refs = snap(), self.origin_refs()
+        for flag, revert in (("--rehearse", r"REHEARSAL: rob/app: would revert pull request #7\b"),
+                             ("--dry-run", r"rob/app: would revert #7\b")):
+            with self.subTest(flag=flag):
+                (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+                r = self.run_it("poll", flag)
+                said = r.stdout.splitlines()
+                self.assertTrue([x for x in said if re.match(revert, x)], r.stdout)
+                self.assertEqual([x for x in said if re.search(r"would end #3\b|the issue is done", x)], [], r.stdout)
+                self.assertEqual([c for c in self.calls() if c["method"] != "GET"], [])     # nothing written
+                self.assertEqual(snap(), before)
+                self.assertEqual(self.origin_refs(), refs)
+                self.assertEqual(teams.bodies, [])
+                for f, data in before.items():      # the next run starts from the same scene, whatever this one did
+                    if data is None:
+                        Path(f).unlink(missing_ok=True)
+                    else:
+                        Path(f).write_text(data)
+        r = self.run_it("poll")                     # the real check, as before
+        said = r.stdout.splitlines()
+        self.assertTrue([x for x in said if x.startswith("rob/app: reverted pull request #7 ")], r.stdout)
+        self.assertEqual([x for x in said if re.search(r"was merged|the issue is done", x)], [], r.stdout)
+        self.assertEqual(json.loads(problems_f.read_text())["rob/app#3"]["stage"], "stuck")
+
     def test_a_merged_fix_whose_test_check_passes_on_main_is_settled(self):
         (self.sd / "merged.json").write_text(json.dumps([{"issue": "3", "pr": 7, "sha": "m9", "state": "watching"}]))
         self.routes["GET repos/rob/app/pulls"] = []
@@ -7717,6 +7767,55 @@ class TrueStages(Base):
         self.assertRegex(part, r"(?i)\bfailed\b[^.]{0,80}\b(read|write)\b[^.]{0,80}\bas it (was|is)\b")
         self.assertRegex(part, r"(?i)\bstatus comment\b[^.]{0,80}\bedited\b")
         self.assertRegex(part, r"(?i)\bstatus comment\b[^.]{0,80}\b(stays|remains|is left|is kept)\b")
+
+    # --- adversarial round 1: no read for a listed open pull request; a broken problems.json never stops a visit ---
+
+    def test_an_open_pull_request_whose_description_lost_the_marker_is_never_read_again_at_a_visit(self):
+        """Adversarial round 1, counterexample 1, on its input: #7 at fix-ready, its recorded pull request #9 open
+        and listed by the visit's pulls?state=open, but a person rewrote #9's description and the hidden marker is
+        gone (body `Fixes #7` only). #7 is listed open. "Open" is decided from the visit's list of open pull requests
+        by number, whatever the body says, so #9 is never read again (Task 2, adversarial item 1). Two visits, each
+        against a plain visit's calls."""
+        self.at(7, "fix-ready", pr=9)
+        self.routes.update({"GET repos/rob/app/pulls": [dict(self.pr(9), body="Fixes #7")],
+                            "GET repos/rob/app/pulls/9": dict(self.read_pr(9), body="Fixes #7"),
+                            "GET repos/rob/app/issues": [self.gh_issue(7, "open")]})
+        plain = self.plain_visit()
+        self.assertNotIn(("GET", "repos/rob/app/pulls/9"), plain)
+        before = (self.problems(), self.read_routes())
+        for visit in (1, 2):
+            r = self.run_it("poll")
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertEqual(self.pr_reads(), [], (visit, r.stdout))     # listed open: no GET pulls/9
+            self.assertEqual(self.visit_calls(), plain, visit)           # not one call more than a plain visit
+            self.assertEqual([x for x in r.stdout.splitlines() if "#7" in x], [], (visit, r.stdout))
+            self.assertEqual((self.problems(), self.read_routes()), before, visit)
+            self.forget_calls()
+            self.cursor_back()
+
+    def test_an_unreadable_problems_json_ends_no_stage_says_so_once_and_the_visit_still_wakes_and_moves_on(self):
+        """Adversarial round 1, counterexample 2, on its input: problems.json is not valid JSON (`{not json`, as a
+        hand edit can leave it), no pull request is recorded, and the owner opened #12 since the cursor. The visit
+        prints one FAILED line for it and carries on as a visit did before Task 2: it wakes a session for #12 and
+        moves the cursor (Task 2, adversarial item 2). The owner's file is left as it is."""
+        f = self.home / "state" / "problems.json"
+        f.write_text("{not json")
+        self.routes["GET repos/rob/app/issues"] = [issue(12, "rob")]
+        r = self.run_it("poll")
+        said = r.stdout.splitlines()
+        named = [x for x in said if "problems.json" in x]
+        self.assertEqual(len(named), 1, r.stdout)
+        self.assertRegex(named[0], r"^rob/app: FAILED to read problems\.json, so no stage was ended: \S")
+        self.assertEqual([x for x in said if x.startswith("rob/app: FAILED: ")], [], r.stdout)   # the visit went on
+        self.assertTrue(any(re.fullmatch(r"rob/app: woke a session \(pid \d+\) for 1 event\(s\)", x) for x in said),
+                        r.stdout)
+        [call] = self.wait_claude()
+        self.assertEqual((call["repo"], call["numbers"]), ("rob/app", "12"))
+        self.assertEqual(self.batch_numbers(), [12])
+        cur = self.cursor()
+        self.assertNotEqual(cur["since"], OLD)                          # moved on, as before Task 2
+        self.assertEqual(cur["handled"], ["issue:12"])
+        self.assertEqual(f.read_text(), "{not json")                    # left for the owner to put right
 
 
 if __name__ == "__main__":
