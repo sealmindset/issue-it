@@ -10380,7 +10380,8 @@ class Proof(Base):
         low = (ROOT / "support" / "references" / "low-risk.md").read_text()
         part = flat(low.split("## Low-risk is not enough to merge", 1)[1].split("\n## ", 1)[0])
         self.assertIn("any push starts that again. A later failing run at that head withdraws the pass; a later passing "
-                      "run there does not. A run during which the copy changed records nothing. Without it the fix "
+                      "run there does not. A pass at an older head of the line does not count once a run has failed at "
+                      "a newer one. A run during which the copy changed records nothing. Without it the fix "
                       "waits for a person", part)                              # rule 13 (PR1 final review, brief F1)
         perms = flat((ROOT / "support" / "references" / "permissions.md").read_text())
         para = perms.split("`test` runs only inside a copy", 1)[1].split(
@@ -10392,7 +10393,8 @@ class Proof(Base):
         self.assertEqual(para.count("Out of reach:"), 1, para)                 # it replaces the old sentence
         self.assertNotIn("leaves the group on purpose", para)
         self.assertIn("at an earlier commit. A later failing run at the pushed head withdraws the pass; a later passing "
-                      "run there does not. A run during which a file of the copy changed, even one put back "
+                      "run there does not. A pass at an older head of the line does not count once a run has failed at "
+                      "a newer one. A run during which a file of the copy changed, even one put back "
                       "before it ended, records nothing; so does a run whose test command itself changes, touches or "
                       "leaves a file git does not ignore. `ready` and the merge of a code fix read those records",
                       para)                                                     # (PR1 final review, brief F1)
