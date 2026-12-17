@@ -90,6 +90,8 @@ turns it off. A session can't change it. With it on:
   `safe.bareRepository=explicit`, below) for a restricted or review session, and `GH_HOST` for a repo on a GitHub
   Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
+- **What it is told.** A woken session's system prompt gets `session.md`, the one page beside this file that it
+  follows, or `review.md` for a review session. The slash command's own file is the owner's and is not given to it.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
   - `issue.py` refuses watch, unwatch, trust add and remove, set, model, schedule and poll, and `lessons.py` refuses
     confirm, ignore and undo;

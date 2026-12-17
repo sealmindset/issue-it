@@ -22,11 +22,13 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 
 Repo (public, nothing private in it):
 
-    commands/issue-it.md            -> ~/.claude/commands/issue-it.md   (the slash command and playbook)
+    commands/issue-it.md            -> ~/.claude/commands/issue-it.md   (the slash command: the owner's routes)
     support/scripts/issue.py        -> ~/.claude/issue-it-support/scripts/
     support/scripts/lessons.py
     support/references/low-risk.md  -> ~/.claude/issue-it-support/references/
     support/references/permissions.md
+    support/references/session.md   (the page a woken session follows, appended to its system prompt)
+    support/references/review.md    (the page a review session follows instead)
     install.sh  install.ps1  VERSION  README.md  CHANGELOG.md  tests/
 
 The user's own data, never read, written, moved or removed by the installer:
@@ -66,7 +68,7 @@ The user's own data, never read, written, moved or removed by the installer:
 7. **The session reads the thread only through `issue.py thread`,** which prints trusted comments
    only (and, under rule 9, a member's own words on their issue, marked `member`, only inside the restricted
    session started for it). In restricted permission there is no `gh` on its allow list; in full permission this is
-   the playbook's rule.
+   a rule on its page (`session.md`).
 8. **Limits:** one session at a time per repo (a running session marks the repo busy), at most N
    wakes per repo per rolling hour (`wakes_per_hour`, default 6), and at most `max_sessions` running at once
    across all repos (default: the larger of 4 and half the processor cores; a whole number of 1 or more in the
@@ -123,7 +125,7 @@ tightened as follows. `support/references/permissions.md` is the full account of
   always run restricted. Restricted runs Claude Code with `--restricted`, `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
   written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
-  restricted mode, so the session follows the playbook's own steps. `full` is `bypassPermissions`: a session
+  restricted mode, so the session follows the steps on its page, `support/references/session.md`. `full` is `bypassPermissions`: a session
   there has no walls. `merge_code_fixes on` needs `--i-understand`.
 - **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`,
   `push` and `pr`, inside a copy, with git hooks off. A branch is `issue-it/<n>-<words>`, never forced: new, or the
@@ -139,7 +141,7 @@ tightened as follows. `support/references/permissions.md` is the full account of
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
   The fix method of `/resolve-it` and `/debug-it` (the outcome, evidence, a proven cause, the variations, a
-  failing test for each, review rounds, a stop after three failed attempts) is written into the playbook, so a
+  failing test for each, review rounds, a stop after three failed attempts) is written into that page, so a
   restricted session follows it too. In full permission the whole `/resolve-it` runs, inside these same limits.
 - **Low-risk.** Plain text by extension only. Tests are not low-risk. Agent instruction files, any rename and any
   entry with no patch stop. Merging also needs `permission: full`.

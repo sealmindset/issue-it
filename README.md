@@ -17,7 +17,8 @@ For each new problem reported on a repo you watch, it:
 7. Tells you, and stops. After three failed attempts it stops and says it is stuck.
 
 Where `/resolve-it` is installed and the repo has full permission, it runs it (and `/debug-it` through it).
-Everywhere else it follows the same method from its own playbook.
+Everywhere else it follows the same method from the one page every woken session is given,
+[session.md](support/references/session.md); a review session gets [review.md](support/references/review.md).
 With several issues at once, it finds their causes side by side and changes files one issue at a time.
 
 Not every issue is a bug. A question, or a request for plain information, gets a short answer from what the repo
