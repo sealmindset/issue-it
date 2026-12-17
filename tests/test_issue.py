@@ -12181,5 +12181,254 @@ class MustHoldInCode(Base):
 
 
 
+class NoGitWrites(Base):
+    """Task 5c (.make-it/sdd/briefs/task-5c-brief.md): a restricted session's file tools can't write inside git's own
+    folders. Its command holds deny rules, in --disallowedTools and never in --allowedTools, that cover every path
+    inside the copy's own `.git`, that `.git` itself, and any file or folder named `.git` at any depth. A full session
+    and a review session are started exactly as before. permissions.md says it, with the limit: a command the session
+    may run can still write files itself.
+
+    The rules are held by what they cover, not by how they are spelled: `covers` reads one rule's pattern as the
+    facts (.make-it/sdd/briefs/task-5c-facts.md) say Claude Code reads a rule given on the command line, with
+    gitignore's meaning for `**`, `*` and `?`. `test_the_pattern_reader_reads_rules_as_gitignore_does` holds the
+    reader itself on patterns whose meaning is known."""
+
+    # The deny list as GIT_DENY held it before this task. A review session keeps exactly this; a restricted
+    # session keeps it and gains only the rules on its file tools.
+    GIT_DENY_TODAY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)",
+                      "Bash(git remote)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
+                      "Bash(git commit)", "Bash(git commit *)", "Bash(git branch -d *)", "Bash(git branch -D *)",
+                      "Bash(git branch --delete *)", "Bash(git * --output*)", "Bash(git * --upload-pack*)",
+                      "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
+    # (path inside the copy, is a folder). The copy's own .git is a folder; a nested .git is a folder (a repo inside
+    # the repo) or a file (`gitdir: ...`, as a submodule has), so both.
+    MUST_COVER = ((".git", True), (".git", False), (".git/config", False), (".git/HEAD", False),
+                  (".git/refs/remotes/origin/main", False), (".git/hooks/pre-commit", False),
+                  (".git/info/exclude", False), (".git/objects/ab/cdef0123", False), (".git/modules/sub/config", False),
+                  ("vendor/x/.git", False), ("vendor/x/.git", True), ("vendor/x/.git/config", False),
+                  ("a/b/c/.git/HEAD", False))
+    # Ordinary edits the session must keep: nothing else changes.
+    MUST_NOT_COVER = (("README.md", False), ("src/app.py", False), (".gitignore", False),
+                      (".github/workflows/ci.yml", False), ("vendor/x/.gitkeep", False), ("src/git/config", False))
+    FILE_TOOL = r"(Edit|Write|NotebookEdit|MultiEdit|Read)\b"
+
+    # --- helpers ---
+
+    @staticmethod
+    def entries(argv, flag):
+        """Every entry given after flag, up to the next flag, for each time flag is given."""
+        out = []
+        for i, a in enumerate(argv):
+            if a == flag:
+                j = next((k for k in range(i + 1, len(argv)) if argv[k].startswith("--")), len(argv))
+                out += argv[i + 1:j]
+        return out
+
+    @staticmethod
+    def glob_rx(pat):
+        """gitignore's glob as a regular expression over a '/'-separated path. A whole `**` segment: first, any
+        folders (or none) before; last, everything inside; between, any folders (or none). `*` is any run of
+        characters but '/', `?` one character but '/', `\\x` is x. A `[` is read as itself: no rule here needs a
+        bracket, and reading one plainly can only make a pattern match less, never more."""
+        segs, rx = pat.split("/"), ""
+        for k, seg in enumerate(segs):
+            last = k == len(segs) - 1
+            if seg == "**":
+                rx += ".+" if last else "(?:[^/]+/)*"
+                continue
+            i = 0
+            while i < len(seg):
+                c = seg[i]
+                if c == "\\" and i + 1 < len(seg):
+                    i += 1
+                    rx += re.escape(seg[i])
+                else:
+                    rx += {"*": "[^/]*", "?": "[^/]"}.get(c) or re.escape(c)
+                i += 1
+            rx += "" if last else "/"
+        return rx
+
+    def covers(self, pattern, rel, is_dir, copies):
+        """Whether the pattern of one rule given on the command line, in a session started in the copy, matches the
+        path rel inside the copy (rel is '/'-separated; is_dir: rel is a folder). Where it starts, as the facts say
+        Claude Code reads it: `//x` from the filesystem root (the copy under each spelling in copies), `~/x` from the
+        home folder, `/x` and `./x` from the copy. Then as gitignore reads it: a pattern with a '/' before its end is
+        held to that place, one without (a bare name) matches at any depth, and a '/' at its end matches folders
+        only. A pattern matches the whole path or nothing: one that names a folder is not taken to cover what is
+        inside it, since the docs promise that only for `/**`."""
+        home = os.path.expanduser("~")
+        full = [f"{c.rstrip('/')}/{rel}" for c in copies]
+        anchored = True
+        if pattern.startswith("//"):
+            pat, targets = pattern[2:], [f[1:] for f in full]
+        elif pattern.startswith("~/"):
+            pat, targets = pattern[2:], [f[len(home) + 1:] for f in full if f.startswith(home + "/")]
+        elif pattern.startswith("/"):
+            pat, targets = pattern[1:], [rel]
+        elif pattern.startswith("./"):
+            pat, targets = pattern[2:], [rel]
+        else:
+            pat, targets = pattern, [rel]
+            anchored = "/" in pat.rstrip("/")
+        if pat.endswith("/"):
+            if not is_dir:
+                return False
+            pat = pat.rstrip("/")
+        rx = ("" if anchored else "(?:.*/)?") + self.glob_rx(pat)
+        return any(re.fullmatch(rx, t) for t in targets)
+
+    def spellings(self, cwd):
+        """The copy's path as the session saw it, resolved, and as issue.py names it: under the test's temp folder as
+        tempfile gave it (on macOS /var/... for the /private/var/... a process sees as its folder)."""
+        real, real_t = os.path.realpath(cwd), os.path.realpath(self.t)
+        out = {cwd, real}
+        if real.startswith(real_t + "/"):
+            out.add(str(self.t) + real[len(real_t):])
+        return sorted(out)
+
+    def session(self, **rc):
+        """Wake a session for rob's issue 3 on rob/app with these repo settings, through the poll: its call."""
+        self.config({"rob/app": rc})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll")
+        self.assertIn("woke a session", r.stdout, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        return call
+
+    def review_call(self):
+        """A ready, green code fix with no review yet, as CodeFix sets one up, in a full-permission repo with a test
+        command (neither of which a review session gets): the poll wakes a review session. Its recorded call."""
+        self.config({"rob/app": {"permission": "full", "merge_low_risk": True, "merge_code_fixes": True,
+                                 "test_commands": ["python3 -m unittest"], "test_checks": ["tests"]}})
+        (self.home / "state" / "rob__app" / "prs.json").write_text(json.dumps(
+            {"3": proved({"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True})}))
+        pr = {"number": 7, "node_id": "PR_7", "user": user("rob"), "body": f"Fixes #3\n\n{MARK}", "state": "open",
+              "head": {"sha": "abc", "ref": "issue-it/3-fix", "repo": {"full_name": "rob/app"}},
+              "base": {"ref": "main"}, "html_url": "https://github.com/rob/app/pull/7"}
+        self.routes.update({
+            "GET repos/rob/app/pulls": [pr], "GET repos/rob/app/pulls/comments": [],
+            "GET repos/rob/app/compare/main...abc": {"behind_by": 0, "base_commit": {"sha": "m1"}},
+            "GET repos/rob/app/pulls/7": {"mergeable": True, "mergeable_state": "clean", "head": {"sha": "abc"}},
+            "GET repos/rob/app/pulls/7/files": FIX,
+            "GET repos/rob/app/commits/abc/check-runs": {"check_runs": [
+                {"name": "tests", "status": "completed", "conclusion": "success"},
+                {"name": "GitGuardian Security Checks", "status": "completed", "conclusion": "success"}]},
+            "GET repos/rob/app/commits/abc/status": {"state": "pending", "total_count": 0},
+            "PUT repos/rob/app/pulls/7/merge": {"merged": True, "sha": "merged1"},
+            "GET repos/rob/app/commits/merged1/check-runs": {"check_runs": []},
+            "GET repos/rob/app/issues/3/labels": []})
+        r = self.run_it("poll")
+        [call] = self.wait_claude()
+        self.assertIn("ISSUE_IT_REVIEW", call["env"], r.stdout + r.stderr)
+        return call
+
+    def started_as_ever(self, argv):
+        """The part of every session's command this task does not touch: -p <prompt>, json output, the playbook.
+        Returns what follows it."""
+        self.assertEqual((argv[0], argv[2:5]), ("-p", ["--output-format", "json", "--append-system-prompt"]))
+        return argv[6:]
+
+    def assert_git_folders_denied(self, call):
+        """The restricted session's command: some Edit(...) rule in --disallowedTools covers each path in MUST_COVER;
+        no file-tool rule there stops an ordinary edit; the rest of the deny list is today's; and --allowedTools holds
+        no file-tool rule at all."""
+        argv = call["argv"]
+        self.assertIn("--restricted", argv)
+        self.assertNotIn("bypassPermissions", argv)
+        deny, allow = self.entries(argv, "--disallowedTools"), self.entries(argv, "--allowedTools")
+        copies = self.spellings(call["cwd"])
+        edits = [m.group(1) for m in (re.fullmatch(r"Edit\((.+)\)", d) for d in deny) if m]
+        missing = [f"{rel} ({'folder' if d else 'file'})" for rel, d in self.MUST_COVER
+                   if not any(self.covers(p, rel, d, copies) for p in edits)]
+        self.assertEqual(missing, [], f"no Edit(...) rule in --disallowedTools covers these. The deny list: {deny}")
+        file_rules = [d for d in deny if re.match(self.FILE_TOOL, d)]
+        for rule in file_rules:
+            m = re.fullmatch(r"\w+\((.+)\)", rule)
+            self.assertTrue(m, f"{rule}: a file tool denied everywhere, not only inside .git")
+            too_much = [rel for rel, d in self.MUST_NOT_COVER if self.covers(m.group(1), rel, d, copies)]
+            self.assertEqual(too_much, [], f"{rule} also stops ordinary edits")
+        self.assertEqual(sorted(d for d in deny if d not in file_rules), sorted(self.GIT_DENY_TODAY))
+        self.assertFalse([a for a in allow if re.match(self.FILE_TOOL + r"\(", a)], allow)
+
+    # --- the reader the tests rely on ---
+
+    def test_the_pattern_reader_reads_rules_as_gitignore_does(self):
+        copies = ["/private/var/t/work/rob__app/20261217T000000.1", "/var/t/work/rob__app/20261217T000000.1"]
+        top, nested = (".git", True), ("vendor/x/.git", False)
+        top_in, nested_in = (".git/config", False), ("vendor/x/.git/config", False)
+        cases = {
+            "/.git/**": {top_in}, ".git/**": {top_in}, "./.git/**": {top_in}, "/.git/*": {top_in},
+            "**/.git/**": {top_in, nested_in}, "/**/.git/**": {top_in, nested_in},
+            "/.git": {top}, "./.git": {top}, "**/.git": {top, nested}, "/**/.git": {top, nested},
+            ".git": {top, nested},                          # a bare name: any depth
+            ".gi?": {top, nested},
+            "**/.git/": {top},                              # folders only, and the nested .git here is a file
+            "**": {top, nested, top_in, nested_in},
+            "*.md": set(), "src/.git": set(), "/vendor/.git": set(),
+            "//var/t/work/rob__app/20261217T000000.1/.git/**": {top_in},             # either spelling of the copy
+            "//private/var/t/work/rob__app/20261217T000000.1/**/.git": {top, nested},
+            "//elsewhere/.git/**": set(),
+            "///var/t/work/rob__app/20261217T000000.1/.git/**": set(),             # one slash too many
+            "~/.git/**": set(),                             # the home folder, not the copy
+        }
+        for pat, want in cases.items():
+            got = {p for p in (top, nested, top_in, nested_in) if self.covers(pat, p[0], p[1], copies)}
+            self.assertEqual(got, want, pat)
+        self.assertTrue(self.covers("/.git/**", ".git/refs/remotes/origin/main", False, copies))
+        self.assertFalse(self.covers("/.git/*", ".git/refs/remotes/origin/main", False, copies))
+        self.assertTrue(self.covers("*.md", "docs/a.md", False, copies))
+        self.assertTrue(self.covers("**/.git/", "vendor/x/.git", True, copies))
+        for pat in ("**/.git/**", "**/.git", ".git", "/.git/**"):
+            for rel in (".gitignore", ".github/workflows/ci.yml", "vendor/x/.gitkeep", "src/git/config", "x.git"):
+                self.assertFalse(self.covers(pat, rel, False, copies), (pat, rel))
+        self.assertTrue(self.covers("**/.git*", ".gitignore", False, copies))   # the over-broad rule the tests refuse
+
+    # --- a restricted session: the rules are there, as deny rules ---
+
+    def test_a_restricted_session_is_denied_writing_inside_the_copys_git_folder_and_any_nested_git(self):
+        self.assert_git_folders_denied(self.session())
+
+    def test_a_restricted_session_with_a_test_command_is_denied_the_same(self):
+        call = self.session(test_commands=["npm test"])
+        self.assertIn("Bash(npm test)", self.entries(call["argv"], "--allowedTools"))
+        self.assert_git_folders_denied(call)
+
+    # --- full and review sessions: unchanged ---
+
+    def test_a_full_session_gets_none_of_the_rules_and_is_started_as_before(self):
+        argv = self.session(permission="full")["argv"]
+        self.assertEqual(self.started_as_ever(argv), ["--permission-mode", "bypassPermissions"])
+
+    def test_a_review_session_is_started_exactly_as_before(self):
+        argv = self.review_call()["argv"]
+        s = SCRIPT.resolve().parent
+        self.assertEqual(self.started_as_ever(argv), [
+            "--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep,Bash", "--permission-prompts", "none",
+            "--allowedTools", "Read", "Glob", "Grep",
+            *[f"Bash(git {c}{t})" for c in ("status", "diff", "log", "show") for t in ("", " *")],
+            f"Bash(python3 {s}/issue.py thread rob/app *)", f"Bash(python3 {s}/issue.py review rob/app *)",
+            "--disallowedTools", *self.GIT_DENY_TODAY])
+
+    # --- permissions.md ---
+
+    def test_permissions_md_says_the_file_tools_cant_write_inside_git_and_names_the_limit(self):
+        """In the restricted part, one sentence says the file tools can't write inside `.git`, and one names the
+        limit: a command the session may run can still write files itself. Read loosely, by the words a sentence
+        holds, not by one exact wording."""
+        doc = (ROOT / "support" / "references" / "permissions.md").read_text()
+        part = re.search(r"(?ms)^## restricted\n(.*?)(?=^## )", doc)
+        self.assertTrue(part, "permissions.md has no '## restricted' part followed by another")
+        flat = " ".join(part.group(1).replace("’", "'").split()).lower()
+        sentences = re.split(r"(?<=[.!?])\s+", flat)
+        write = r"\bwrit(e|es|ing)\b"
+        wall = [x for x in sentences if re.search(r"(?<!\w)\.git(?![\w-])", x) and re.search(write, x)
+                and ("file tools" in x or re.search(r"\bedit\b", x))
+                and re.search(r"\b(can't|cannot|can not|never|won't|not)\b", x)]
+        limit = [x for x in sentences if re.search(r"\bcommands?\b", x) and re.search(write, x)
+                 and re.search(r"\b(still|itself)\b", x)]
+        self.assertTrue(wall, "no sentence in the restricted part says its file tools can't write inside .git")
+        self.assertTrue(limit, "no sentence in the restricted part says a command it may run can still write files")
+
+
 if __name__ == "__main__":
     unittest.main()
