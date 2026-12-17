@@ -1,5 +1,86 @@
 # Changelog
 
+## 0.16.0 -- 2026-12-16
+
+A stage now says what is true, a code fix merges only with a recorded test run that failed before the fix and
+passes with it, the model sessions use can be pinned, a rehearsal shows what a check would do, and a work folder
+inside `~/.claude` is refused.
+
+- New `issue.py poll --rehearse` wakes real sessions, tells each one it is rehearsing, and gives it
+  `ISSUE_IT_REHEARSE=1` (any `issue.py` command run with that set rehearses too). Nothing `issue.py` does then
+  reaches GitHub, a git remote or Teams: every comment, label, assignment, push, pull request, rebase, merge,
+  revert, Teams message and subscribe prints a line starting `REHEARSAL:` instead. A commit is still a real local
+  commit, and `issue.py test` runs the tests but records nothing. `lessons.py` saves no lesson either: with
+  `ISSUE_IT_REHEARSE=1`, `add`, `confirm`, `ignore` and `undo` still refuse what they refuse, then print one line
+  starting `REHEARSAL:` that says what they would save, and save nothing.
+- A rehearsal handles nothing. It saves no change to what the check has handled, to the members record, to a
+  repo's place in line for a free session, to anything recorded about GitHub's side (stages, pull requests,
+  test runs, review verdicts, merges, the Teams queue), or to the lessons, so the next real check works the same
+  events for real. It still writes the session's own record and output, and its sessions count toward
+  `wakes_per_hour`. A repo whose last real session's record is still there is not touched at all: the rehearsal
+  prints `REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it. `--rehearse` goes
+  only with `poll`, not with `--dry-run`, and is refused inside a session, like `poll`. The steps are in the
+  README, "Rehearse before you turn something on".
+- A rehearsal's limits. It holds only for `issue.py` and `lessons.py`: in full permission a session could still
+  call `gh` or `git push` itself, and its prompt tells it not to. A rehearsal session can't take a new fix past
+  `ready`, because `push` and `pr` record nothing, so only pull requests already open get a merge rehearsed. A
+  session woken for a member's issue that no real poll has recorded yet is told its text is hidden. With two ready
+  low-risk pull requests in one repo, a rehearsal says both would merge, while the real check merges one and the
+  other waits for a later check, because the default branch moved.
+- New `issue.py model <id>|none` pins the model every woken session is started with, a review session too
+  (`settings.model`, passed to Claude Code as `--model`), or removes the pin. Nothing is pinned unless you set it,
+  as before. An id is 1-100 letters, digits and `. _ - : [ ]`, starting with a letter or digit. `watch` (on the
+  line after its `watching ...` line) and `repos` (a new `model` key) say which model sessions use, or warn: "No
+  model is set: sessions use Claude Code's default model, which can change without notice. To pin one: issue.py
+  model <model id>".
+- A stage now ends from GitHub's own facts, at each visit. An issue at an open stage whose recorded pull request
+  was merged after the stage was set ends `done`. One that was closed on GitHub, with no recorded pull request
+  merged and none this skill opened for it still open, ends at the new closed stage `closed-by-person` (label
+  `issue-it:closed-by-person`). A closed issue whose pull request from this skill is still open is being worked
+  again: it keeps its stage, and once that pull request merges it ends `done`; if that pull request is closed
+  without being merged instead, the issue ends `closed-by-person` once a check reads it still closed. A stage set
+  at or after the merge, and an issue whose merged fix the check reverted or tried to revert, are left as they are.
+  This adds at most one GitHub read per such pull request, and none for one the visit already lists as open; when
+  that read says it is closed and not merged and the visit's list of issues does not hold the issue, one read of
+  the issue too. A failure in this step never stops a visit; `docs/DESIGN.md` ("Stages") says what such a failure
+  skips.
+- New `issue.py test <owner/repo> <n>`, on a restricted session's allow list: it runs the repo's set test
+  commands, exactly, in the session's copy, and records for that issue whether they passed at the commit it ran
+  on (the newest 20 runs are kept). Each command may run 30 minutes; past that it is stopped and counts as
+  failed. When a command ends, whatever it left running in its process group is stopped too.
+- The proof rule. `ready` for a change with any file that is not a document (`.md`, `.markdown`, `.rst`) needs a
+  recorded failing run at an earlier commit, and a passing run that names it at the head the session pushed (or
+  GitHub's rebase of that head). The background check merges no code fix without the same proof, and wakes no
+  review session for one that lacks it. A later failing run at that head withdraws an earlier pass; a later
+  passing run there does not. A pass at an older head of the line does not count once a run has failed at a newer
+  one.
+- On a restricted repo with no test command, `watch`, `set <owner/repo> permission restricted` and
+  `set <owner/repo> test_commands` with no commands now say so, name what they find in your checkout
+  (`python3 -m pytest`, `npm test` or `make test`), and print the `set` line that would allow one. Nothing is set
+  for you.
+- Before it makes a copy, the poll checks the work folder (where each wake makes its copy; `ISSUE_IT_WORK` sets
+  it) and the repo's folder in it. When either is `~/.claude` or inside it, however the path is written (a link,
+  another letter case or Unicode form, macOS's `/System/Volumes/Data` path, a `~/.claude` not made yet), it wakes
+  nothing, prints one FAILED line, and the events wait for the next check; `poll --dry-run` prints the same line.
+  A check that can't tell counts as inside. Claude Code refuses a session's edits inside `~/.claude` when nobody
+  can approve, so a session there could change nothing. The default work folder, `~/.local/share/issue-it/work`,
+  is outside it.
+
+Now refused (each is new in this version):
+
+- `issue.py model` inside a session, like `set`.
+- `status <owner/repo> <n> done` or `nothing-wrong` while the pull request this skill opened for the issue is
+  still open, or when GitHub can't say whether it is: leave it at `fix-ready`.
+- `status <owner/repo> <n> closed-by-person`, from anyone: only the check sets it.
+- `issue.py test` when no test command is set, for a member's issue (also when the members record can't be
+  read), and while the copy has a change not committed (a new file git does not ignore counts).
+- A test run during which the copy changed, even by a change put back before it ended, or its HEAD moved: it
+  records nothing, and exits 1. Files git ignores, and files inside a submodule, are not watched.
+- `ready` without the recorded runs, for a change with any file that is not a document, or when it can't read
+  the change in the copy (that counts as code); and `ready` when the branch moved while it ran.
+- The merge of a code fix without the recorded runs: it waits for a person.
+- A wake whose work folder is inside `~/.claude`.
+
 ## 0.15.0 -- 2026-12-13
 
 The background check stays inside GitHub's hourly limit with thousands of repos.

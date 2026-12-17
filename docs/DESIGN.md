@@ -8,9 +8,9 @@ and the place it answers. Intake, inform, triage, resolve (`/resolve-it`, `/debu
 | Question | Decision |
 |---|---|
 | Who is trusted | Per repo: the person running the skill (the login signed in to `gh` on that computer), always; the repo's owner (for an organisation's repo, its admins); and logins the user adds. When the person running it is not the repo's owner, `watch` names the owners and they are trusted only if the user accepts (`--trust-owner`). Having write access is not enough. |
-| Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. |
+| Where it runs | The user's Mac. A background job polls GitHub (default every 5 minutes) and wakes a headless `claude -p` session in a fresh clone of the repo. No secret goes into any repo. It uses the `gh` CLI's existing sign-in. The model a session is started with is `settings.model`: unset by default, and the default model can change without notice; `issue.py model <id>\|none` pins or clears it. |
 | How far it goes | Stops at the open pull request, kept current with the default branch: the poll rebases it, and a conflict wakes a session to redo the fix. The poll squash-merges low-risk fixes the session marked reviewed (`merge_low_risk`, on for a newly watched repo), and, where the owner turned on `merge_code_fixes`, small tested code fixes a separate read-only review session passed, whose named test checks are green; a code fix whose tests then fail on the default branch is reverted by git alone and code merges pause. Everything else still stops. |
-| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more, except a member's where the owner allows it, and a trusted person's plain comment on a member's issue wakes it while `members` is on, even after its author has left (`left`, the trust boundary, rule 9). |
+| What wakes it | From the watch on, at a poll; where a person acts, only a trusted one. A new issue (a pull request is never worked). A comment, on an older issue too: on an issue or pull request a trusted person opened, or on an alert issue, or one that starts `issue-it:` on any issue. An issue `github-actions[bot]` opens with one of the repo's `alert_labels`. On an open pull request it opened: a review comment, a failed or timed-out check on its head, a conflict with the default branch, and, for a code fix ready to merge (full permission, code merges on, test commands and test checks set) and its recorded test runs prove it (a failing run, then a passing run at the pushed head), a read-only review session. A run of the repo's own workflows on the default branch that ended in failure (not timed out or cancelled) and was scheduled, or was a push or manual run a trusted person started. What counts as after the watch: an issue created after it; a comment last changed after it (one written before and edited after counts); a run created up to a day before it and last changed after it (one re-run after it counts). A bot's comment never wakes it, nor does its own marked text. Anyone else's issue, pull request or comment gets a label and nothing more, except a member's where the owner allows it, and a trusted person's plain comment on a member's issue wakes it while `members` is on, even after its author has left (`left`, the trust boundary, rule 9). |
 | Who else reaches it | With `members` on for a repo (off by default): members of its organisation and collaborators on it, for an issue they open and their own later comments on it. Restricted with no test command, a report only, never merged on a session's word. No separate limit: they share the repo's `wakes_per_hour` (rule 9). |
 | What it works | A bug: the fix method, up to a pull request. A question or plain information: a short answer from the copy, ending at `done`. A change request: built test-first up to a pull request, with no steer line and no size limit, marked ready like a bug fix and merged only under the same rules (low-risk documents; a small, reviewed code change where code merges are on), anything else left for a person; one it can't build gets a plain answer saying why not. An admin request (access, a permission, a repo, a secret, a branch rule, a setting, this skill's own settings): nothing changed or prepared, checked read-only and escalated with a brief. Not sure which kind: an admin request first; then a question; then a bug; a change request only when a trusted person clearly asked for a difference. |
 | Status | One status comment per issue, edited in place, plus one stage label. A question and the final result are separate comments. |
@@ -238,7 +238,39 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
 ## Stages
 
 `looking` -> `needs-answer` (a question is waiting) -> `cause-found` -> `fix-ready` (PR linked) ->
-`done` | `nothing-wrong` | `stuck`. Labels are `issue-it:<stage>`, plus `needs-human` while it is `stuck`.
+`done` | `nothing-wrong` | `stuck` | `closed-by-person`. Labels are `issue-it:<stage>`, plus `needs-human` while
+it is `stuck`.
+
+At each visit, an issue at an open stage ends from GitHub's own facts: its recorded pull request merged, with the
+stage's own `at` earlier than that pull request's `merged_at`, ends `done` (a stage set at or after the merge --
+a handover after a reverted fix broke the default branch, or a reopened issue being worked again -- is left as it
+is, as is one where either time is missing or unreadable). A merged pull request never ends `closed-by-person`,
+even when GitHub gives no `merged_at`: only its issue closed by a person, with no recorded pull request merged
+and none this skill opened for it still open, ends `closed-by-person`. A closed issue whose pull request from this
+skill is still open (one the visit lists as open; nothing new is read for this) is being worked again, say by a
+session a trusted person's later comment woke: its stage is left as it is, and once that pull request merges it
+ends `done` as above. If that pull request is closed without being merged instead, nothing may list the issue
+again, so when the visit reads the pull request closed and not merged and its list of issues does not hold the
+issue, it reads the issue once (`repos/<owner>/<repo>/issues/<n>`): closed, it ends `closed-by-person`; open, it
+is left as it is. This step reads the issue in no other case. An issue whose recorded pull request has a
+`merged.json` record in a revert state (`reverting`, `revert-failed`, `reverted`, `revert-closed`) is skipped
+here entirely: after a revert the issue is a person's, whatever the clocks say. `status done` and
+`status nothing-wrong` are refused while the issue's pull request is still open, or when GitHub can't say whether
+it is (leave it at `fix-ready`; GitHub closes the issue itself once the pull request is merged).
+`status closed-by-person` is refused too: only the check sets it, from GitHub's own facts. A failed GitHub read
+or write while ending one issue's stage leaves its stage as it was (a status comment already edited stays
+edited), with one `FAILED` line, and skips only that issue: the issues after it still end.
+
+This step never stops a visit: waking and the cursor go on exactly as they would without it, and any `FAILED`
+line it prints makes the check exit 1. A `problems.json` that can't be read ends no stage, with one `FAILED`
+line. An open pull request the visit already lists is never read again. When a dry run or a rehearsal says,
+earlier in the same visit, that it would revert an issue's fix or merge its pull request, this step skips that
+issue (in memory only), so it says nothing the real check would not. Any other error ends the step for that
+repo's remaining issues at that visit, with one `FAILED to end stages` line: anything but a GitHub error, such as
+a GitHub answer that is not JSON or is empty, or an entry edited by hand such as `"rob/app#7": "fix-ready"`.
+"Remaining" means the entry the error came from and the entries after it in the alphabetical order of the
+`problems.json` keys, so `rob/app#10` comes before `rob/app#7`, and `rob/app#8` after it; the issues before it
+end as usual. An entry edited by hand does this again at every visit until it is fixed.
 
 ## Commands
 
@@ -249,8 +281,9 @@ review recorded. The list lives in `support/references/low-risk.md` and in the s
     /issue-it set <owner/repo> test_commands "<cmd>" ... | permission restricted|full
     /issue-it set <owner/repo> escalate_to <login> ... | teams_webhook <address>|none
     /issue-it set <owner/repo> members on|off   let organisation members and collaborators open requests
+    /issue-it model <id>|none     pin or clear the model woken sessions use
     /issue-it on | off            the background job (macOS launchd)
-    /issue-it poll [--dry-run]    one check now
+    /issue-it poll [--dry-run | --rehearse]   one check now (--rehearse: nothing issue.py does reaches GitHub, a git remote or Teams)
     /issue-it <issue url or owner/repo#n>   work one issue now, in this session
     /issue-it lessons [list waiting | confirm <id> | ignore <id>]
     /issue-it update              the installer's --check, what is new, the installer, the check again

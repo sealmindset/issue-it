@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.15.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.16.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -120,6 +120,10 @@ those holding only members' events, then the rest in alphabetical order. Each re
 `max_sessions` stops the Mac from running too many at once. `issue.py repos` shows the limit in force, how many
 sessions are running, and which repos wait and since when.
 
+A woken session's model is `settings.model`, unset by default: the default model can change without notice.
+Pin or clear it with `issue.py model <id>|none`; `watch` and `repos` show which model is pinned, or the
+warning when none is.
+
 ## Thousands of repos from one sign-in
 
 GitHub allows one sign-in 5,000 calls an hour, and reading one repo takes about 5. So the background check does
@@ -204,6 +208,45 @@ The repo's own files on its main branch (its `CLAUDE.md`, for one) steer the age
 main branch you trust.
 
 The details: `~/.claude/issue-it-support/references/permissions.md`.
+
+## Rehearse before you turn something on
+
+`issue.py poll --rehearse` wakes real sessions the same way the next real check would, except a repo whose last
+real session's record is still there: that repo is not touched at all, and the poll prints
+`REHEARSAL: <owner>/<repo>: a real session's record is left for the real check` for it instead. For the rest,
+nothing it does reaches GitHub, a git remote or Teams: every comment, label, push, pull request, merge,
+revert, Teams message and subscribe prints a line starting `REHEARSAL:` that says what it would do
+(`REHEARSAL: would ...`, or, for most of the poll's lines, `REHEARSAL: <owner>/<repo>: would ...`) instead of
+happening. A rehearsal handles nothing: it reads and works through the same events a real check would, but it
+saves no change to what has been handled, so the next real check sees and works the same events over again, for
+real. A rehearsal's sessions still count toward `wakes_per_hour`, the same as a real session's would.
+
+To see what a setting change would do (`merge_code_fixes on`, `merge_low_risk on`, a newly watched repo) before
+it can touch anything: first turn the background check off (`/issue-it off`). (`watch` itself already subscribes
+this GitHub sign-in to the repo on GitHub before any rehearsal runs; nothing else about a newly watched repo is
+touched yet.) Wait for any running session to end, then run one real `/issue-it poll` with the setting still as
+it was. If that poll wakes a session, wait for it to end and run `/issue-it poll` again, still with the setting
+unchanged, until a poll wakes nothing (this clears any session record left from before, for real). Then turn the
+setting on, run `/issue-it poll --rehearse`, and read the newest
+`~/.claude/issue-it/state/<owner>__<repo>/session-*.out`: the real polls just above also write one of these, so
+an older file there is not the rehearsal's. If a rehearsal prints
+`REHEARSAL: <owner>/<repo>: a real session's record is left for the real check`, set the setting back before you
+run any real poll. Then go back to the wait for a running session to end, and run a real poll again before you
+turn the setting on. Once you have seen enough, set the setting back to what you want and turn the background
+check back on (`/issue-it on`).
+
+A session woken this way is told it is rehearsing, and that the rule holds only for `issue.py` and `lessons.py`: it
+must not call `gh` or `git push` itself.
+
+A rehearsal session cannot take a new fix past `ready`: `push` and `pr` record nothing under rehearsal, so the
+merge rehearsal above covers only pull requests already open on GitHub, not a fix the rehearsal session makes.
+With two ready low-risk pull requests in one repo, a rehearsal (like a dry run) says both would merge, while the
+real check merges one and the other waits for a later check, because the default branch moved.
+
+A rehearsal saves no members record, so a rehearsal session woken for a member's issue that no real poll has
+recorded yet is told its text is hidden (as for someone not trusted); a rehearsal shows that a member's event
+wakes a session, not what that session does with the text. A record a real poll wrote earlier stays, and a
+rehearsal session for that issue does read the member's text.
 
 ## Where your data lives
 

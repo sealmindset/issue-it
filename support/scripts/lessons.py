@@ -12,6 +12,9 @@ fault (code | human | outside), fix, verified (what was seen after the fix), pla
 the owner can judge), next_time (one sentence: what to check first next time). Only these keys are kept, each
 cut to 600 characters, so nothing the owner doesn't see when approving can ride along. In a session the repo is
 always the session's own.
+
+In a rehearsal (ISSUE_IT_REHEARSE=1) add, confirm, ignore and undo still refuse what they refuse, then print one
+line starting REHEARSAL: that says what they would save, save nothing and exit 0.
 """
 import fcntl
 import json
@@ -33,6 +36,19 @@ FAULTS = ("code", "human", "outside")
 FIELD_CAP = 600
 SHOWN = ("id", "repo", "plain", "next_time")      # all a later session sees of a confirmed lesson
 STOP = set("the a an is are was it to of in on for and or not with that this be but so if at as by from".split())
+
+
+def rehearsing():
+    """A rehearsal: ISSUE_IT_REHEARSE=1, which `issue.py poll --rehearse` gives every session it wakes, read the
+    way issue.py reads it. Every command that would save a lesson says what it would save instead, and writes
+    nothing."""
+    return os.environ.get("ISSUE_IT_REHEARSE") == "1"
+
+
+def one_line(s):
+    """Text from a lesson, safe in a one-line message: anything that is not printable (a newline, a terminal
+    escape) becomes a space."""
+    return "".join(c if c.isprintable() else " " for c in str(s))
 
 
 def status(e):
@@ -109,6 +125,10 @@ def add(e):
         raise SystemExit(f"missing {missing}, or fault not one of {FAULTS}")
     if str(e["verified"]).strip().lower().rstrip(".") in ("not recorded", "n/a", "none", "unknown", "tbd"):
         raise SystemExit("say what was seen after the fix, not 'not recorded'")
+    if rehearsing():      # after every refusal; nothing is written, not even the lock or the folder
+        lid = f"L{len(load()) + 1:04d}"
+        return (f"REHEARSAL: would save lesson {lid} for {one_line(e['repo'])}#{one_line(e['issue'])}, waiting for "
+                f"the owner; nothing was saved")
     with lock():
         es = load()
         e.update(id=f"L{len(es) + 1:04d}", date=date.today().isoformat(), status="waiting")
@@ -117,6 +137,11 @@ def add(e):
 
 
 def review(lid, status):
+    """Returns the line to print. In a rehearsal, an unknown id is still refused first; nothing is written."""
+    if rehearsing():
+        if not any(e["id"] == lid.upper() for e in load()):
+            raise SystemExit(f"no lesson {lid}")
+        return f"REHEARSAL: would mark lesson {one_line(lid.upper())} {status}; nothing was saved"
     with lock():
         es = load()
         hit = [e for e in es if e["id"] == lid.upper()]
@@ -124,6 +149,7 @@ def review(lid, status):
             raise SystemExit(f"no lesson {lid}")
         hit[0].update(status=status, reviewed=date.today().isoformat())
         save(es)
+    return None
 
 
 def main(a):
@@ -145,8 +171,8 @@ def main(a):
         if in_session():
             print("refused: only the owner confirms or ignores a lesson, never a woken session", file=sys.stderr)
             return 1
-        review(a[1], {"confirm": "confirmed", "ignore": "ignored", "undo": "waiting"}[a[0]])
-        print(f"{a[1].upper()}: {a[0]}")
+        said = review(a[1], {"confirm": "confirmed", "ignore": "ignored", "undo": "waiting"}[a[0]])
+        print(said or f"{a[1].upper()}: {a[0]}")
     elif a == ["stats"]:
         es = load()
         print(json.dumps({"total": len(es), "status": dict(Counter(status(e) for e in es).most_common()),
