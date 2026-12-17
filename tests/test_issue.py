@@ -11606,6 +11606,118 @@ class MustHoldInCode(Base):
                              capture_output=True, text=True).stdout.strip()
         self.assertEqual(tip, self.head(cwd))
 
+    # --- Task 5b round 1: the push checks read the range's real file names and added lines, whatever the owner's git
+    # config or the copy's own attributes say about how git shows them (rules 46, 53, 59)
+
+    def held_on_main(self, *files):
+        """The default branch gets files ((name, text), ...), as relative_scene puts them there."""
+        for name, text in files:
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.checkout / name).write_text(text)
+        sh("git", "add", ".", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "held files", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+
+    def patch_seen(self, cwd):
+        """What `git log -p` shows for the range with the test's config: the secret check's view of it."""
+        return subprocess.run(["git", "log", "-p", "--format=%x00%B", "origin/main..HEAD"], cwd=cwd, env=self.env,
+                              capture_output=True, text=True, check=True).stdout
+
+    def refused_here(self, cwd, n, words, name, why):
+        """Pushed from the copy's top folder: one refusal naming name and why; nothing reaches origin and no branch
+        is recorded. Returns the run."""
+        r = self.run_it("push", "rob/app", str(n), words, cwd=cwd, env=self.sess(n))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stderr.startswith("refused: "), r.stderr)
+        self.assertIn(name, r.stderr)
+        self.assertIn(why, r.stderr)
+        self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        f = self.home / "state" / "rob__app" / "prs.json"
+        self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+        return r
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not installed, so no commit can be SSH-signed")
+    def test_push_refuses_a_ci_file_and_codeowners_in_ssh_signed_commits_with_log_show_signature(self):
+        # item 1: the owner signs commits with an SSH key (made here, no passphrase) and shows signatures in log
+        self.env.pop("SSH_AUTH_SOCK", None)                         # sign with this key only, never an agent's
+        key, signers = self.t / "k", self.t / "allowed_signers"
+        sh("ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(key), "-q", "-C", "t@t")
+        signers.write_text(f"t@t {(self.t / 'k.pub').read_text()}")
+        self.held_on_main(("CODEOWNERS", "* @rob\n"), (".github/workflows/ci.yml", "on: push\njobs: {}\n"))
+        with open(self.gitcfg, "a") as f:
+            f.write(f'[gpg]\n\tformat = ssh\n[gpg "ssh"]\n\tallowedSignersFile = {signers}\n'
+                    f"[user]\n\tsigningKey = {self.t / 'k.pub'}\n[commit]\n\tgpgSign = true\n"
+                    f"[log]\n\tshowSignature = true\n")
+        cwd = self.woken_copy(3)
+        for n, (name, text) in enumerate(((".github/workflows/ci.yml", "on: push\njobs: {run: {runs-on: x}}\n"),
+                                          ("CODEOWNERS", "* @alice\n")), start=40):
+            with self.subTest(name):
+                self.range_with(cwd, name, text, self.sess(n))      # issue.py commit: git signs, as the config says
+                signed = subprocess.run(["git", "log", "-1", "--no-show-signature", "--format=%G?"], cwd=cwd,
+                                        env=self.env, capture_output=True, text=True).stdout.strip()
+                self.assertEqual(signed, "G")                       # the session's commit really is signed
+                self.assertNotEqual(self.names_seen_from(cwd), [name])   # the gap: a signature line before the name
+                self.refused_here(cwd, n, "held", name, self.HAND)
+
+    def test_push_refuses_a_token_a_textconv_driver_hides_from_the_owners_or_the_copys_attributes(self):
+        # item 2: a text-conversion driver that dumps bytes, picked (a) by the owner's own attributes file, or (b) by
+        # a .gitattributes the session writes in the copy and never commits, the owner only defining the driver
+        (self.t / "attributes").write_text("*.bin diff=hex\n")
+        (self.t / "no-attributes").write_text("")                  # names no file: no attribute from outside here
+        driver = '[diff "hex"]\n\ttextconv = od -An -tx1\n'
+        base = self.gitcfg.read_text()
+        cwd = self.woken_copy(3)
+        for n, (case, attributes, copys, name) in enumerate(
+                (("owner's attributes file", self.t / "attributes", None, "token.bin"),
+                 ("copy's uncommitted .gitattributes", self.t / "no-attributes", "config.txt diff=hex\n", "config.txt")),
+                start=50):
+            with self.subTest(case):
+                self.gitcfg.write_text(base + f"[core]\n\tattributesFile = {attributes}\n" + driver)
+                if copys:
+                    (cwd / ".gitattributes").write_text(copys)
+                self.range_with(cwd, name, f"key = {self.TOKEN}\n", self.sess(n))
+                self.assertEqual(self.names_seen_from(cwd), [name])  # the range holds only the token's text file
+                if copys:
+                    self.assertIn("?? .gitattributes", subprocess.run(
+                        ["git", "status", "--porcelain"], cwd=cwd, env=self.env, capture_output=True,
+                        text=True).stdout)                          # never committed
+                self.assertNotIn("ghp_", self.patch_seen(cwd))      # the gap: git shows a byte dump, not the token
+                self.refused_here(cwd, n, "tok", name, self.SECRET)
+
+    def test_push_with_colour_always_publishes_a_range_that_only_removes_a_token_line(self):
+        # item 3: removing a secret is fine, whatever colour the owner's git config asks for
+        self.held_on_main(("fixture.txt", f"one\nkey = {self.TOKEN}\nthree\n"))
+        base = self.gitcfg.read_text()
+        cwd = self.woken_copy(3)
+        for n, setting in enumerate(("ui", "diff"), start=60):
+            with self.subTest(f"color.{setting}=always"):
+                self.gitcfg.write_text(base + f"[color]\n\t{setting} = always\n")
+                self.range_with(cwd, "fixture.txt", "one\nthree\n", self.sess(n))
+                self.assertIn("\x1b[", self.patch_seen(cwd))       # git colours what the secret check reads
+                r = self.run_it("push", "rob/app", str(n), "drop", cwd=cwd, env=self.sess(n))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip(), f"issue-it/{n}-drop")
+                self.assertIn(f"refs/heads/issue-it/{n}-drop", self.origin_refs())
+                tip = subprocess.run(["git", "-C", str(self.t / "origin.git"), "rev-parse",
+                                      f"refs/heads/issue-it/{n}-drop"], capture_output=True, text=True).stdout.strip()
+                self.assertEqual(tip, self.head(cwd))
+
+    def test_push_with_diff_prefix_settings_refuses_a_token_and_names_its_file(self):
+        # item 4: the refusal names config.txt, as it does with git's own a/ and b/ prefixes
+        base = self.gitcfg.read_text()
+        cwd = self.woken_copy(3)
+        self.range_with(cwd, "config.txt", f"key = {self.TOKEN}\n", self.sess(70))
+        control = self.refused_here(cwd, 70, "tok", "config.txt", self.SECRET)     # no prefix setting: holds today
+        for case, settings in (("diff.noprefix", "[diff]\n\tnoprefix = true\n"),
+                               ("diff.srcPrefix and dstPrefix", "[diff]\n\tsrcPrefix = x/\n\tdstPrefix = y/\n")):
+            with self.subTest(case):
+                self.gitcfg.write_text(base + settings)
+                self.assertNotIn("diff --git a/config.txt b/config.txt", self.patch_seen(cwd))   # the setting is on
+                r = self.refused_here(cwd, 70, "tok", "config.txt", self.SECRET)
+                self.assertNotIn("diff --git", r.stderr)
+                self.assertEqual(r.stderr, control.stderr)
+
 
 
 if __name__ == "__main__":
