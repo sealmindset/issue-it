@@ -11425,6 +11425,77 @@ class MustHoldInCode(Base):
         self.assertEqual(r.returncode, 0, r.stderr)                             # the copy can build on it
         self.assertEqual(self.head(call["cwd"]), sha)
 
+    # --- round 2 (Task 5): what review 2 and adversarial round 2 found
+
+    DEEP = "[" * 200000      # Python's JSON reader raises RecursionError on this (150,000 already does on 3.15.0)
+
+    # item 1: a state file too deep for the JSON reader gets the same short line as any unreadable one, no traceback
+
+    def test_a_prs_json_too_deep_to_read_in_a_members_repo_refuses_a_question_in_one_line(self):
+        self.members_pr_scene().write_text(self.DEEP)      # members.json records #5; prs.json can't be read
+        r = self.ask(9, "Which page shows the error?", self.member_sess("s1", 5, 9))
+        self.one_refusal(r, "RecursionError")
+        self.assertEqual(self.writes(), [])                         # nothing posted, nothing labelled
+
+    def test_a_question_record_too_deep_to_read_refuses_a_question_in_one_line(self):
+        self.members_repo(5)
+        (self.home / "state" / "acme__app" / "questions-s1.json").write_text(self.DEEP)
+        r = self.ask(5, "Which page shows the error?", self.member_sess("s1", 5))
+        self.one_refusal(r, "RecursionError")
+        self.assertEqual(self.writes(), [])
+
+    def test_pr_with_problems_json_too_deep_to_read_says_one_failed_line_and_the_pull_request_stays_recorded(self):
+        cwd, env = self.pr_scene()
+        f = self.home / "state" / "problems.json"
+        f.write_text(self.DEEP)
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)           # the pull request is open
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn(self.LINK, r.stdout)
+        self.assertEqual(self.recorded_pr(), {"pr": 9, "branch": "issue-it/3-fix-export"})
+        self.assertEqual(len(self.failed_lines(r)), 1, r.stdout + r.stderr)
+        self.assertEqual([c["path"] for c in self.writes() if c["path"] == "repos/rob/app/pulls"],
+                         ["repos/rob/app/pulls"])                       # the pull request opened, once
+        self.assertEqual([c for c in self.writes() if "/issues/" in c["path"] or c["path"].endswith("/labels")],
+                         [])                                             # no status comment, no label at all
+        self.assertEqual(f.read_text(), self.DEEP)                       # and no stage written here
+
+    # item 2: rule 13 holds on ask while members.json can't be read (that counts as recording every issue)
+
+    def test_with_members_json_unreadable_a_member_session_still_gets_one_question(self):
+        self.members_repo(5)
+        (self.home / "state" / "acme__app" / "members.json").write_text("{not json")
+        env = self.member_sess("s1", 5)
+        r = self.ask(5, "Which page?", env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("acme/app#5: ask posted", r.stdout)
+        r = self.ask(5, "And which browser?", env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        posted = self.posted(5)
+        self.assertEqual(len(posted), 1)
+        self.assertIn("Which page?", posted[0])
+
+    # item 3: the two guards that keep the prs.json refusal from the owner's shell and from a repo with no member
+
+    def test_the_owners_own_shell_asks_on_a_members_issue_with_prs_json_unreadable(self):
+        self.members_repo(5)
+        (self.home / "state" / "acme__app" / "prs.json").write_text("{not json")
+        r = self.ask(5, "Owner asks.", self.env)                    # no session: no limit, prs.json not needed
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("acme/app#5: ask posted", r.stdout)
+        self.assertEqual(len(self.posted(5)), 1)
+
+    def test_a_trusted_session_in_a_repo_with_no_members_json_asks_with_prs_json_unreadable(self):
+        self.members_repo()
+        (self.home / "state" / "acme__app" / "members.json").unlink()    # no member's issue recorded here
+        (self.home / "state" / "acme__app" / "prs.json").write_text("{not json")
+        r = self.ask(8, "Which page?", dict(self.sess(8, repo="acme/app"), ISSUE_IT_SESSION="s0"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # as today: prs.json is not read
+        self.assertIn("acme/app#8: ask posted", r.stdout)
+        self.assertEqual(len(self.posted(8)), 1)
+
 
 
 if __name__ == "__main__":
