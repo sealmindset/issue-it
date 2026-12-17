@@ -246,6 +246,20 @@ class TrustBoundary(Base):
         self.assertEqual(oct(batch.stat().st_mode & 0o777), "0o600")
 
     def test_session_runs_in_a_fresh_copy_with_an_allow_listed_environment(self):
+        """The session (restricted: config() sets it) gets only allow-listed names. Since Task 5c round 1 these include
+        the three GIT_CONFIG_* names that make its git refuse a bare repo it finds by looking around, with exactly
+        their values, and no other name starting GIT_ (the owner's GIT_CONFIG_GLOBAL stays out). The shared claude
+        stand-in records names only, so a stand-in written here records every GIT_* value first, then runs it."""
+        git_env = self.t / "session-git-env.json"
+        shared = str(STANDIN / "claude")
+        claude = self.t / "claude-recording-git-values"
+        claude.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                          f"with open({str(git_env)!r}, 'w') as f:\n"
+                          "    json.dump({k: v for k, v in os.environ.items() if k.startswith('GIT_')}, f)\n"
+                          f"os.execv({shared!r}, [{shared!r}, *sys.argv[1:]])\n")
+        claude.chmod(0o755)
+        self.env["ISSUE_IT_CLAUDE"] = str(claude)
+        self.assertIn("GIT_CONFIG_GLOBAL", self.env)                   # a GIT_ name the owner's shell has
         self.config({"rob/app": {}})
         (self.checkout / "README.md").write_text("local uncommitted edit\n")
         self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
@@ -257,11 +271,15 @@ class TrustBoundary(Base):
         self.assertEqual((cwd / "README.md").read_text(), "hi\n")     # origin/main, not the local edit
         head = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
         self.assertEqual(head.stdout.strip(), "HEAD")                  # detached
+        safe_git = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository",
+                    "GIT_CONFIG_VALUE_0": "explicit"}
         allowed = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "SSH_AUTH_SOCK",
-                   "ISSUE_IT_HOME", "ISSUE_IT_WORK", "ISSUE_IT_SESSION", "ISSUE_IT_REPO", "ISSUE_IT_NUMBERS"}
+                   "ISSUE_IT_HOME", "ISSUE_IT_WORK", "ISSUE_IT_SESSION", "ISSUE_IT_REPO", "ISSUE_IT_NUMBERS", *safe_git}
         extra = [k for k in call["env"] if k not in allowed and not k.startswith("LC_")
                  and k not in ("PWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING", "OLDPWD")]   # set by the OS itself
         self.assertEqual(extra, [])
+        self.assertEqual(sorted(k for k in call["env"] if k.startswith("GIT_")), sorted(safe_git))
+        self.assertEqual(json.loads(git_env.read_text()), safe_git)    # exactly these values, no other GIT_ name
         self.assertIn("LC_ALL", call["env"])
         self.assertIn("ISSUE_IT_SESSION", call["env"])
         self.assertEqual((call["repo"], call["numbers"]), ("rob/app", "3"))
@@ -11496,7 +11514,9 @@ class MustHoldInCode(Base):
         self.assertIn("acme/app#8: ask posted", r.stdout)
         self.assertEqual(len(self.posted(8)), 1)
 
-    # --- Task 5b: push reads every changed file, whatever folder of the copy it runs from (rules 46, 53, 59)
+    # --- Task 5b: push's checks read every changed file, whatever folder of the copy they run from (rules 46, 53, 59).
+    # Since Task 5c round 1 push itself runs only from the copy's top folder (in_copy), so the checks are also run
+    # straight from src/ (checks_from): the diff.relative guard (--no-relative in RAW_DIFF_FLAGS) stays tested.
 
     HAND = "the owner makes that change by hand"
     SECRET = "looks like it holds a secret"
@@ -11533,48 +11553,78 @@ class MustHoldInCode(Base):
                              cwd=folder, env=self.env, capture_output=True, text=True, check=True).stdout
         return [x.strip("\n") for x in out.split("\0") if x.strip("\n")]
 
-    def refused_from_src_as_from_the_top(self, cwd, n, words, name, why):
-        """The range is pushed from the copy's top folder, then from its src/ folder: both refused with the same
-        one line, naming name and why; nothing reaches origin and no branch is recorded."""
-        env = self.sess(n)
-        self.assertEqual(self.names_seen_from(cwd), [name])
-        self.assertEqual(self.names_seen_from(cwd / "src"), [])     # the gap: from src/, git lists no root file
-        top = self.run_it("push", "rob/app", str(n), words, cwd=cwd, env=env)
-        self.assertEqual(top.returncode, 1, top.stdout + top.stderr)
-        r = self.run_it("push", "rob/app", str(n), words, cwd=cwd / "src", env=env)
+    def checks_from(self, folder):
+        """What push's own checks (publish_problem against origin/main) say about the range with folder as the working
+        folder and the test's git config (diff.relative = true): the reason, or None. push itself now runs only from
+        the copy's top folder, so the checks run here by themselves, in a child process that imports issue.py from the
+        scripts folder under python3 -I (nothing in folder is imported)."""
+        r = subprocess.run(["python3", "-I", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import issue; "
+                            "print(json.dumps(issue.publish_problem('origin/main')))", str(SCRIPT.parent)],
+                           cwd=folder, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def refused_below_the_top(self, cwd, n, words):
+        """push run from the copy's src/ folder: refused by the copy-top rule (in_copy) before any check, in one line
+        that starts 'refused: ' and names the copy's top folder to cd to. Nothing reaches origin, no branch is recorded
+        and the token never shows. Returns the refusal."""
+        r = self.run_it("push", "rob/app", str(n), words, cwd=cwd / "src", env=self.sess(n))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertTrue(r.stderr.startswith("refused: "), r.stderr)
-        self.assertIn(name, r.stderr)
-        self.assertIn(why, r.stderr)
-        self.assertEqual(r.stderr, top.stderr)                      # exactly as from the top folder
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        top = self.home / "work" / "rob__app" / cwd.name
+        self.assertRegex(r.stderr, rf"\bcd {re.escape(str(top))}(\s|$)")    # the top folder itself, not src/
         self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
         self.assertEqual(self.origin_refs(), ["refs/heads/main"])
         f = self.home / "state" / "rob__app" / "prs.json"
         self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+        return r.stderr
 
-    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_changes_the_root_codeowners(self):
+    def checks_refuse_from_src_and_push_only_from_the_top(self, cwd, n, words, name, why):
+        """With the test's diff.relative config, git run from src/ lists no root file of the range. Still, push's own
+        checks run from src/ refuse it, naming name and why, exactly as from the top folder. push from src/ is refused
+        by the copy-top rule before any check; push from the top folder says the checks' reason. Nothing reaches
+        origin and no branch is recorded."""
+        self.assertEqual(self.names_seen_from(cwd), [name])
+        self.assertEqual(self.names_seen_from(cwd / "src"), [])     # the gap: from src/, git lists no root file
+        problem = self.checks_from(cwd / "src")
+        self.assertIsNotNone(problem, "push's checks run from src/ found nothing: diff.relative hid the root file")
+        self.assertIn(name, problem)
+        self.assertIn(why, problem)
+        self.assertNotIn(self.TOKEN, problem)
+        self.assertEqual(problem, self.checks_from(cwd))            # exactly as from the top folder
+        self.assertNotIn(why, self.refused_below_the_top(cwd, n, words))     # the copy-top rule, not the checks
+        top = self.run_it("push", "rob/app", str(n), words, cwd=cwd, env=self.sess(n))
+        self.assertEqual(top.returncode, 1, top.stdout + top.stderr)
+        self.assertEqual(top.stderr, f"refused: {problem}\n")       # the checks' own reason, in one line
+        self.assertNotIn(self.TOKEN, top.stdout + top.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        f = self.home / "state" / "rob__app" / "prs.json"
+        self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+
+    def test_push_from_a_subfolder_is_refused_and_its_checks_there_with_diff_relative_refuse_the_root_codeowners(self):
         cwd = self.relative_scene()
         self.range_with(cwd, "CODEOWNERS", "* @alice\n", self.sess(10))
-        self.refused_from_src_as_from_the_top(cwd, 10, "owners", "CODEOWNERS", self.HAND)
+        self.checks_refuse_from_src_and_push_only_from_the_top(cwd, 10, "owners", "CODEOWNERS", self.HAND)
 
-    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_changes_a_ci_workflow(self):
+    def test_push_from_a_subfolder_is_refused_and_its_checks_there_with_diff_relative_refuse_a_ci_workflow(self):
         cwd = self.relative_scene()
         self.range_with(cwd, ".github/workflows/ci.yml", "on: push\njobs: {run: {runs-on: x}}\n", self.sess(11))
-        self.refused_from_src_as_from_the_top(cwd, 11, "ci", ".github/workflows/ci.yml", self.HAND)
+        self.checks_refuse_from_src_and_push_only_from_the_top(cwd, 11, "ci", ".github/workflows/ci.yml", self.HAND)
 
-    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_adds_a_root_file_holding_a_token(self):
+    def test_push_from_a_subfolder_is_refused_and_its_checks_there_with_diff_relative_refuse_a_root_token_file(self):
         cwd = self.relative_scene()
         self.range_with(cwd, "config.txt", f"key = {self.TOKEN}\n", self.sess(12))
-        self.refused_from_src_as_from_the_top(cwd, 12, "tok", "config.txt", self.SECRET)
+        self.checks_refuse_from_src_and_push_only_from_the_top(cwd, 12, "tok", "config.txt", self.SECRET)
 
-    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_adds_a_root_binary_file(self):
+    def test_push_from_a_subfolder_is_refused_and_its_checks_there_with_diff_relative_refuse_a_root_binary_file(self):
         cwd = self.relative_scene()
         sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
         (cwd / "logo.png").write_bytes(b"\x89PNG\x00\x00\x01binary")      # as the existing binary-file refusal
         sh("git", "add", "logo.png", cwd=cwd)
         r = self.run_it("commit", "rob/app", stdin="add logo.png", cwd=cwd, env=self.sess(13))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.refused_from_src_as_from_the_top(cwd, 13, "logo", "logo.png", "is a binary file")
+        self.checks_refuse_from_src_and_push_only_from_the_top(cwd, 13, "logo", "logo.png", "is a binary file")
 
     def test_push_from_the_top_folder_with_diff_relative_still_refuses_all_three(self):
         cwd = self.relative_scene()                                 # control: this holds today
@@ -11593,12 +11643,14 @@ class MustHoldInCode(Base):
                 self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
                 self.assertEqual(self.origin_refs(), ["refs/heads/main"], name)
 
-    def test_push_from_a_subfolder_with_diff_relative_still_publishes_a_harmless_change(self):
-        cwd = self.relative_scene()                                 # control: this holds today
+    def test_push_from_a_subfolder_is_refused_and_from_the_top_with_diff_relative_publishes_a_harmless_change(self):
+        cwd = self.relative_scene()                                 # control: a harmless change still publishes
         env = self.sess(30)
         self.range_with(cwd, "src/app.py", "print('hello')\n", env)
         self.assertEqual(self.names_seen_from(cwd / "src"), ["app.py"])     # diff.relative is on from src/
-        r = self.run_it("push", "rob/app", "30", "fix-app", cwd=cwd / "src", env=env)
+        self.assertIsNone(self.checks_from(cwd / "src"))            # the checks from src/ refuse nothing harmless
+        self.refused_below_the_top(cwd, 30, "fix-app")
+        r = self.run_it("push", "rob/app", "30", "fix-app", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "issue-it/30-fix-app")
         self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/30-fix-app", "refs/heads/main"])
