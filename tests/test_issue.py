@@ -12190,8 +12190,12 @@ class NoGitWrites(Base):
 
     The rules are held by what they cover, not by how they are spelled: `covers` reads one rule's pattern as the
     facts (.make-it/sdd/briefs/task-5c-facts.md) say Claude Code reads a rule given on the command line, with
-    gitignore's meaning for `**`, `*` and `?`. `test_the_pattern_reader_reads_rules_as_gitignore_does` holds the
-    reader itself on patterns whose meaning is known."""
+    gitignore's meaning for `**`, `*`, `?` and bracket sets `[...]`. The two `test_the_pattern_reader_*` tests hold
+    the reader itself on patterns whose meaning is known.
+
+    Round 1 (the brief's "Task 5c round 1"): this Mac's disk ignores letter case, so `.GIT/config` is `.git/config`.
+    The rules must hold in any letter case. The reader matches letters case-sensitively, so a lower-case rule does not
+    cover `.GIT`; only a rule written for any case (`.[gG][iI][tT]`) does. permissions.md says so too."""
 
     # The deny list as GIT_DENY held it before this task. A review session keeps exactly this; a restricted
     # session keeps it and gains only the rules on its file tools.
@@ -12201,15 +12205,21 @@ class NoGitWrites(Base):
                       "Bash(git branch --delete *)", "Bash(git * --output*)", "Bash(git * --upload-pack*)",
                       "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
     # (path inside the copy, is a folder). The copy's own .git is a folder; a nested .git is a folder (a repo inside
-    # the repo) or a file (`gitdir: ...`, as a submodule has), so both.
+    # the repo) or a file (`gitdir: ...`, as a submodule has), so both. This Mac's disk ignores letter case (a write
+    # to .GIT/config lands in .git/config, and git takes a nested x/.GIT file as a repo), so the same names in other
+    # letter cases too.
     MUST_COVER = ((".git", True), (".git", False), (".git/config", False), (".git/HEAD", False),
                   (".git/refs/remotes/origin/main", False), (".git/hooks/pre-commit", False),
                   (".git/info/exclude", False), (".git/objects/ab/cdef0123", False), (".git/modules/sub/config", False),
                   ("vendor/x/.git", False), ("vendor/x/.git", True), ("vendor/x/.git/config", False),
-                  ("a/b/c/.git/HEAD", False))
-    # Ordinary edits the session must keep: nothing else changes.
+                  ("a/b/c/.git/HEAD", False),
+                  (".GIT", True), (".GIT", False), (".GIT/config", False), (".Git/HEAD", False),
+                  ("x/.GIT", False), ("x/.GIT", True), ("x/.gIt/config", False))
+    # Ordinary edits the session must keep: nothing else changes. .GITIGNORE is the file a session edits as
+    # .gitignore on this disk: a rule written for any case must still leave it alone.
     MUST_NOT_COVER = (("README.md", False), ("src/app.py", False), (".gitignore", False),
-                      (".github/workflows/ci.yml", False), ("vendor/x/.gitkeep", False), ("src/git/config", False))
+                      (".github/workflows/ci.yml", False), ("vendor/x/.gitkeep", False), ("src/git/config", False),
+                      (".gitattributes", False), (".gitmodules", False), (".GITIGNORE", False))
     FILE_TOOL = r"(Edit|Write|NotebookEdit|MultiEdit|Read)\b"
 
     # --- helpers ---
@@ -12225,37 +12235,88 @@ class NoGitWrites(Base):
         return out
 
     @staticmethod
-    def glob_rx(pat):
+    def bracket(pat, i):
+        """The bracket set that opens at pat[i] ('['), read as git's own matcher (wildmatch) reads one: a regular
+        expression for the one character it matches, and the index just after its ']'. Members are single
+        characters and ranges such as `a-z`; `!` or `^` first takes any character not in the set; a ']' first is a
+        member; `\\x` is x; a '-' first or last is itself; a range written backwards adds nothing (its first
+        character is still a member on its own, as in git). The set never matches '/'. (None, None) when the set is
+        never closed: git then matches nothing with the pattern. A `[:class:]` inside the set stops the reader with
+        an error rather than a guess (no rule here needs one)."""
+        j = i + 1
+        neg = pat[j:j + 1] in ("!", "^")
+        j += neg
+        body, prev = "", None
+        while True:
+            if j >= len(pat):
+                return None, None
+            c = pat[j]
+            if pat.startswith("[:", j):
+                raise ValueError(f"{pat!r}: a [:class:] in a bracket set, which this reader does not read")
+            if c == "\\":
+                j += 1
+                if j >= len(pat):
+                    return None, None
+                body, prev = body + re.escape(pat[j]), pat[j]
+            elif c == "-" and prev is not None and j + 1 < len(pat) and pat[j + 1] != "]":
+                j += 1
+                if pat[j] == "\\":
+                    j += 1
+                    if j >= len(pat):
+                        return None, None
+                if prev <= pat[j]:
+                    body += f"{re.escape(prev)}-{re.escape(pat[j])}"
+                prev = None
+            else:
+                body, prev = body + re.escape(c), c
+            j += 1
+            if pat[j:j + 1] == "]":
+                break
+        if neg:
+            return f"[^/{body}]", j + 1
+        return (f"(?!/)[{body}]" if body else "(?!)"), j + 1
+
+    @staticmethod
+    def glob_rx(pat, literal=False):
         """gitignore's glob as a regular expression over a '/'-separated path. A whole `**` segment: first, any
         folders (or none) before; last, everything inside; between, any folders (or none). `*` is any run of
-        characters but '/', `?` one character but '/', `\\x` is x. A `[` is read as itself: no rule here needs a
-        bracket, and reading one plainly can only make a pattern match less, never more."""
-        segs, rx = pat.split("/"), ""
-        for k, seg in enumerate(segs):
-            last = k == len(segs) - 1
-            if seg == "**":
-                rx += ".+" if last else "(?:[^/]+/)*"
-                continue
-            i = 0
-            while i < len(seg):
-                c = seg[i]
-                if c == "\\" and i + 1 < len(seg):
-                    i += 1
-                    rx += re.escape(seg[i])
-                else:
-                    rx += {"*": "[^/]*", "?": "[^/]"}.get(c) or re.escape(c)
+        characters but '/', `?` one character but '/', `\\x` is x, and `[...]` is one character from a bracket set
+        (`bracket`), or, with literal, a '[' is itself (a matcher that does not read bracket sets). Letters match
+        their own case only, as git reads a pattern with core.ignorecase off: `.git` does not match `.GIT`, and
+        `.[gG][iI][tT]` matches both."""
+        rx, i, n = "", 0, len(pat)
+        while i < n:
+            c = pat[i]
+            if pat.startswith("**", i) and (i == 0 or pat[i - 1] == "/") and (i + 2 == n or pat[i + 2] == "/"):
+                rx += ".+" if i + 2 == n else "(?:[^/]+/)*"
+                i += 3
+            elif c == "[" and not literal:
+                one, i = NoGitWrites.bracket(pat, i)
+                if one is None:
+                    return "(?!)"
+                rx += one
+            elif c == "\\" and i + 1 < n:
+                rx += re.escape(pat[i + 1])
+                i += 2
+            else:
+                rx += {"*": "[^/]*", "?": "[^/]"}.get(c) or re.escape(c)
                 i += 1
-            rx += "" if last else "/"
         return rx
 
-    def covers(self, pattern, rel, is_dir, copies):
+    def covers(self, pattern, rel, is_dir, copies, literal=False):
         """Whether the pattern of one rule given on the command line, in a session started in the copy, matches the
         path rel inside the copy (rel is '/'-separated; is_dir: rel is a folder). Where it starts, as the facts say
         Claude Code reads it: `//x` from the filesystem root (the copy under each spelling in copies), `~/x` from the
         home folder, `/x` and `./x` from the copy. Then as gitignore reads it: a pattern with a '/' before its end is
-        held to that place, one without (a bare name) matches at any depth, and a '/' at its end matches folders
-        only. A pattern matches the whole path or nothing: one that names a folder is not taken to cover what is
-        inside it, since the docs promise that only for `/**`."""
+        held to that place, one without (a bare name) matches at any depth, the top included, as `**/name` does,
+        and a '/' at its end matches folders only. Letters are matched case-sensitively. literal: a '[' is read as
+        itself (glob_rx).
+
+        The docs (code.claude.com/docs/en/permissions.md, read 2026-12-17) also say a pattern that matches a folder
+        matches the files under it, so `Edit(**/.git)` alone would cover `.git/config`. This reader does not: a
+        pattern matches the whole path or nothing. That is stricter than the docs on purpose: a rule set passes only
+        if it names what is inside `.git` (`/**`) as well as `.git` itself, so it holds even if the docs'
+        folder rule does not."""
         home = os.path.expanduser("~")
         full = [f"{c.rstrip('/')}/{rel}" for c in copies]
         anchored = True
@@ -12274,8 +12335,16 @@ class NoGitWrites(Base):
             if not is_dir:
                 return False
             pat = pat.rstrip("/")
-        rx = ("" if anchored else "(?:.*/)?") + self.glob_rx(pat)
+        rx = ("" if anchored else "(?:.*/)?") + self.glob_rx(pat, literal)
         return any(re.fullmatch(rx, t) for t in targets)
+
+    def stops(self, pattern, rel, is_dir, copies):
+        """Whether a deny rule with this pattern stops an edit to rel: it covers rel, or a folder above it (the docs:
+        a pattern that matches a folder also matches the files under it). Used for the ordinary edits only, where
+        reading more into a rule is the safe side."""
+        parts = rel.split("/")
+        return self.covers(pattern, rel, is_dir, copies) or any(
+            self.covers(pattern, "/".join(parts[:k]), True, copies) for k in range(1, len(parts)))
 
     def spellings(self, cwd):
         """The copy's path as the session saw it, resolved, and as issue.py names it: under the test's temp folder as
@@ -12330,8 +12399,9 @@ class NoGitWrites(Base):
 
     def assert_git_folders_denied(self, call):
         """The restricted session's command: some Edit(...) rule in --disallowedTools covers each path in MUST_COVER;
-        no file-tool rule there stops an ordinary edit; the rest of the deny list is today's; and --allowedTools holds
-        no file-tool rule at all."""
+        each lower-case one stays covered even by a matcher that reads '[' as itself (the brief keeps the lower-case
+        rules for that case); no file-tool rule there stops an ordinary edit; the rest of the deny list is today's;
+        and --allowedTools holds no file-tool rule at all."""
         argv = call["argv"]
         self.assertIn("--restricted", argv)
         self.assertNotIn("bypassPermissions", argv)
@@ -12341,11 +12411,15 @@ class NoGitWrites(Base):
         missing = [f"{rel} ({'folder' if d else 'file'})" for rel, d in self.MUST_COVER
                    if not any(self.covers(p, rel, d, copies) for p in edits)]
         self.assertEqual(missing, [], f"no Edit(...) rule in --disallowedTools covers these. The deny list: {deny}")
+        plain = [f"{rel} ({'folder' if d else 'file'})" for rel, d in self.MUST_COVER if ".git" in rel.split("/")
+                 and not any(self.covers(p, rel, d, copies, literal=True) for p in edits)]
+        self.assertEqual(plain, [], f"read by a matcher that takes '[' as itself, no Edit(...) rule covers these. "
+                                    f"The deny list: {deny}")
         file_rules = [d for d in deny if re.match(self.FILE_TOOL, d)]
         for rule in file_rules:
             m = re.fullmatch(r"\w+\((.+)\)", rule)
             self.assertTrue(m, f"{rule}: a file tool denied everywhere, not only inside .git")
-            too_much = [rel for rel, d in self.MUST_NOT_COVER if self.covers(m.group(1), rel, d, copies)]
+            too_much = [rel for rel, d in self.MUST_NOT_COVER if self.stops(m.group(1), rel, d, copies)]
             self.assertEqual(too_much, [], f"{rule} also stops ordinary edits")
         self.assertEqual(sorted(d for d in deny if d not in file_rules), sorted(self.GIT_DENY_TODAY))
         self.assertFalse([a for a in allow if re.match(self.FILE_TOOL + r"\(", a)], allow)
@@ -12383,6 +12457,91 @@ class NoGitWrites(Base):
                 self.assertFalse(self.covers(pat, rel, False, copies), (pat, rel))
         self.assertTrue(self.covers("**/.git*", ".gitignore", False, copies))   # the over-broad rule the tests refuse
 
+    def test_the_pattern_reader_reads_bracket_sets_as_git_does(self):
+        """Each (pattern, path, matches) here was also read by git's own matcher (git check-ignore --no-index,
+        core.ignorecase=false) and gave the same answer: .make-it/sdd/reports/task-5c-tests-r1.md."""
+        copies = ["/var/t/work/rob__app/20261217T000000.1"]
+        cases = [
+            ("/[abc]", "a", True), ("/[abc]", "d", False),
+            ("/x[a-c]y", "xby", True), ("/x[a-c]y", "xdy", False), ("/x[a-c]y", "x-y", False),
+            ("/x[!a-c]y", "xdy", True), ("/x[!a-c]y", "xby", False), ("/x[!a-c]y", "x/y", False),
+            ("/x[^a-c]y", "xdy", True), ("/x[^a-c]y", "xby", False),
+            ("/x[]a]y", "x]y", True), ("/x[]a]y", "xay", True), ("/x[]a]y", "xby", False),
+            ("/x[!]a]y", "xby", True), ("/x[!]a]y", "x]y", False),
+            ("/x[a-]y", "x-y", True), ("/x[a-]y", "xby", False), ("/x[-a]y", "x-y", True),
+            ("/x[\\]]y", "x]y", True), ("/x[a\\-c]y", "x-y", True), ("/x[a\\-c]y", "xby", False),
+            ("/x[z-a]y", "xzy", True), ("/x[z-a]y", "xmy", False), ("/x[z-a]y", "xay", False),   # backwards range
+            ("/x[a-c-e]y", "x-y", True), ("/x[a-c-e]y", "xey", True), ("/x[a-c-e]y", "xdy", False),
+            ("/x[/]y", "x/y", False),                                            # a set never matches '/'
+            ("/x[ab", "x[ab", False), ("/x[ab", "xa", False),                    # never closed: matches nothing
+            ("/[g]it", "git", True), ("/[g]it", "Git", False),                   # letters keep their case
+            ("/.git", ".GIT", False), ("/.[gG][iI][tT]", ".GiT", True), ("/.[gG][iI][tT]", ".gitx", False),
+            ("**/.[gG][iI][tT]/**", "x/.gIt/config", True), ("**/.[gG][iI][tT]", "a/b/.GIT", True),
+            (".[gG][iI][tT]", "a/.Git", True),                                   # a bare name: any depth
+        ]
+        for pat, rel, want in cases:
+            self.assertEqual(self.covers(pat, rel, False, copies), want, (pat, rel))
+        with self.assertRaises(ValueError):                                     # not read, never guessed
+            self.covers("/x[[:alpha:]]y", "xay", False, copies)
+        for pat, rel, want in (("/.[gG][iI][tT]", ".git", False), ("/x[ab]", "x[ab]", True), ("/x[ab]", "xa", False),
+                               ("**/.git/**", "x/.git/config", True)):          # literal: '[' read as itself
+            self.assertEqual(self.covers(pat, rel, False, copies, literal=True), want, (pat, rel, "literal"))
+
+    def made_up_call(self, rules):
+        """A restricted session's call as the stand-in records one, with today's deny list plus rules: so the tests'
+        own check can be shown on rule sets the code does not hold."""
+        argv = ["-p", "prompt", "--output-format", "json", "--append-system-prompt", "playbook", "--restricted",
+                "--strict-mcp-config", "--tools", "Read,Edit,Write,Glob,Grep,Agent,Bash", "--permission-prompts",
+                "none", "--allowedTools", "Read", "Edit", "Write", "--disallowedTools", *self.GIT_DENY_TODAY, *rules]
+        return {"argv": argv, "cwd": str(self.t / "work" / "rob__app" / "20261217T000000.1")}
+
+    LOWER = ("/.git", "/.git/**", "**/.git", "**/.git/**")
+    ANY_CASE = ("/.[gG][iI][tT]", "/.[gG][iI][tT]/**", "**/.[gG][iI][tT]", "**/.[gG][iI][tT]/**")
+
+    def test_the_lower_case_rules_alone_do_not_cover_any_other_letter_case(self):
+        copies = self.spellings(self.made_up_call([])["cwd"])
+        other_case = [(rel, d) for rel, d in self.MUST_COVER if ".git" not in rel.split("/")]
+        self.assertEqual(len(other_case), 7, other_case)
+        for rel, d in other_case:
+            self.assertFalse([p for p in self.LOWER if self.covers(p, rel, d, copies)], rel)
+        for rel, d in self.MUST_COVER:
+            self.assertTrue([p for p in self.ANY_CASE if self.covers(p, rel, d, copies)], rel)
+        for rel, d in self.MUST_NOT_COVER:
+            self.assertFalse([p for p in self.LOWER + self.ANY_CASE if self.covers(p, rel, d, copies)], rel)
+        # The whole check, as the restricted-session tests run it: the lower-case set alone fails on exactly the
+        # other-case paths; the brief's two sets together pass; the any-case set alone fails too, since a matcher
+        # that reads '[' as itself would then leave even .git/config open.
+        with self.assertRaises(AssertionError) as e:
+            self.assert_git_folders_denied(self.made_up_call([f"Edit({p})" for p in self.LOWER]))
+        for rel, d in other_case:
+            self.assertIn(f"{rel} ({'folder' if d else 'file'})", str(e.exception))
+        self.assertNotIn("vendor/x/.git (file)", str(e.exception))
+        self.assert_git_folders_denied(self.made_up_call([f"Edit({p})" for p in self.LOWER + self.ANY_CASE]))
+        with self.assertRaises(AssertionError) as e:
+            self.assert_git_folders_denied(self.made_up_call([f"Edit({p})" for p in self.ANY_CASE]))
+        self.assertIn("takes '[' as itself", str(e.exception))
+        self.assertIn("'.git/config (file)'", str(e.exception))
+
+    def test_a_too_broad_bracket_rule_stops_ordinary_edits_and_fails(self):
+        copies = self.spellings(self.made_up_call([])["cwd"])
+        right = [f"Edit({p})" for p in self.LOWER + self.ANY_CASE]
+        ci = ".github/workflows/ci.yml"                    # stopped through its folder .github, as the docs say
+        too_broad = {
+            "**/.git[a-z]*": {".gitignore", "vendor/x/.gitkeep", ".gitattributes", ".gitmodules", ci},
+            "**/.[gG][iI][tT]*": {".gitignore", "vendor/x/.gitkeep", ".gitattributes", ".gitmodules", ".GITIGNORE", ci},
+            "/.gi[!x]*": {".gitignore", ".gitattributes", ".gitmodules", ci},
+            "**/.[gG][iI][tT][!/]*": {".gitignore", "vendor/x/.gitkeep", ".gitattributes", ".gitmodules", ".GITIGNORE",
+                                      ci},
+            "**/.[gG][iI][tT]?[a-z]*": {".gitignore", "vendor/x/.gitkeep", ".gitattributes", ".gitmodules", ci},
+            "/.git[h]ub": {ci},
+        }
+        for pat, hits in too_broad.items():
+            got = {rel for rel, d in self.MUST_NOT_COVER if self.stops(pat, rel, d, copies)}
+            self.assertEqual(got, hits, pat)
+            for tool in ("Edit", "Write"):
+                with self.assertRaisesRegex(AssertionError, "also stops ordinary edits"):
+                    self.assert_git_folders_denied(self.made_up_call([*right, f"{tool}({pat})"]))
+
     # --- a restricted session: the rules are there, as deny rules ---
 
     def test_a_restricted_session_is_denied_writing_inside_the_copys_git_folder_and_any_nested_git(self):
@@ -12412,8 +12571,9 @@ class NoGitWrites(Base):
     # --- permissions.md ---
 
     def test_permissions_md_says_the_file_tools_cant_write_inside_git_and_names_the_limit(self):
-        """In the restricted part, one sentence says the file tools can't write inside `.git`, and one names the
-        limit: a command the session may run can still write files itself. Read loosely, by the words a sentence
+        """In the restricted part, one sentence says the file tools can't write inside `.git` in any letter case
+        (that sentence holds the word "case", as in "in any letter case" or "upper or lower case"), and one names
+        the limit: a command the session may run can still write files itself. Read loosely, by the words a sentence
         holds, not by one exact wording."""
         doc = (ROOT / "support" / "references" / "permissions.md").read_text()
         part = re.search(r"(?ms)^## restricted\n(.*?)(?=^## )", doc)
@@ -12427,7 +12587,273 @@ class NoGitWrites(Base):
         limit = [x for x in sentences if re.search(r"\bcommands?\b", x) and re.search(write, x)
                  and re.search(r"\b(still|itself)\b", x)]
         self.assertTrue(wall, "no sentence in the restricted part says its file tools can't write inside .git")
+        self.assertTrue([x for x in wall if re.search(r"\bcase\b", x)],
+                        f"the sentence saying the file tools can't write inside .git does not say it holds in any "
+                        f"letter case (no word 'case' in it): {wall}")
         self.assertTrue(limit, "no sentence in the restricted part says a command it may run can still write files")
+
+
+
+class NoBareRepoEscape(Base):
+    """Task 5c round 1, item 5 (.make-it/sdd/briefs/task-5c-brief.md, "the fake bare repo"; found as item 8 of
+    .make-it/sdd/reports/task-5c-adversarial-1.md). A restricted session can write plain files evil/HEAD, evil/config,
+    evil/objects/keep and evil/refs/keep, which git then takes for a bare repo when run from evil. That repo's config
+    can name the copy as its work tree and a command (core.fsmonitor) that git status, git commit and the like start.
+    So: restricted and review sessions get safe.bareRepository=explicit in their environment (git then refuses a bare
+    repo it finds by looking around), issue.py's own git carries it as `-c`, and issue.py's commit, test, push and pr
+    run only from a copy's top folder (in_copy).
+
+    Real git runs here, never gh or claude: the planted command is `touch <marker>` with the marker in the test's own
+    temp folder, and every in-process call runs in a child process, so this test's own folder never changes."""
+
+    SAFE = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
+
+    # --- helpers ---
+
+    def recording_claude(self):
+        """Start sessions with a claude stand-in written here: it records like tests/stand-in/claude, plus the value
+        of every GIT_CONFIG* variable (the shared stand-in records names only)."""
+        f = self.t / "claude-with-git-config"
+        f.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                     "with open(os.path.join(os.environ['ISSUE_IT_HOME'], 'claude-calls.jsonl'), 'a') as f:\n"
+                     "    f.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': sorted(os.environ),\n"
+                     "                        'git_config': {k: v for k, v in os.environ.items()\n"
+                     "                                       if k.startswith('GIT_CONFIG')}}) + '\\n')\n")
+        f.chmod(0o755)
+        self.env["ISSUE_IT_CLAUDE"] = str(f)
+
+    def owner_git_config(self):
+        """The owner's own shell holds GIT_CONFIG_* (a harmless key): none of it may reach a session."""
+        self.env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "issueit.ownersetting",
+                         "GIT_CONFIG_VALUE_0": "from-the-owner"})
+
+    def in_issue_py(self, body, *args, env=None, rehearse=False):
+        """Run body in a child process with issue.py loaded as `mod` and the rehearsal switch set where main() sets
+        it. The child may change its own folder; this test's never changes."""
+        code = ("import importlib.util, json, os, sys\n"
+                "spec = importlib.util.spec_from_file_location('issue_bare', sys.argv[1])\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(mod)\n"
+                f"mod.REHEARSE = {rehearse}\n" + body)
+        return subprocess.run(["python3", "-c", code, str(SCRIPT), *args], env=env or self.env, cwd=self.t,
+                              capture_output=True, text=True, timeout=120)
+
+    def plant(self, copy):
+        """evil/ in the copy, made of plain files only (what a session's Write can make): git takes it for a bare repo
+        whose work tree is the copy and whose core.fsmonitor is `touch <marker>`. core.repositoryformatversion must be
+        there too: without it git ignores core.worktree and nothing runs. Proved live first: plain git status in evil,
+        with nothing set, makes the marker (else the 'no marker' checks below would prove nothing). Returns (evil,
+        marker), the marker gone again."""
+        evil, marker = copy / "evil", self.t / "marker"
+        for d in ("objects", "refs"):
+            (evil / d).mkdir(parents=True)
+            (evil / d / "keep").write_text("")
+        (evil / "HEAD").write_text("ref: refs/heads/main\n")
+        (evil / "config").write_text(f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n"
+                                     f"\tworktree = {copy.resolve()}\n\tfsmonitor = touch '{marker}'\n")
+        subprocess.run(["git", "status", "--short"], cwd=evil, env=self.env, capture_output=True, timeout=60)
+        self.assertTrue(marker.exists(), "plain git status in the planted evil/ did not run its command: this git "
+                                         "or its system config already refuses it, so the test proves nothing")
+        marker.unlink()
+        return evil, marker
+
+    def head(self, d):
+        return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], env=self.env, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    # --- 1. the session's environment ---
+
+    def test_a_restricted_session_runs_git_with_bare_repositories_named_only(self):
+        self.recording_claude()
+        self.owner_git_config()
+        call = NoGitWrites.session(self)                      # NoGitWrites' poll wake, run on this test
+        self.assertIn("--restricted", call["argv"])
+        self.assertEqual(call["git_config"], self.SAFE)      # exactly these: nothing of the owner's is merged
+
+    def test_a_restricted_session_with_a_test_command_runs_git_the_same_way(self):
+        self.recording_claude()
+        call = NoGitWrites.session(self, test_commands=["npm test"])
+        self.assertEqual(call["git_config"], self.SAFE)
+
+    def test_a_review_session_runs_git_with_bare_repositories_named_only(self):
+        self.recording_claude()
+        self.owner_git_config()
+        call = NoGitWrites.review_call(self)                  # in a full repo: a review session is restricted anyway
+        self.assertEqual(call["git_config"], self.SAFE)
+
+    def test_a_full_session_gets_none_of_them(self):
+        self.recording_claude()
+        self.owner_git_config()
+        call = NoGitWrites.session(self, permission="full")
+        self.assertIn("bypassPermissions", call["argv"])
+        self.assertEqual(call["git_config"], {})
+
+    # --- 2. issue.py's own git ---
+
+    def test_issue_py_git_refuses_a_fake_bare_repo_and_runs_nothing(self):
+        copy = self.t / "copy"
+        sh("git", "clone", "-q", str(self.t / "origin.git"), str(copy))
+        evil, marker = self.plant(copy)
+        body = ("os.chdir(sys.argv[2])\n"
+                "try:\n"
+                "    mod.git('status', '--short')\n"
+                "    print('ran')\n"
+                "except OSError as e:\n"
+                "    print('refused:', e)\n")
+        r = self.in_issue_py(body, str(evil))
+        self.assertFalse(marker.exists(), "issue.py's git('status') in evil/ ran the planted command")
+        self.assertIn("refused:", r.stdout, r.stdout + r.stderr)
+        r = self.in_issue_py(body, str(copy))                 # the copy itself still works
+        self.assertEqual(r.stdout.strip(), "ran", r.stdout + r.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_every_git_call_issue_py_makes_carries_safe_bare_repository_first(self):
+        """A git first on PATH records each call (its parent's pid, a label naming the call path, its arguments) and
+        hands it to the real git. Each call path in issue.py that starts git is run once: git() bare and with -C,
+        copy_files, newest_red and change_has_code (its cat-file, and git() inside it). Each call issue.py itself
+        starts begins `-c safe.bareRepository=explicit`. remote_url reads only the owner's own folder: the brief
+        lets it go either way, so it is run (it must still read the remote) but not held to the -c."""
+        copy = self.woken_copy()
+        self.write_routes()
+        head = self.head(copy)
+        real = shutil.which("git", path=self.env["PATH"])
+        fake, rec = self.t / "fake-bin", self.t / "git-calls.jsonl"
+        fake.mkdir()
+        (fake / "git").write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                                  f"with open({str(rec)!r}, 'a') as f:\n"
+                                  "    f.write(json.dumps({'ppid': os.getppid(), 'at': os.environ.get('AT_CALL'),\n"
+                                  "                        'argv': sys.argv[1:]}) + '\\n')\n"
+                                  f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n")
+        (fake / "git").chmod(0o755)
+        body = ("top, head = sys.argv[2], sys.argv[3]\n"
+                "os.chdir(top)\n"
+                "print('pid', os.getpid())\n"
+                "def at(name):\n"
+                "    os.environ['AT_CALL'] = name\n"
+                "at('git'); mod.git('rev-parse', 'HEAD')\n"
+                "at('git -C'); mod.git('-C', top, 'rev-parse', 'HEAD')\n"
+                "at('copy_files'); print('files', len(mod.copy_files(top)))\n"
+                "at('newest_red'); mod.newest_red(top, [{'passed': False, 'sha': '0' * 40}], head)\n"
+                "at('change_has_code'); print('code', mod.change_has_code('rob/app', head))\n"
+                "at('remote_url'); print('url', mod.remote_url(top))\n")
+        r = self.in_issue_py(body, str(copy), head, env=dict(self.sess(3), PATH=f"{fake}:{self.env['PATH']}"))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("url https://github.com/rob/app.git", r.stdout.splitlines(), r.stdout + r.stderr)
+        self.assertIn("code False", r.stdout.splitlines(), r.stdout + r.stderr)     # it really ran: no change yet
+        pid = int(re.search(r"(?m)^pid (\d+)$", r.stdout).group(1))
+        calls = [c for c in map(json.loads, rec.read_text().splitlines()) if c["ppid"] == pid]
+        self.assertEqual({c["at"] for c in calls},
+                         {"git", "git -C", "copy_files", "newest_red", "change_has_code", "remote_url"})
+        self.assertTrue([c for c in calls if c["at"] == "change_has_code" and "cat-file" in c["argv"]], calls)
+        bare_ok = [(c["at"], c["argv"]) for c in calls
+                   if c["at"] != "remote_url" and c["argv"][:2] != ["-c", "safe.bareRepository=explicit"]]
+        self.assertEqual(bare_ok, [], "these git calls do not start with -c safe.bareRepository=explicit")
+
+    def test_a_rehearsal_line_shows_the_git_arguments_as_before(self):
+        """Guard: the -c is added where the process starts, so what a rehearsal prints (and git_subcommand reads) is
+        what the caller wrote."""
+        body = ("mod.git('push', '--quiet', 'origin', 'HEAD:refs/heads/issue-it/3-x')\n"
+                "print('sub', mod.git_subcommand(('push', '--quiet')))\n")
+        r = self.in_issue_py(body, rehearse=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["REHEARSAL: would run git push (push --quiet origin "
+                                                 "HEAD:refs/heads/issue-it/3-x)", "sub push"])
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+
+    # --- 3. only from the copy's top folder ---
+
+    def test_in_copy_accepts_only_a_copys_top_folder(self):
+        copy = self.woken_copy()
+        (copy / "src").mkdir()
+        evil, _ = self.plant(copy)
+        body = ("os.chdir(sys.argv[2])\n"
+                "try:\n"
+                "    mod.in_copy('rob/app')\n"
+                "    print('accepted')\n"
+                "except mod.Refused as e:\n"
+                "    print('refused:', e)\n")
+        r = self.in_issue_py(body, str(copy))
+        self.assertEqual(r.stdout.strip(), "accepted", r.stdout + r.stderr)
+        for d in (copy / "src", evil, evil / "refs"):
+            r = self.in_issue_py(body, str(d))
+            out = r.stdout.strip()
+            self.assertTrue(out.startswith("refused:"), (d, r.stdout + r.stderr))
+            self.assertIn(copy.name, out, "the refusal does not name the copy's top folder")
+            self.assertRegex(out, r"\bcd\b", "the refusal does not say to cd to the copy's top folder first")
+
+    def test_commit_from_a_fake_bare_repo_is_refused_and_runs_nothing(self):
+        copy = self.woken_copy()
+        evil, marker = self.plant(copy)
+        before = self.head(copy)
+        r = self.run_it("commit", "rob/app", stdin="fix: a change\n", cwd=evil, env=self.sess(3))
+        self.assertFalse(marker.exists(), "issue.py commit run from evil/ ran the planted command")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(copy.name, r.stderr, "the refusal does not name the copy's top folder")
+        self.assertNotIn("committed", r.stdout)
+        self.assertEqual(self.head(copy), before)
+
+    # --- guards: these work today and must keep working ---
+
+    def test_a_fresh_copy_of_a_normal_watched_repo_still_works(self):
+        copy = self.woken_copy()
+        self.assertEqual(self.head(copy), subprocess.run(
+            ["git", "-C", str(self.t / "origin.git"), "rev-parse", "main"], capture_output=True, text=True,
+            check=True).stdout.strip())
+        (copy / "notes.md").write_text("a note\n")
+        sh("git", "-C", str(copy), "add", "notes.md")
+        r = self.run_it("commit", "rob/app", stdin="docs: a note\n", cwd=copy, env=self.sess(3))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "committed"), r.stdout + r.stderr)
+        log = subprocess.run(["git", "-C", str(copy), "log", "-1", "--format=%s"], capture_output=True, text=True)
+        self.assertEqual(log.stdout.strip(), "docs: a note")
+
+    def test_a_watched_repo_whose_own_folder_is_a_bare_repo_still_gets_fresh_copies(self):
+        """Checked before the change: this works today (watch reads its remote; the poll makes a fresh copy from it
+        and wakes a session), so it must keep working."""
+        bare = self.t / "owner.git"
+        sh("git", "clone", "-q", "--bare", str(self.t / "origin.git"), str(bare))
+        sh("git", "-C", str(bare), "config", "remote.origin.url", "https://github.com/rob/app.git")
+        self.write_routes()
+        r = self.run_it("watch", "rob/app", str(bare))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads((self.home / "config.json").read_text())["repos"]["rob/app"]["path"],
+                         str(bare.resolve()))
+        self.config({"rob/app": {"path": str(bare)}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.write_routes()
+        r = self.run_it("poll")
+        self.assertIn("woke a session", r.stdout, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        copy = Path(call["cwd"])
+        self.assertEqual(copy.parent.name, "rob__app")
+        self.assertEqual(self.head(copy), self.head(bare))
+
+    # --- 4. permissions.md ---
+
+    def sentences(self, doc, heading):
+        part = re.search(rf"(?ms)^## {heading}\n(.*?)(?=^## |\Z)", doc)
+        self.assertTrue(part, f"permissions.md has no '## {heading}' part")
+        return re.split(r"(?<=[.!?])\s+", " ".join(part.group(1).replace("’", "'").split()).lower())
+
+    def test_permissions_md_says_git_runs_with_bare_repositories_named_only_and_the_copy_top_rule(self):
+        """Read loosely, by the words a sentence holds. Restricted part: one sentence names safe.bareRepository and
+        explicit; one says a test command running git in a bare repo it does not name fails (the words 'test
+        command', 'bare' and a form of 'fail'); one says commit and push (issue.py's) run only from the copy's top
+        folder (the words 'top', 'commit' and 'push'); one names git 2.38 (older git ignores the setting). Review
+        part: it says so too (the word 'bare')."""
+        doc = (ROOT / "support" / "references" / "permissions.md").read_text()
+        restricted, review = self.sentences(doc, "restricted"), self.sentences(doc, "review sessions")
+        has = lambda part, *pats: [x for x in part if all(re.search(p, x) for p in pats)]   # noqa: E731
+        self.assertTrue(has(restricted, r"safe\.barerepository", r"\bexplicit\b"),
+                        "the restricted part does not say git runs with safe.bareRepository=explicit")
+        self.assertTrue(has(restricted, r"\btest commands?\b", r"\bbare\b", r"\bfail(s|ed)?\b"),
+                        "the restricted part does not say a test command running git in a bare repo it does not "
+                        "name fails")
+        self.assertTrue(has(restricted, r"\btop\b", r"\bcommit\b", r"\bpush\b"),
+                        "the restricted part does not say issue.py's commit and push run only from the copy's top")
+        self.assertTrue(has(restricted, r"\b2\.38\b"), "the restricted part does not say older git (before 2.38) "
+                                                        "ignores the setting")
+        self.assertTrue(has(review, r"\bbare"), "the review part does not say its git runs with "
+                                                 "safe.bareRepository=explicit too")
 
 
 if __name__ == "__main__":
