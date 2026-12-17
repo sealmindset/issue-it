@@ -1207,6 +1207,12 @@ REVIEW_TOOLS = "Read,Glob,Grep,Bash"
 REVIEW_GIT = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show") for tail in ("", " *")]
 
 
+def restricted_session(rc, review=False):
+    """True when the session runs restricted: a review session always, and a repo whose permission is not "full"
+    (none recorded included). claude_cmd's flags and wake's environment both ask this, so they can't disagree."""
+    return review or rc.get("permission") != "full"
+
+
 def claude_cmd(prompt, cfg, rc, repo, review=False):
     """The one place that says how a session is started. ISSUE_IT_CLAUDE replaces the binary (tests).
     restricted: claude's --restricted mode (no user or project settings, file tools confined to the copy and kept
@@ -1220,7 +1226,7 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
                  *(f"Bash(python3 {SCRIPTS}/issue.py {x.format(r=repo)})" for x in ("thread {r} *", "review {r} *"))]
         cmd += ["--restricted", "--strict-mcp-config", "--tools", REVIEW_TOOLS,
                 "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY]
-    elif rc.get("permission") == "full":
+    elif not restricted_session(rc, review):
         cmd += ["--permission-mode", "bypassPermissions"]
     else:
         allow = [*SESSION_TOOLS.split(",")[:-1], *GIT_ALLOW,
@@ -1436,7 +1442,7 @@ def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main", member
                   f"python3 {SCRIPTS}/issue.py and python3 {SCRIPTS}/lessons.py. "
                   f"The batch:\n{json.dumps(batch, indent=1)}")
     env = session_env(repo, numbers, stamp)
-    if review or rc.get("permission") != "full":     # restricted or review (claude_cmd): git refuses a fake bare repo
+    if restricted_session(rc, review):     # restricted or review, as claude_cmd: git refuses a fake bare repo
         env.update(SAFE_GIT_ENV)
     if members:
         env["ISSUE_IT_MEMBER"] = "1"
@@ -2719,15 +2725,23 @@ HEAD_RE = re.compile(r"^issue-it/[0-9]+-[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def in_copy(repo):
-    """Run only from a copy's top folder (a folder right under WORK/<owner>__<repo>, as fresh_copy makes them), never
-    from a folder below it: one there could be a fake bare repo whose config names a command git would start."""
+    """Run only from a copy's top folder (a folder right under WORK/<owner>__<repo> holding a real .git folder, as
+    fresh_copy makes them), never from a folder below it: one there could be a fake bare repo whose config names a
+    command git would start."""
     cwd, base = Path.cwd().resolve(), (WORK / slug(repo)).resolve()
-    if not cwd.is_relative_to(base) or cwd == base:
+    if cwd == base:
+        raise Refused(f"refused: this runs only from the top folder of a session's copy of {repo}, a folder inside "
+                      f"{WORK / slug(repo)}: cd into that copy first")
+    if not cwd.is_relative_to(base):
         raise Refused(f"this runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
     if cwd.parent != base:
         top = WORK / slug(repo) / cwd.relative_to(base).parts[0]
         raise Refused(f"refused: this runs only from the top folder of a session's copy of {repo}, not from a folder "
                       f"below it: cd {top} first")
+    dot_git = cwd / ".git"
+    if not dot_git.is_dir() or dot_git.is_symlink():     # a .git file or link: not a copy fresh_copy made
+        raise Refused(f"refused: {WORK / slug(repo) / cwd.name} is not a session's copy of {repo}: it holds no .git "
+                      f"folder")
 
 
 def cmd_commit(repo):

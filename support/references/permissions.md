@@ -222,12 +222,13 @@ command the session may run, a test command for example, can still write files t
 Its git runs with `safe.bareRepository=explicit` (set in its environment with `GIT_CONFIG_COUNT`,
 `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`): git then refuses a bare repo it finds by looking around, and works
 only with one named by `--git-dir` or `GIT_DIR`, so a folder the session makes look like a bare repo, from plain
-files, can't start a command. The side effect: a test command that runs git inside a bare repo without naming it
-(`--git-dir` or `GIT_DIR`) fails in a restricted session. In every permission, `issue.py`'s `commit`, `test`, `push`
-and `pr` run only from the copy's top folder, never from a folder below it (the refusal names the folder to `cd`
-to), and every git command `issue.py` runs itself carries the same setting, except the one that reads your
-checkout's remote URL. Older git (before 2.38) ignores the setting; the top-folder rule for `issue.py` still holds
-there.
+files, can't start a command. git still opens a bare repo nobody named in a folder named exactly `.git`, or under
+`.git/worktrees/` or `.git/modules/`, but a restricted session's file tools can't write there (the `.git` rules
+above). The side effect: a test command that runs git inside a bare repo without naming it (`--git-dir` or
+`GIT_DIR`) fails in a restricted session. In every permission, `issue.py`'s `commit`, `test`, `push` and `pr` run
+only from the copy's top folder, never from a folder below it (the refusal names the folder to `cd` to), and every
+git command `issue.py` runs itself carries the same setting, except the one that reads your checkout's remote URL.
+Older git (before 2.38) ignores the setting; the top-folder rule for `issue.py` still holds there.
 
 ## review sessions
 
