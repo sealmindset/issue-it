@@ -2972,6 +2972,25 @@ CI_PATH = re.compile(
     r"|\.pre-commit-config\.ya?ml|lefthook[^/]*\.ya?ml|\.gitmodules|\.gitattributes|\.lfsconfig)$")
 # Who must review a change: an admin change, wherever the file is and however its name is written.
 CODEOWNERS_PATH = re.compile(r"(?i)(^|/)codeowners$")
+# How the push checks run git: they read the names and lines git stores, whatever the owner's git config, the copy's
+# own config or its attributes (a .gitattributes, committed or not, or core.attributesFile) say about showing them.
+# Flags on the command line win over every config file and attribute. A git too old to know one stops with an error,
+# so push prints FAILED and publishes nothing (--no-relative needs git 2.28, the newest of them).
+# --no-relative: every file of the range, named from the copy's top folder, from any folder inside it (diff.relative).
+# --no-ext-diff, --no-textconv: git's own diff of the stored bytes, never an external tool's or a converter's view of
+#   them (a converter that dumps bytes splits a token across lines).
+# --no-color: no colour codes (color.ui or color.diff = always hid the "diff --git" line, so every line counted).
+# --src-prefix=a/ --dst-prefix=b/: git's own prefixes (diff.noprefix, diff.srcPrefix, diff.dstPrefix), so the refusal
+#   names the file. --submodule=short: git's own one line for a submodule (diff.submodule = log or diff printed its
+#   commits or its files instead). core.quotePath=false: a name with a non-ASCII letter comes out as written, so the
+#   refusal names it, whatever the owner's setting (the name listing reads raw names with -z anyway).
+RAW_DIFF_FLAGS = ("--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+                  "--submodule=short")
+RAW_DIFF = ("-c", "core.quotePath=false", "diff", *RAW_DIFF_FLAGS)
+# git log also: --no-show-signature (log.showSignature put a signature line before the first file name),
+# --root (log.showRoot = false hid every file of a commit with no parent), --encoding=UTF-8 (git's own default:
+# i18n.logOutputEncoding = UTF-16LE hid a token in a commit message).
+RAW_LOG = ("-c", "core.quotePath=false", "log", *RAW_DIFF_FLAGS, "--no-show-signature", "--root", "--encoding=UTF-8")
 
 
 def publish_problem(base):
@@ -2984,12 +3003,11 @@ def publish_problem(base):
     # every commit's own file list, so a file added and then removed again is still seen
     # -z: raw names. Without it git quotes and escapes an unusual name (a quote, a tab, a non-ASCII letter), and
     # the quoted form would slip past the pattern while GitHub still runs the file.
-    # --no-relative, here and in every listing below: the whole range, named from the copy's top folder, whatever
-    # folder inside the copy this runs from. With the owner's diff.relative = true, git would otherwise list only the
-    # files under the current folder, and a CODEOWNERS, CI file, binary or secret outside it would be published. Run
-    # here, not from the top folder, so the checks read the same repository and HEAD that the push below publishes.
-    for name in git("log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative",
-                    f"{base}..HEAD").split("\0"):
+    # RAW_LOG and RAW_DIFF, here and in every listing below: the whole range as git stores it, named from the copy's
+    # top folder, whatever folder inside the copy this runs from and whatever the owner's git config says about
+    # showing it. Run here, not from the top folder, so the checks read the same repository and HEAD that the push
+    # below publishes.
+    for name in git(*RAW_LOG, "-z", "--format=", "--name-only", "--no-renames", f"{base}..HEAD").split("\0"):
         name = name.strip("\n")
         if name and CODEOWNERS_PATH.search(name):
             return (f"{name!r} is a CODEOWNERS file, which says who must review changes; the owner makes that change "
@@ -2997,7 +3015,7 @@ def publish_problem(base):
         if name and CI_PATH.search(name):
             return (f"{name!r} is a CI, hook or tool settings file, which can run code as soon as it is published or "
                     f"opened; the owner makes that change by hand")
-    for row in git("diff", "--numstat", "--no-relative", f"{base}..HEAD").splitlines():
+    for row in git(*RAW_DIFF, "--numstat", f"{base}..HEAD").splitlines():
         added, removed, name = (row.split("\t", 2) + ["", ""])[:3]
         if added == "-" or removed == "-":
             return f"{name} is a binary file, which the secret check can't read"
@@ -3007,9 +3025,10 @@ def publish_problem(base):
 
 def secret_in_commits(base):
     """Where the first secret-looking line is, in the commits after base: a file name, or 'a commit message'.
-    Only added lines count: removing a secret is fine. --no-relative: every file of the range, as in publish_problem."""
+    Only added lines count: removing a secret is fine. RAW_LOG: every file of the range as git stores it, as in
+    publish_problem."""
     where = "a commit message"
-    for line in git("log", "-p", "--no-relative", "--format=%x00%B", f"{base}..HEAD").splitlines():
+    for line in git(*RAW_LOG, "-p", "--format=%x00%B", f"{base}..HEAD").splitlines():
         if line.startswith("\x00"):
             where, line = "a commit message", line[1:]
         elif line.startswith("diff --git "):
