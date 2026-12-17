@@ -2988,8 +2988,10 @@ CODEOWNERS_PATH = re.compile(r"(?i)(^|/)codeowners$")
 #   names the file. --submodule=short: git's own one line for a submodule (diff.submodule = log or diff printed its
 #   commits or its files instead). core.quotePath=false: a name with a non-ASCII letter comes out as written, so the
 #   refusal names it, whatever the owner's setting (the name listing reads raw names with -z anyway).
+# --ignore-submodules=none: every submodule pointer, whatever a .gitmodules (committed or not) or the owner's
+#   diff.ignoreSubmodules says (ignore = all left a new pointer out of every listing, so its name was never checked).
 RAW_DIFF_FLAGS = ("--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
-                  "--submodule=short")
+                  "--submodule=short", "--ignore-submodules=none")
 # git log also: --no-show-signature (log.showSignature put a signature line before the first file name),
 # --root (log.showRoot = false hid every file of a commit with no parent), --encoding=UTF-8 (git's own default:
 # i18n.logOutputEncoding = UTF-16LE hid a token in a commit message).
@@ -2998,9 +3000,9 @@ RAW_LOG = ("-c", "core.quotePath=false", "log", *RAW_DIFF_FLAGS, "--no-show-sign
 
 def publish_problem(base):
     """Why the commits after base must not be published, or None. A net, not a proof: it reads file names, added
-    lines and commit messages for secret-looking text, and refuses binary files and merge commits it can't read that
-    way. It also refuses any change to CI, hook or git-plumbing files (CI_PATH) or to a CODEOWNERS file
-    (CODEOWNERS_PATH). Each check reads every commit of the range, not only its net change."""
+    lines and commit messages for secret-looking text, and refuses binary files, added lines holding a NUL byte and
+    merge commits it can't read that way. It also refuses any change to CI, hook or git-plumbing files (CI_PATH) or
+    to a CODEOWNERS file (CODEOWNERS_PATH). Each check reads every commit of the range, not only its net change."""
     if git("rev-list", "--merges", f"{base}..HEAD").strip():
         return "the commits include a merge; publish a straight line of commits"
     # every commit's own file list, so a file added and then removed again is still seen
@@ -3028,8 +3030,7 @@ def publish_problem(base):
         added, removed, name = (row.split("\t", 2) + ["", ""])[:3]
         if added == "-" or removed == "-":
             return f"{name} is a binary file, which the secret check can't read"
-    hit = secret_in_commits(base)
-    return f"{hit} looks like it holds a secret; take it out of the commits first" if hit else None
+    return secret_in_commits(base)
 
 
 def raw_line_secret(line):
@@ -3045,16 +3046,19 @@ def raw_line_secret(line):
 
 
 def secret_in_commits(base):
-    """Where the first secret-looking line is, in the commits after base: a file name, or 'a commit message'.
-    Only added lines count: removing a secret is fine. RAW_LOG: every file of the range as git stores it, as in
-    publish_problem. Read raw and split on \\n only: only \\n ends a line of git's output (text mode and splitlines()
-    also end one at a lone \\r, a form feed, U+2028 and others, which put the rest of an added line on a line that
-    does not start with "+"). Each commit message sits between two NULs (git never writes a NUL inside one), and
-    every line of it is checked: a message line never moves the check into a file. The closing NUL is never part of
-    the message's last line (after a message with no final newline it follows that line's last byte, and a value
-    such as password=... must end before a space, a quote or the end of the text); the rest of that line is read on
-    its own, as what it is. In a file only its header, from "diff --git" to the first "@@", is skipped; in a hunk
-    every line that starts with "+" is added, "+++..." too. Each line goes through raw_line_secret."""
+    """Why the first secret-looking line in the commits after base must not be published, or None; it names a file
+    or 'a commit message'. Only added lines count: removing a secret is fine. RAW_LOG: every file of the range as git
+    stores it, as in publish_problem. Read raw and split on \\n only: only \\n ends a line of git's output (text mode
+    and splitlines() also end one at a lone \\r, a form feed, U+2028 and others, which put the rest of an added line
+    on a line that does not start with "+"). Each commit message sits between two NULs (git never writes a NUL inside
+    one), and every line of it is checked: a message line never moves the check into a file. The closing NUL is never
+    part of the message's last line (after a message with no final newline it follows that line's last byte, and a
+    value such as password=... must end before a space, a quote or the end of the text); the rest of that line is
+    read on its own, as what it is. In a file only its header, from "diff --git" to the first "@@", is skipped; in a
+    hunk every line that starts with "+" is added, "+++..." too. Each line goes through raw_line_secret. An added
+    line holding a NUL byte is refused too: in UTF-16 text (which git shows as lines when an attribute says so, or
+    when its first NUL comes after the 8,000 bytes git looks at) a NUL sits between the letters of a token, so no
+    pattern matches it."""
     where, part = "a commit message", "after"                       # part: message, after one, header or hunk
     lines = git(*RAW_LOG, "-p", "--format=%x00%B%x00", f"{base}..HEAD", raw=True).split("\n")
     lines.reverse()                                                 # so lines.pop() is the next line
@@ -3081,7 +3085,9 @@ def secret_in_commits(base):
         elif part == "hunk" and not line.startswith("+"):
             continue
         if raw_line_secret(line):
-            return where
+            return f"{where} looks like it holds a secret; take it out of the commits first"
+        if part == "hunk" and "\x00" in line:
+            return f"{where} holds a NUL byte, which the secret check can't read"
     return None
 
 
