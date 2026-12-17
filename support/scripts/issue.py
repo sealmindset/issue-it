@@ -2984,7 +2984,12 @@ def publish_problem(base):
     # every commit's own file list, so a file added and then removed again is still seen
     # -z: raw names. Without it git quotes and escapes an unusual name (a quote, a tab, a non-ASCII letter), and
     # the quoted form would slip past the pattern while GitHub still runs the file.
-    for name in git("log", "-z", "--format=", "--name-only", "--no-renames", f"{base}..HEAD").split("\0"):
+    # --no-relative, here and in every listing below: the whole range, named from the copy's top folder, whatever
+    # folder inside the copy this runs from. With the owner's diff.relative = true, git would otherwise list only the
+    # files under the current folder, and a CODEOWNERS, CI file, binary or secret outside it would be published. Run
+    # here, not from the top folder, so the checks read the same repository and HEAD that the push below publishes.
+    for name in git("log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative",
+                    f"{base}..HEAD").split("\0"):
         name = name.strip("\n")
         if name and CODEOWNERS_PATH.search(name):
             return (f"{name!r} is a CODEOWNERS file, which says who must review changes; the owner makes that change "
@@ -2992,7 +2997,7 @@ def publish_problem(base):
         if name and CI_PATH.search(name):
             return (f"{name!r} is a CI, hook or tool settings file, which can run code as soon as it is published or "
                     f"opened; the owner makes that change by hand")
-    for row in git("diff", "--numstat", f"{base}..HEAD").splitlines():
+    for row in git("diff", "--numstat", "--no-relative", f"{base}..HEAD").splitlines():
         added, removed, name = (row.split("\t", 2) + ["", ""])[:3]
         if added == "-" or removed == "-":
             return f"{name} is a binary file, which the secret check can't read"
@@ -3002,9 +3007,9 @@ def publish_problem(base):
 
 def secret_in_commits(base):
     """Where the first secret-looking line is, in the commits after base: a file name, or 'a commit message'.
-    Only added lines count: removing a secret is fine."""
+    Only added lines count: removing a secret is fine. --no-relative: every file of the range, as in publish_problem."""
     where = "a commit message"
-    for line in git("log", "-p", "--format=%x00%B", f"{base}..HEAD").splitlines():
+    for line in git("log", "-p", "--no-relative", "--format=%x00%B", f"{base}..HEAD").splitlines():
         if line.startswith("\x00"):
             where, line = "a commit message", line[1:]
         elif line.startswith("diff --git "):
