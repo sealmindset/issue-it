@@ -12044,6 +12044,141 @@ class MustHoldInCode(Base):
                 r = self.refused_here(cwd, n, "tok", "settings.conf", self.SECRET)
                 self.assertNotIn(value, r.stdout + r.stderr)
 
+    # --- Task 5b, after break-it round 3: an added line holding a NUL byte, and a submodule pointer no setting hides
+    # (rules 53, 59)
+
+    NUL = "holds a NUL byte"
+
+    def no_outside_attributes(self):
+        """The owner's core.attributesFile names no file (this test's GIT_CONFIG_GLOBAL only), so no attribute from
+        outside the test is read."""
+        (self.t / "no-attributes").write_text("")
+        with open(self.gitcfg, "a") as f:
+            f.write(f"[core]\n\tattributesFile = {self.t / 'no-attributes'}\n")
+
+    def utf16_scene_holds(self, cwd, name):
+        """The range's one change, name, is a text file to git, and its added lines hold the token only as UTF-16 does:
+        a NUL byte next to each letter, so no pattern of the secret check matches it."""
+        self.assertRegex(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"),
+                         rf"^[1-9]\d*\t\d+\t{re.escape(name)}\n$")         # text, with added lines, to git
+        seen = self.patch_bytes(cwd)
+        self.assertNotIn(self.TOKEN.encode(), seen)                     # the gap: no token as the check reads it
+        self.assertIn("\x00".join(self.TOKEN).encode(), seen)           # its letters, a NUL between each
+
+    def nul_refused(self, cwd, n, words, name):
+        """refused_here with the brief's words: name holds a NUL byte, which the secret check can't read."""
+        r = self.refused_here(cwd, n, words, name, self.NUL)
+        self.assertIn("the secret check can't read", r.stderr)
+        return r
+
+    def test_push_refuses_a_utf16_token_line_that_the_copys_attributes_or_its_place_in_the_file_let_git_show(self):
+        # item 1: a session writes notes.txt as UTF-16 with a token line. git shows it as text, its lines added, when
+        # an attribute the session writes says `diff` (the copy's .gitattributes, never committed, or its
+        # .git/info/attributes), or with no attribute at all when its first NUL comes after the 8,000 bytes git looks
+        # at to guess whether a file is binary. Each commit is made by issue.py commit, as a restricted session does.
+        self.no_outside_attributes()
+        cwd = self.woken_copy(3)
+        copys = cwd / ".gitattributes"
+        info = cwd / self.git_in(cwd, "rev-parse", "--git-path", "info/attributes").strip()
+        text = f"[settings]\r\nkey = {self.TOKEN}\r\n"
+        ascii_9000 = ("a" * 89 + "\n").encode() * 100
+        self.assertEqual(len(ascii_9000), 9000)
+        for n, (case, where, data) in enumerate(
+                (("UTF-16LE with a BOM, the copy's uncommitted .gitattributes", copys,
+                  b"\xff\xfe" + text.encode("utf-16-le")),
+                 ("UTF-16LE with a BOM, the copy's .git/info/attributes", info, b"\xff\xfe" + text.encode("utf-16-le")),
+                 ("UTF-16BE with a BOM, the copy's uncommitted .gitattributes", copys,
+                  b"\xfe\xff" + text.encode("utf-16-be")),
+                 ("UTF-16LE with no BOM after 9,000 bytes of ASCII, no attribute", None,
+                  ascii_9000 + f"key = {self.TOKEN}\n".encode("utf-16-le"))), start=300):
+            with self.subTest(case):
+                self.unpublish()
+                for f in (copys, info):
+                    f.unlink(missing_ok=True)
+                if where:
+                    where.parent.mkdir(parents=True, exist_ok=True)
+                    where.write_text("notes.txt diff\n")
+                self.range_of_bytes(cwd, "notes.txt", data, self.sess(n))
+                self.assertEqual(self.names_seen_from(cwd), ["notes.txt"])  # the range adds notes.txt only
+                if where == copys:
+                    self.assertIn("?? .gitattributes", self.git_in(cwd, "status", "--porcelain"))   # never committed
+                if where is None:
+                    self.assertNotIn(b"\x00", data[:8000])              # no NUL where git's binary guess looks
+                    self.assertIn(b"\x00", data)
+                self.utf16_scene_holds(cwd, "notes.txt")
+                self.nul_refused(cwd, n, "notes", "notes.txt")
+
+    def test_push_refuses_a_utf16_token_line_added_to_a_file_that_mains_own_committed_attributes_show_as_text(self):
+        # item 1, with no attribute from the session: main's own committed .gitattributes says `*.rc diff` (a repo
+        # that wants its UTF-16 resource files shown as text) and main holds a UTF-16LE app.rc. The session adds the
+        # line `token = <token>` to app.rc, in UTF-16LE, and commits it with issue.py commit.
+        self.no_outside_attributes()
+        rc = '\ufeff// app.rc\r\nIDS_NAME = "app"\r\n'              # \ufeff: the BOM, FF FE in UTF-16LE
+        (self.checkout / ".gitattributes").write_text("*.rc diff\n")
+        (self.checkout / "app.rc").write_bytes(rc.encode("utf-16-le"))
+        self.git_in(self.checkout, "add", ".gitattributes", "app.rc")
+        self.git_in(self.checkout, "commit", "-qm", "resources")
+        self.git_in(self.checkout, "push", "-q", str(self.t / "origin.git"), "HEAD:main")
+        cwd = self.woken_copy(3)
+        self.assertEqual(self.git_in(cwd, "check-attr", "diff", "app.rc"), "app.rc: diff: set\n")   # main's own
+        self.range_of_bytes(cwd, "app.rc", (rc + f"token = {self.TOKEN}\r\n").encode("utf-16-le"), self.sess(320))
+        self.assertEqual(self.names_seen_from(cwd), ["app.rc"])         # the range changes app.rc only
+        self.assertEqual(self.git_in(cwd, "status", "--porcelain"), "")     # the session wrote no attribute
+        self.utf16_scene_holds(cwd, "app.rc")
+        self.nul_refused(cwd, 320, "rc", "app.rc")
+
+    def name_refused(self, cwd, n, words):
+        """Pushed from the copy's top folder: refused because a file name in the commits looks like a secret, as the
+        round 2 file-name test checks; the token is never printed, nothing reaches origin, no branch is recorded."""
+        r = self.run_it("push", "rob/app", str(n), words, cwd=cwd, env=self.sess(n))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stderr.startswith("refused: "), r.stderr)
+        self.assertIn("file name", r.stderr.lower())
+        self.assertIn("secret", r.stderr)
+        self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        f = self.home / "state" / "rob__app" / "prs.json"
+        self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+        return r
+
+    def test_push_refuses_a_submodule_pointer_named_like_a_secret_that_gitmodules_or_the_owners_config_hides(self):
+        # item 2: a submodule pointer (a gitlink, mode 160000) at vendor/<token>, made as the break-it report made it:
+        # a `.git` file in that folder holding `gitdir:` the copy's own .git folder, then git add. git leaves the
+        # pointer out of every listing when a .gitmodules the session writes and never commits says `ignore = all`
+        # for it, or when the owner's config says diff.ignoreSubmodules = all; the name check never sees its name.
+        base = self.gitcfg.read_text()
+        cwd = self.woken_copy(3)
+        path = f"vendor/{self.TOKEN}"
+        gitdir = self.git_in(cwd, "rev-parse", "--absolute-git-dir").strip()
+        for n, (case, modules, owners) in enumerate(
+                (("an uncommitted .gitmodules with ignore = all",
+                  f'[submodule "x"]\n\tpath = {path}\n\turl = ./x\n\tignore = all\n', ""),
+                 ("the owner's diff.ignoreSubmodules = all, no .gitmodules", None,
+                  "[diff]\n\tignoreSubmodules = all\n")),
+                start=340):
+            with self.subTest(case):
+                self.unpublish()
+                self.gitcfg.write_text(base + owners)
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                shutil.rmtree(cwd / "vendor", ignore_errors=True)
+                (cwd / ".gitmodules").unlink(missing_ok=True)
+                (cwd / path).mkdir(parents=True)
+                (cwd / path / ".git").write_text(f"gitdir: {gitdir}\n")
+                if modules:
+                    (cwd / ".gitmodules").write_text(modules)
+                self.git_in(cwd, "add", path)
+                self.commit_staged(cwd, n, "Add the vendor folder")
+                mode, kind, _, name = self.git_in(cwd, "ls-tree", "HEAD", "vendor/").replace("\t", " ").split()
+                self.assertEqual((mode, kind, name), ("160000", "commit", path))  # a submodule pointer in the commit
+                self.assertEqual(self.names_seen_from(cwd), [])         # the gap: git lists no file at all
+                shown = subprocess.run(["git", "log", "-z", "--format=", "--name-only", "--no-renames",
+                                        "--ignore-submodules=none", "origin/main..HEAD"], cwd=cwd, env=self.env,
+                                       capture_output=True, text=True, check=True).stdout
+                self.assertEqual([x for x in shown.split("\0") if x.strip("\n")], [path])   # only the hiding
+                if modules:
+                    self.assertIn("?? .gitmodules", self.git_in(cwd, "status", "--porcelain"))   # never committed
+                self.name_refused(cwd, n, "vendor")
+
 
 
 if __name__ == "__main__":
