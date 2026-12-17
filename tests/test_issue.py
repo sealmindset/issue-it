@@ -11718,6 +11718,179 @@ class MustHoldInCode(Base):
                 self.assertNotIn("diff --git", r.stderr)
                 self.assertEqual(r.stderr, control.stderr)
 
+    # --- Task 5b round 2: the secret check reads every added line exactly as stored, and every commit message line,
+    # whatever bytes they hold; and the round 1 pins beyond its brief each have a test (rules 46, 53, 59)
+
+    def git_in(self, cwd, *args):
+        """git run in cwd with this test's own config (its GIT_CONFIG_GLOBAL); its output."""
+        return subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True,
+                              check=True).stdout
+
+    def range_of_bytes(self, cwd, name, data, env):
+        """As range_with, with the file written as exactly these bytes."""
+        self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+        (cwd / name).write_bytes(data)
+        self.git_in(cwd, "add", name)
+        r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def patch_bytes(self, cwd):
+        """patch_seen as the bytes git writes, with no line end translated."""
+        return subprocess.run(["git", "log", "-p", "--format=%x00%B", "origin/main..HEAD"], cwd=cwd, env=self.env,
+                              capture_output=True, check=True).stdout
+
+    def unpublish(self):
+        """Take every issue-it/ branch off this test's own origin, so a sub-case that leaks never fails the next."""
+        origin = str(self.t / "origin.git")
+        for ref in self.git_in(self.t, "-C", origin, "for-each-ref", "--format=%(refname)",
+                               "refs/heads/issue-it/").split():
+            self.git_in(self.t, "-C", origin, "update-ref", "-d", ref)
+
+    def test_push_with_log_show_root_false_refuses_codeowners_a_ci_file_or_a_token_in_a_root_commit(self):
+        # item 1: the first commit of an orphan branch has no parent; log.showRoot = false hides its files
+        with open(self.gitcfg, "a") as f:
+            f.write("[log]\n\tshowRoot = false\n")
+        cwd = self.woken_copy(3)
+        for n, (name, text, why) in enumerate(
+                (("CODEOWNERS", "* @alice\n", self.HAND),
+                 (".github/workflows/ci.yml", "on: push\njobs: {}\n", self.HAND),
+                 ("config.txt", f"key = {self.TOKEN}\n", self.SECRET)), start=80):
+            with self.subTest(name):
+                self.unpublish()
+                self.git_in(cwd, "switch", "-q", "--orphan", f"root-{n}")     # no parent, no tracked file
+                (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / name).write_text(text)
+                self.git_in(cwd, "add", name)
+                r = self.run_it("commit", "rob/app", stdin=f"add {name}", cwd=cwd, env=self.sess(n))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.git_in(cwd, "rev-list", "--parents", "-n", "1", "HEAD").split(),
+                                 [self.head(cwd)])                          # a root commit
+                self.assertEqual(self.names_seen_from(cwd), [])             # the gap: git lists none of its files
+                self.assertNotIn("diff --git", self.patch_seen(cwd))
+                self.refused_here(cwd, n, "root", name, why)
+
+    def test_push_with_log_output_encoding_utf16le_refuses_a_token_in_a_commit_message(self):
+        # item 1: i18n.logOutputEncoding = UTF-16LE has git write every commit message in UTF-16LE
+        with open(self.gitcfg, "a") as f:
+            f.write("[i18n]\n\tlogOutputEncoding = UTF-16LE\n")
+        cwd, env = self.woken_copy(3), self.sess(85)
+        msg = f"Fix the export, token {self.TOKEN}"
+        (cwd / "fix.txt").write_text("fixed\n")
+        self.git_in(cwd, "add", "fix.txt")
+        r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)              # commit refuses it, as it always has
+        self.git_in(cwd, "commit", "-qm", msg)                              # git itself, as a full session can
+        seen = self.patch_seen(cwd)
+        self.assertNotIn(self.TOKEN, seen)                                  # the gap: the message is UTF-16LE
+        self.assertIn("\x00".join(self.TOKEN), seen)
+        self.refused_here(cwd, 85, "fix-export", "a commit message", self.SECRET)
+
+    def test_push_with_diff_submodule_log_publishes_a_change_that_only_moves_a_submodule(self):
+        # item 1: diff.submodule = log shows a submodule's own commit messages in place of its one pointer line.
+        # The submodule's new commit (in its own history, which this push does not publish) reads like a secret.
+        sub, origin = self.t / "sub", str(self.t / "origin.git")
+        self.git_in(self.t, "init", "-q", "-b", "main", str(sub))
+        (sub / "s.txt").write_text("one\n")
+        self.git_in(sub, "add", "s.txt")
+        self.git_in(sub, "commit", "-qm", "one")
+        self.git_in(self.checkout, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(sub), "lib")
+        self.git_in(self.checkout, "commit", "-qm", "add lib")
+        self.git_in(self.checkout, "push", "-q", origin, "HEAD:main")
+        with open(self.gitcfg, "a") as f:
+            f.write("[diff]\n\tsubmodule = log\n")
+        cwd = self.woken_copy(3)
+        self.git_in(cwd, "-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init")
+        self.git_in(cwd / "lib", "commit", "-q", "--allow-empty", "-m", f"key = {self.TOKEN}")
+        moved = self.head(cwd / "lib")
+        self.git_in(cwd, "add", "lib")
+        r = self.run_it("commit", "rob/app", stdin="move lib on", cwd=cwd, env=self.sess(90))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.names_seen_from(cwd), ["lib"])                # the range moves the submodule only
+        seen = self.patch_seen(cwd)
+        self.assertIn("Submodule lib ", seen)                               # the setting is on: the submodule's log
+        self.assertNotIn("diff --git", seen)
+        r = self.run_it("push", "rob/app", "90", "move-lib", cwd=cwd, env=self.sess(90))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "issue-it/90-move-lib")
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/90-move-lib", "refs/heads/main"])
+        self.assertEqual(self.git_in(self.t, "-C", origin, "rev-parse", "refs/heads/issue-it/90-move-lib").strip(),
+                         self.head(cwd))
+        self.assertNotEqual(subprocess.run(["git", "-C", origin, "cat-file", "-e", moved], env=self.env,
+                                           capture_output=True).returncode, 0)     # the submodule's commit stays here
+
+    def test_push_with_core_quote_path_true_refuses_a_token_and_names_the_file_as_written(self):
+        # item 1: core.quotePath = true (git's default, written here as an owner may) quotes a non-ASCII name
+        with open(self.gitcfg, "a") as f:
+            f.write("[core]\n\tquotePath = true\n")
+        name = "caf\u00e9.txt"                                        # café.txt, its é one character
+        cwd = self.woken_copy(3)
+        self.range_with(cwd, name, f"key = {self.TOKEN}\n", self.sess(95))
+        self.assertIn('diff --git "a/caf\\303\\251.txt"', self.patch_seen(cwd))    # the setting is on
+        r = self.refused_here(cwd, 95, "tok", name, self.SECRET)
+        self.assertTrue(r.stderr.startswith(f"refused: {name} {self.SECRET}"), r.stderr)
+
+    def test_push_with_diff_external_set_to_a_tool_that_prints_nothing_still_refuses_a_token(self):
+        # item 1: diff.external names a tool (true) that prints nothing at all. git log runs such a tool only when
+        # asked (--ext-diff), so this holds that the check never asks for one.
+        with open(self.gitcfg, "a") as f:
+            f.write("[diff]\n\texternal = true\n")
+        cwd = self.woken_copy(3)
+        self.range_with(cwd, "config.txt", f"key = {self.TOKEN}\n", self.sess(99))
+        self.assertEqual(self.git_in(cwd, "diff", "origin/main", "HEAD"), "")     # the tool is set: git diff is empty
+        self.refused_here(cwd, 99, "tok", "config.txt", self.SECRET)
+
+    def test_push_refuses_a_token_after_a_character_python_ends_a_line_at_and_git_does_not(self):
+        # item 2: only \n ends a line of git's output. A lone \r, or any other character Python's splitlines() breaks
+        # at, sits inside one added line, and the token after it is on that added line.
+        cwd = self.woken_copy(3)
+        tail = f"key = {self.TOKEN}\n".encode()
+        for n, (case, sep) in enumerate(
+                (("lone carriage return", b"\r"), ("vertical tab", b"\x0b"), ("form feed", b"\x0c"),
+                 ("file separator", b"\x1c"), ("group separator", b"\x1d"), ("record separator", b"\x1e"),
+                 ("next line U+0085", "\x85".encode()), ("line separator U+2028", "\u2028".encode()),
+                 ("paragraph separator U+2029", "\u2029".encode())), start=120):
+            with self.subTest(case):
+                self.unpublish()
+                self.range_of_bytes(cwd, "config.txt", b"a = 1" + sep + tail, self.sess(n))
+                self.assertEqual(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"),
+                                 "1\t0\tconfig.txt\n")                      # a text file of one line, to git
+                self.assertIn(b"\n+a = 1" + sep + tail, self.patch_bytes(cwd))  # one added line, as git writes it
+                self.refused_here(cwd, n, "tok", "config.txt", self.SECRET)
+
+    def test_push_refuses_a_token_on_an_added_line_whose_own_text_starts_with_two_plus_signs(self):
+        # item 3: git shows such a line as +++..., the shape of a file header; only the header itself is skipped
+        self.held_on_main(("config.txt", "keep\n-- a/config.txt\n"))
+        cwd = self.woken_copy(3)
+        for n, (case, text, shown) in enumerate(
+                (("++key", f"keep\n-- a/config.txt\n++key = {self.TOKEN}\n", f"\n+++key = {self.TOKEN}\n"),
+                 ("++ key", f"keep\n-- a/config.txt\n++ key = {self.TOKEN}\n", f"\n+++ key = {self.TOKEN}\n"),
+                 ("a header pair inside the hunk", f"keep\n++ b/config.txt key = {self.TOKEN}\n",
+                  f"\n--- a/config.txt\n+++ b/config.txt key = {self.TOKEN}\n")), start=140):
+            with self.subTest(case):
+                self.unpublish()
+                self.range_with(cwd, "config.txt", text, self.sess(n))
+                self.assertIn(shown, self.patch_seen(cwd).split("@@", 2)[-1])     # inside the hunk, after its @@
+                self.refused_here(cwd, n, "tok", "config.txt", self.SECRET)
+
+    def test_push_refuses_a_token_in_a_commit_message_after_a_line_that_starts_like_a_diff_header(self):
+        # item 4: a message line never changes where the check thinks it is; the token is in a commit message
+        cwd = self.woken_copy(3)
+        for n, (case, line) in enumerate((("a plain line", f"key = {self.TOKEN}"),
+                                          ("a line starting with +", f"+key = {self.TOKEN}")), start=160):
+            with self.subTest(case):
+                self.unpublish()
+                msg = f"Fix the export\n\ndiff --git a/x b/x\n{line}"
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                (cwd / "fix.txt").write_text("fixed\n")
+                self.git_in(cwd, "add", "fix.txt")
+                before = self.head(cwd)
+                r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)      # commit refuses it, as it always has
+                self.assertEqual(self.head(cwd), before)
+                self.git_in(cwd, "commit", "-qm", msg)                      # git itself, as a full session can
+                self.assertIn(f"\ndiff --git a/x b/x\n{line}\n", self.patch_seen(cwd))  # the message as written
+                self.refused_here(cwd, n, "fix-export", "a commit message", self.SECRET)
+
 
 
 if __name__ == "__main__":
