@@ -2573,6 +2573,29 @@ def quoted_parts(prompt):
     return re.findall(r"(?i)\b(?:follow|part|see) '(.+?)'(?=[\s.,;:)]|$)", prompt)
 
 
+# The session-facing test rules the page keeps, together, in at most TEST_RULES_LINES lines (the brief's "Decisions after
+# the test-writer's open items", item 1). In page_plain form.
+TEST_RULES = (r"through issue\.py test",                         # so the run is recorded
+              r"a passing run at its own new commit",            # a follow-up push
+              r"don't change the copy while a run goes on",
+              r"\brebase.{0,160}?\bon the new commit")         # after the background check's rebase
+TEST_RULES_LINES = 4
+
+
+def page_test_rules(t):
+    """The page_plain text of the first run of consecutive lines of session.md, at most TEST_RULES_LINES long (counted
+    as page_lines does), that holds every TEST_RULES pattern; a test failure when no such run exists."""
+    lines = read_page(t, SESSION_MD).splitlines()
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines) + 1):
+            window = "\n".join(lines[i:j])
+            if page_lines(window) > TEST_RULES_LINES:
+                break
+            if all(re.search(p, page_plain(window)) for p in TEST_RULES):
+                return page_plain(window)
+    t.fail(f"no {TEST_RULES_LINES} lines of session.md hold all of {TEST_RULES}")
+
+
 class Method(unittest.TestCase):
     """The fix method every fixing session follows is on its one page, support/references/session.md (Task 6): a
     restricted session loads no skills, so the method has to be in the text it is given. Until Task 6 these tests read
@@ -10434,9 +10457,9 @@ class Proof(Base):
     # --- the documents ---
 
     def test_the_docs_say_it(self):
-        play = (ROOT / "commands" / "issue-it.md").read_text()
-        tests_paragraph = " ".join(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0].split())
-        self.assertIn("issue.py test", tests_paragraph)        # run through issue.py test, so the run is recorded
+        # Task 6: the command file's "Tests" paragraph moved to the page, condensed (task-6-brief.md, "Decisions after
+        # the test-writer's open items", item 1). Was: that paragraph holds "issue.py test".
+        self.assertRegex(page_test_rules(self), r"through issue\.py test")   # run through issue.py test: recorded
         perms = " ".join((ROOT / "support" / "references" / "permissions.md").read_text().split())
         allowed = perms.split("Allowed:", 1)[1].split("Denied even where", 1)[0]
         self.assertIn("`test <repo> ...`", allowed)            # on the restricted allow list
@@ -10470,14 +10493,14 @@ class Proof(Base):
                       "before it ended, records nothing; so does a run whose test command itself changes, touches or "
                       "leaves a file git does not ignore. `ready` and the merge of a code fix read those records",
                       para)                                                     # (PR1 final review, brief F1)
-        play = (ROOT / "commands" / "issue-it.md").read_text()
-        tests_paragraph = flat(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0])
-        self.assertIn("a follow-up push needs a passing run at its own new commit. Don't change the copy while a run "
-                      "goes on (no edit, no stash, even one you put back): a run that sees any change records "
-                      "nothing, and a later failing run at a commit withdraws its pass. If the test command itself "
-                      "changes or leaves a file git does not ignore, no run can be recorded: say so in the pull "
-                      "request and the result, and the change waits for a person. Each command may run 30 minutes",
-                      tests_paragraph)
+        # Task 6 (task-6-brief.md, "Decisions after the test-writer's open items", item 1): the command file's "Tests"
+        # paragraph moved to the page, condensed to at most 4 lines. Was: that paragraph holds, word for word, "a
+        # follow-up push needs a passing run at its own new commit. Don't change the copy while a run goes on (...)
+        # ... Each command may run 30 minutes". What a run records, and the 30 minutes, stay word for word in the
+        # permissions.md paragraph above.
+        rules = page_test_rules(self)
+        self.assertRegex(rules, r"a passing run at its own new commit")
+        self.assertRegex(rules, r"don't change the copy while a run goes on")
 
     def test_the_docs_say_a_later_passing_run_keeps_the_proof_and_how_a_follow_up_earns_it_after_a_rebase(self):
         # PR1 final review B, Important 1 (brief F1): the brief's sentences word for word, the old ones gone
@@ -10494,13 +10517,15 @@ class Proof(Base):
                       "one that lacks it. A later failing run at that head withdraws an earlier pass; a later passing "
                       "run there does not.", entry)
         self.assertNotIn("The newest run at that head decides", entry)
-        play = (ROOT / "commands" / "issue-it.md").read_text()
-        tests_paragraph = flat(play.split("**Tests.**", 1)[1].split("\n\n", 1)[0])
-        self.assertTrue(tests_paragraph.replace("`", "").endswith(      # `issue.py test` may be set as code
-            "After the background check has rebased your pull request, its failing run is no longer in the branch's "
-            "line: for a follow-up push, run issue.py test on the test-only commit as it now is in the branch (it "
-            "should fail), then on the new commit."), tests_paragraph[-400:])
-        self.assertIn("a follow-up push needs a passing run at its own new commit.", tests_paragraph)   # still there
+        # Task 6 (task-6-brief.md, "Decisions after the test-writer's open items", item 1): the command file's "Tests"
+        # paragraph moved to the page, condensed to at most 4 lines. Was: that paragraph ends "After the background
+        # check has rebased your pull request, its failing run is no longer in the branch's line: for a follow-up push,
+        # run issue.py test on the test-only commit as it now is in the branch (it should fail), then on the new
+        # commit." and holds "a follow-up push needs a passing run at its own new commit."
+        rules = page_test_rules(self)
+        self.assertRegex(rules, r"\brebase.{0,160}?\bon the new commit")            # run the tests again there
+        self.assertRegex(rules, r"background check")                                   # whose rebase it is
+        self.assertRegex(rules, r"a passing run at its own new commit")                       # still there
 
 
 # The coordinator's line for Task 4, verbatim; {work} is the work folder as set, or as resolved (either is accepted).
@@ -13361,6 +13386,16 @@ class OnePage(Base):
             with self.subTest(permission=rc["permission"], review=rv):
                 self.assertEqual(self.appended(mod.claude_cmd("p", {}, rc, "rob/app", review=rv)), want)
 
+    def test_the_prompt_names_the_running_version(self):
+        # task-6-brief.md, "Decisions after the test-writer's open items", item 2: a restricted session can't be assumed
+        # to read ~/.claude/issue-it-support/VERSION, so the prompt wake writes carries version()'s line, which the page
+        # says to start the session's own output with (SessionPage.test_the_page_says_to_open_your_output_with_the_
+        # version_line_from_your_prompt).
+        line = load_issue_py("issue_prompt_version").version()
+        self.assertEqual(line, f"/issue-it {VER}")             # run from this clone: the repo's VERSION
+        call = NoGitWrites.session(self)                        # a fixing session (restricted, as config sets it)
+        self.assertIn(line, self.prompt(call["argv"]))
+
     def test_the_member_line_names_the_pages_member_part(self):
         line = load_issue_py("issue_member_line").MEMBER_LINE
         self.assertEqual(line, MEMBER_LINE)          # the constant above class Members, worded for the page
@@ -13541,6 +13576,15 @@ class SessionPage(unittest.TestCase):
     def test_the_page_calls_itself_the_page_not_the_playbook(self):
         self.assertNotIn("playbook", self.p)
 
+    def test_the_page_says_to_open_your_output_with_the_version_line_from_your_prompt(self):
+        # task-6-brief.md, "Decisions after the test-writer's open items", item 2 (the command file's "Every run opens
+        # with its version", kept for a woken session): one line, from the prompt (OnePage.test_the_prompt_names_the_
+        # running_version), never from the VERSION file, which a restricted session can't be assumed to read.
+        said = [s for s in page_sentences(self.text) if "first line" in s and "version" in s and "output" in s]
+        self.assertTrue(said, "no sentence says to start your own output's first line with the version")
+        self.assertTrue([s for s in said if "prompt" in s], f"the version is not the one your prompt names: {said}")
+        self.assertNotRegex(self.p, r"issue-it-support/version")
+
 
 class MapRowsHaveAHome(unittest.TestCase):
     """Task 6: SessionPage's lists give every row of the map (docs/plans/close-the-gaps.md, "Rule by rule") exactly one
@@ -13648,6 +13692,36 @@ class CommandFile(unittest.TestCase):
         self.assertIn("never-rules", route)
         self.assertNotIn("When you are woken", route)
         self.assertNotIn("below", route)
+
+
+class DocsNameThePages(unittest.TestCase):
+    """Task 6, light (task-6-brief.md, "Decisions after the test-writer's open items", item 3): DESIGN.md and README.md
+    name session.md and review.md; DESIGN's file list no longer calls commands/issue-it.md the sessions' playbook;
+    permissions.md says what a session's system prompt gets."""
+
+    def test_design_and_readme_name_both_pages(self):
+        for doc in ("docs/DESIGN.md", "README.md"):
+            text = (ROOT / doc).read_text()
+            for page in ("session.md", "review.md"):
+                with self.subTest(doc=doc, page=page):
+                    self.assertTrue(page in text, f"{doc} does not name {page}")   # not assertIn: it prints the doc
+
+    def test_designs_file_list_no_longer_calls_the_command_file_the_playbook(self):
+        layout = (ROOT / "docs" / "DESIGN.md").read_text().split("\n## Layout", 1)[1].split("\n## ", 1)[0]
+        rows = [x for x in layout.splitlines() if "commands/issue-it.md" in x and "->" in x]
+        self.assertEqual(len(rows), 1, layout[:600])            # the file list still has the command file's row
+        self.assertNotIn("playbook", rows[0].lower())
+        self.assertIn("session.md", layout)                     # and lists the pages beside the other references
+        self.assertIn("review.md", layout)
+
+    def test_permissions_says_what_a_sessions_system_prompt_gets(self):
+        said = page_sentences((ROOT / "support" / "references" / "permissions.md").read_text())
+        with self.subTest("session.md"):
+            self.assertTrue([s for s in said if "system prompt" in s and "session.md" in s],
+                            "no sentence of permissions.md says a session's system prompt gets session.md")
+        with self.subTest("review.md"):
+            self.assertTrue([s for s in said if "review.md" in s and "review session" in s],
+                            "no sentence of permissions.md says a review session gets review.md")
 
 
 class InstallsThePages(unittest.TestCase):
