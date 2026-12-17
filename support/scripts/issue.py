@@ -2990,7 +2990,6 @@ CODEOWNERS_PATH = re.compile(r"(?i)(^|/)codeowners$")
 #   refusal names it, whatever the owner's setting (the name listing reads raw names with -z anyway).
 RAW_DIFF_FLAGS = ("--no-relative", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
                   "--submodule=short")
-RAW_DIFF = ("-c", "core.quotePath=false", "diff", *RAW_DIFF_FLAGS)
 # git log also: --no-show-signature (log.showSignature put a signature line before the first file name),
 # --root (log.showRoot = false hid every file of a commit with no parent), --encoding=UTF-8 (git's own default:
 # i18n.logOutputEncoding = UTF-16LE hid a token in a commit message).
@@ -2998,33 +2997,51 @@ RAW_LOG = ("-c", "core.quotePath=false", "log", *RAW_DIFF_FLAGS, "--no-show-sign
 
 
 def publish_problem(base):
-    """Why the commits after base must not be published, or None. A net, not a proof: it reads added lines and
-    commit messages for secret-looking text, and refuses binary files and merge commits it can't read that way.
-    It also refuses any change to CI, hook or git-plumbing files (CI_PATH) or to a CODEOWNERS file (CODEOWNERS_PATH),
-    in any commit of the range."""
+    """Why the commits after base must not be published, or None. A net, not a proof: it reads file names, added
+    lines and commit messages for secret-looking text, and refuses binary files and merge commits it can't read that
+    way. It also refuses any change to CI, hook or git-plumbing files (CI_PATH) or to a CODEOWNERS file
+    (CODEOWNERS_PATH). Each check reads every commit of the range, not only its net change."""
     if git("rev-list", "--merges", f"{base}..HEAD").strip():
         return "the commits include a merge; publish a straight line of commits"
     # every commit's own file list, so a file added and then removed again is still seen
     # -z: raw names. Without it git quotes and escapes an unusual name (a quote, a tab, a non-ASCII letter), and
     # the quoted form would slip past the pattern while GitHub still runs the file.
-    # RAW_LOG and RAW_DIFF, here and in every listing below: the whole range as git stores it, named from the copy's
-    # top folder, whatever folder inside the copy this runs from and whatever the owner's git config says about
-    # showing it. Run here, not from the top folder, so the checks read the same repository and HEAD that the push
-    # below publishes.
+    # RAW_LOG, here and in every listing below: the whole range as git stores it, named from the copy's top folder,
+    # whatever folder inside the copy this runs from and whatever the owner's git config says about showing it. Run
+    # here, not from the top folder, so the checks read the same repository and HEAD that the push below publishes.
     for name in git(*RAW_LOG, "-z", "--format=", "--name-only", "--no-renames", f"{base}..HEAD").split("\0"):
         name = name.strip("\n")
+        # first, so no refusal below prints a name that looks like a secret; like the secret check's own refusal,
+        # this one never prints it
+        if name and looks_secret(name):
+            return "a file name in the commits looks like it holds a secret; take that file out of the commits first"
         if name and CODEOWNERS_PATH.search(name):
             return (f"{name!r} is a CODEOWNERS file, which says who must review changes; the owner makes that change "
                     f"by hand")
         if name and CI_PATH.search(name):
             return (f"{name!r} is a CI, hook or tool settings file, which can run code as soon as it is published or "
                     f"opened; the owner makes that change by hand")
-    for row in git(*RAW_DIFF, "--numstat", f"{base}..HEAD").splitlines():
+    # every commit's own changes, not only the range's net change: a binary file (or a text file the copy's or the
+    # owner's attributes mark -diff or binary) holding a secret in one commit and gone or plain text by HEAD is still
+    # in the commits published, and the secret check reads no line of it
+    for row in git(*RAW_LOG, "--numstat", "--format=", "--no-renames", f"{base}..HEAD").splitlines():
         added, removed, name = (row.split("\t", 2) + ["", ""])[:3]
         if added == "-" or removed == "-":
             return f"{name} is a binary file, which the secret check can't read"
     hit = secret_in_commits(base)
     return f"{hit} looks like it holds a secret; take it out of the commits first" if hit else None
+
+
+def raw_line_secret(line):
+    """looks_secret on one line of git's raw output. A line that is not valid UTF-8 (it holds a byte surrogateescape
+    kept) is also read as Latin-1, as an editor shows it, so its byte A0 or 85 is the space it is there."""
+    if looks_secret(line):
+        return True
+    try:
+        line.encode("utf-8")
+    except UnicodeEncodeError:
+        return looks_secret(line.encode("utf-8", "surrogateescape").decode("latin-1"))
+    return False
 
 
 def secret_in_commits(base):
@@ -3033,14 +3050,26 @@ def secret_in_commits(base):
     publish_problem. Read raw and split on \\n only: only \\n ends a line of git's output (text mode and splitlines()
     also end one at a lone \\r, a form feed, U+2028 and others, which put the rest of an added line on a line that
     does not start with "+"). Each commit message sits between two NULs (git never writes a NUL inside one), and
-    every line of it is checked: a message line never moves the check into a file. In a file only its header, from
-    "diff --git" to the first "@@", is skipped; in a hunk every line that starts with "+" is added, "+++..." too."""
+    every line of it is checked: a message line never moves the check into a file. The closing NUL is never part of
+    the message's last line (after a message with no final newline it follows that line's last byte, and a value
+    such as password=... must end before a space, a quote or the end of the text); the rest of that line is read on
+    its own, as what it is. In a file only its header, from "diff --git" to the first "@@", is skipped; in a hunk
+    every line that starts with "+" is added, "+++..." too. Each line goes through raw_line_secret."""
     where, part = "a commit message", "after"                       # part: message, after one, header or hunk
-    for line in git(*RAW_LOG, "-p", "--format=%x00%B%x00", f"{base}..HEAD", raw=True).split("\n"):
-        if part != "message" and line.startswith("\x00"):           # the next commit (a hunk line starts with
-            where, part, line = "a commit message", "message", line[1:]    # " ", "+", "-" or "\", never a NUL)
+    lines = git(*RAW_LOG, "-p", "--format=%x00%B%x00", f"{base}..HEAD", raw=True).split("\n")
+    lines.reverse()                                                 # so lines.pop() is the next line
+    while lines:
+        line = lines.pop()
+        # A line that starts with a NUL opens the next commit's message: a hunk line never does, as it starts with
+        # " ", "+", "-" or "\".
+        if part != "message" and line.startswith("\x00"):
+            where, part, line = "a commit message", "message", line[1:]
         if part == "message":
-            if "\x00" in line:                                      # the message's closing NUL
+            if "\x00" in line:
+                # The message's closing NUL: the text before it is the message's last line, checked below; the text
+                # after it is read next, as a line of its own.
+                line, rest = line.split("\x00", 1)
+                lines.append(rest)
                 part = "after"
         elif line.startswith("diff --git "):
             where, part = line.rsplit(" b/", 1)[-1], "header"
@@ -3051,7 +3080,7 @@ def secret_in_commits(base):
             continue
         elif part == "hunk" and not line.startswith("+"):
             continue
-        if looks_secret(line):
+        if raw_line_secret(line):
             return where
     return None
 
