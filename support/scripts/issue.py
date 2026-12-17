@@ -1253,7 +1253,9 @@ def git_subcommand(args):
     return args[i] if i < len(args) else None
 
 
-def git(*args):
+def git(*args, raw=False):
+    """git's output. raw=True: every byte as git wrote it, decoded as UTF-8 by hand, so no line end is added (text
+    mode turns a lone \\r into \\n) and no byte is lost (surrogateescape keeps a byte that is not UTF-8)."""
     if rehearsing():
         sub = git_subcommand(args)
         if sub is None:
@@ -1262,10 +1264,12 @@ def git(*args):
         if sub == "push":
             rehearsal_line(f"run git push ({' '.join(args)})")
             return ""
-    r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["git", *args], capture_output=True, text=not raw, timeout=300)
+    out, err = (r.stdout.decode("utf-8", "surrogateescape"), r.stderr.decode("utf-8", "replace")) if raw \
+        else (r.stdout, r.stderr)
     if r.returncode:
-        raise OSError(f"git {args[2] if len(args) > 2 else ''}: {(r.stderr.strip().splitlines() or ['failed'])[-1][:200]}")
-    return r.stdout
+        raise OSError(f"git {args[2] if len(args) > 2 else ''}: {(err.strip().splitlines() or ['failed'])[-1][:200]}")
+    return out
 
 
 def remote_url(path, name="origin"):
@@ -3026,17 +3030,27 @@ def publish_problem(base):
 def secret_in_commits(base):
     """Where the first secret-looking line is, in the commits after base: a file name, or 'a commit message'.
     Only added lines count: removing a secret is fine. RAW_LOG: every file of the range as git stores it, as in
-    publish_problem."""
-    where = "a commit message"
-    for line in git(*RAW_LOG, "-p", "--format=%x00%B", f"{base}..HEAD").splitlines():
-        if line.startswith("\x00"):
-            where, line = "a commit message", line[1:]
+    publish_problem. Read raw and split on \\n only: only \\n ends a line of git's output (text mode and splitlines()
+    also end one at a lone \\r, a form feed, U+2028 and others, which put the rest of an added line on a line that
+    does not start with "+"). Each commit message sits between two NULs (git never writes a NUL inside one), and
+    every line of it is checked: a message line never moves the check into a file. In a file only its header, from
+    "diff --git" to the first "@@", is skipped; in a hunk every line that starts with "+" is added, "+++..." too."""
+    where, part = "a commit message", "after"                       # part: message, after one, header or hunk
+    for line in git(*RAW_LOG, "-p", "--format=%x00%B%x00", f"{base}..HEAD", raw=True).split("\n"):
+        if part != "message" and line.startswith("\x00"):           # the next commit (a hunk line starts with
+            where, part, line = "a commit message", "message", line[1:]    # " ", "+", "-" or "\", never a NUL)
+        if part == "message":
+            if "\x00" in line:                                      # the message's closing NUL
+                part = "after"
         elif line.startswith("diff --git "):
-            where = line.rsplit(" b/", 1)[-1]
+            where, part = line.rsplit(" b/", 1)[-1], "header"
             continue
-        elif where != "a commit message":
-            if not line.startswith("+") or line.startswith("+++"):
-                continue
+        elif part == "header":
+            if line.startswith("@@"):
+                part = "hunk"
+            continue
+        elif part == "hunk" and not line.startswith("+"):
+            continue
         if looks_secret(line):
             return where
     return None
