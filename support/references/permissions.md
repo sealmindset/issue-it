@@ -236,7 +236,8 @@ A code fix that would otherwise merge is first read by a review session. It runs
 repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
 `diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
 commit, push, test command or lessons. The same deny list applies. Its git runs with `safe.bareRepository=explicit`
-too, as in a restricted session, so a folder made to look like a bare repo can't start a command. `review` is
+too, as in a restricted session, so a folder made to look like a bare repo can't start a command (outside a folder
+named `.git`, as above). `review` is
 refused unless the background check started that session as a review session (it checks the session id it
 recorded), and only for the commit that session was given, so a fixing session can't record its own review by
 calling it. In a full-permission repo that is a rule, not a wall: a fixing session runs with no limits and could

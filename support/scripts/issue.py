@@ -1277,8 +1277,9 @@ def git_subcommand(args):
 
 # Put first on every git command issue.py starts (where the process starts, so a rehearsal line and git_subcommand see
 # the caller's arguments): git then refuses a bare repo it finds by looking around (a session can make one from plain
-# files, with a config that names a command git status or git commit starts), and works only with one named by
-# --git-dir or GIT_DIR. git before 2.38 ignores it. Not on remote_url: see there.
+# files, with a config that names a command git status or git commit starts), except one in a folder named exactly
+# `.git` or under `.git/worktrees/` or `.git/modules/` (a restricted session's file tools can't write there), and
+# works only with one named by --git-dir or GIT_DIR. git before 2.38 ignores it. Not on remote_url: see there.
 SAFE_GIT = ("-c", "safe.bareRepository=explicit")
 # The same for a restricted or review session's own git, through its environment (git 2.31+ reads these).
 SAFE_GIT_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
