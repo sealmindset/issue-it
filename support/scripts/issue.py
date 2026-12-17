@@ -474,6 +474,12 @@ def prs_file(repo):
     return repo_state(repo) / "prs.json"
 
 
+def pr_issues(repo):
+    """{pull request: issue} for each pull request prs.json records. A prs.json that can't be read raises; each
+    caller decides what that means."""
+    return {rec.get("pr"): int(k) for k, rec in read_json(prs_file(repo), {}).items() if rec.get("pr")}
+
+
 def members_file(repo):
     """{issue: {login, id}}: each member's issue, recorded when it first woke a session. It marks it from then on."""
     return repo_state(repo) / "members.json"
@@ -2108,7 +2114,7 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         # A member's issue (and its pull request) gets a session of its own: restricted, no test command (wake). The
         # rest goes first; the member's events are then not handled and the cursor stays, so the next poll reads them.
         member_ns = {int(k) for k in [*recorded, *new_members]}
-        issue_of = {rec.get("pr"): int(k) for k, rec in read_json(prs_file(repo), {}).items() if rec.get("pr")}
+        issue_of = pr_issues(repo)
         held = [e for e in to_wake if issue_of.get(e.get("number"), e.get("number")) in member_ns]
         to_wake = [e for e in to_wake if e not in held]
         # A review session only reads: it runs alone, when nothing else is waiting (the rest may change the fix).
@@ -2475,8 +2481,8 @@ def question_issue(repo, n):
     if members == {}:
         return None
     try:
-        issue_of = {rec.get("pr"): int(k) for k, rec in read_json(prs_file(repo), {}).items() if rec.get("pr")}
-    except (OSError, ValueError, AttributeError, TypeError) as e:
+        issue_of = pr_issues(repo)
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError) as e:
         raise Refused(f"refused: prs.json can't be read ({type(e).__name__}); a question in a repo with a member's "
                       "issue needs it, so nothing was posted")
     return next((k for k in (issue_of.get(n, n), n) if members is None or str(k) in members), None)
@@ -2501,7 +2507,7 @@ def one_question(repo, n):
                 raise Refused("refused: one question at most on a member's issue; work from what you have, or "
                               "escalate")
             write_json(f, asked + [m])
-        except OSError as e:
+        except (OSError, RecursionError) as e:
             raise Refused(f"refused: {f.name} can't be read or written ({type(e).__name__}); nothing was posted")
 
 
@@ -2536,7 +2542,7 @@ def recorded_stage(repo, n):
     ValueError."""
     try:
         return (read_json(STATE / "problems.json", {}).get(f"{repo}#{n}") or {}).get("stage")
-    except (OSError, ValueError, AttributeError) as e:
+    except (OSError, ValueError, AttributeError, RecursionError) as e:
         raise ValueError(f"problems.json can't be read ({type(e).__name__})")
 
 
