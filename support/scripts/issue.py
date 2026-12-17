@@ -2464,19 +2464,45 @@ def count_comment(repo):
     write_json(f, used + 1)
 
 
+def question_issue(repo, n):
+    """The member's issue a question on n counts against, or None: n itself when members.json records it, or the
+    issue whose pull request prs.json records as n (a member's issue and its pull request are one piece of work, as
+    in the poll and wake). A pull request prs.json does not record is judged by its own number. prs.json is read
+    only when members.json records a member's issue here (or can't be read, which counts as recording every issue);
+    then a prs.json that can't be read refuses any question in a session (fails closed: n might be that pull
+    request)."""
+    members = recorded_members(repo)
+    if members == {}:
+        return None
+    try:
+        issue_of = {rec.get("pr"): int(k) for k, rec in read_json(prs_file(repo), {}).items() if rec.get("pr")}
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise Refused(f"refused: prs.json can't be read ({type(e).__name__}); a question in a repo with a member's "
+                      "issue needs it, so nothing was posted")
+    return next((k for k in (issue_of.get(n, n), n) if members is None or str(k) in members), None)
+
+
 def one_question(repo, n):
-    """At most one question per session on a member's issue (members.json records it). Counted per session id, as
-    COMMENT_CAP is, before the question is posted, so a failed post still uses it. Outside a session there is no
-    limit; a question refused before this (it looked like a secret) does not count."""
+    """At most one question per session on a member's issue (members.json records it), its pull request included
+    (question_issue). Counted per session id, as COMMENT_CAP is, before the question is posted, so a failed post
+    still uses it. Outside a session there is no limit; a question refused before this (it looked like a secret)
+    does not count. A count file that can't be read or written refuses the question in one line."""
     f = session_file(repo, "questions")
-    if not f or not recorded_member(repo, n):
+    if not f:
+        return
+    m = question_issue(repo, n)
+    if m is None:
         return
     with open(STATE / "problems.lock", "w") as lk:      # two questions asked at once still make one
         fcntl.flock(lk, fcntl.LOCK_EX)
-        asked = read_json(f, [])
-        if n in asked:
-            raise Refused("refused: one question at most on a member's issue; work from what you have, or escalate")
-        write_json(f, asked + [n])
+        try:
+            asked = read_json(f, [])
+            if m in asked:
+                raise Refused("refused: one question at most on a member's issue; work from what you have, or "
+                              "escalate")
+            write_json(f, asked + [m])
+        except OSError as e:
+            raise Refused(f"refused: {f.name} can't be read or written ({type(e).__name__}); nothing was posted")
 
 
 def swap_stage(repo, n, stage):
@@ -2693,14 +2719,21 @@ def member_issue(repo, n):
     return os.environ.get("ISSUE_IT_MEMBER") == "1" or recorded_member(repo, n)
 
 
-def recorded_member(repo, n):
-    """members.json records issue n as a member's issue. One that can't be read counts as recording it: the answer
-    that runs nothing."""
+def recorded_members(repo):
+    """members.json's record ({} when there is none yet), or None when it can't be read or is not a record: None
+    counts as recording every issue, the answer that runs nothing."""
     try:
         rec = read_json(members_file(repo), {})
     except (OSError, ValueError):
-        return True
-    return not isinstance(rec, dict) or str(n) in rec
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def recorded_member(repo, n):
+    """members.json records issue n as a member's issue. One that can't be read counts as recording it: the answer
+    that runs nothing."""
+    rec = recorded_members(repo)
+    return rec is None or str(n) in rec
 
 
 # One test command (argv[1]), run by its own small Python process that leads a new process group (issue.py starts it

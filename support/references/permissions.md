@@ -98,11 +98,13 @@ turns it off. A session can't change it. With it on:
     `push` and `pr` refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
-  - `ask` refuses a second question on a member's issue (one `members.json` records) from the same session;
-  - `pr` sets the stage `fix-ready` itself, with the link as the note, as `status` would, unless the issue is stuck;
-  - `push` refuses a range that touches a file named `CODEOWNERS` anywhere, in any case: you make that change by hand;
   - `lessons.py add` stores the session's repo, whatever the lesson says.
-  
+
+  Only when `ISSUE_IT_SESSION` is set (a command merely run inside a copy has no such limit), `ask` refuses a second
+  question from that session on a member's issue (one `members.json` records). A question on the pull request this
+  skill opened for that issue counts as one on the issue, in either order. If this Mac's record of those pull
+  requests (`prs.json`) can't be read in a repo with a member's issue, `ask` refuses rather than guess.
+
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
   commands (last section).
 - **Commit, push and pull request** go through `issue.py commit`, `push` and `pr`:
@@ -114,12 +116,14 @@ turns it off. A session can't change it. With it on:
     conflict with the default branch, the next `push` may replace the branch, once, with `--force-with-lease` set
     to the commit this skill recorded. If anyone else has pushed to it since, GitHub refuses. It refuses a range from the default branch that has a merge commit or a binary file,
     and refuses when its secret check fires, naming the file (never the secret). It also refuses any change to a
-    CI, hook or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
-    `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`,
-    `.mcp.json` and the like), in any commit of the range: you make that change by hand.
+    file named `CODEOWNERS` (anywhere, in any case) or to a CI, hook or git settings file (`.github/`, `.husky/`,
+    `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules`, `.devcontainer/`,
+    `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`, `.mcp.json` and the like), in any commit of the range,
+    renaming one away included: you make that change by hand.
   - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
     `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
-    "Fixes #n" itself.
+    "Fixes #n" itself. Then it sets the issue's stage to `fix-ready` itself, with the link as the note, as `status`
+    would, unless the issue is stuck (then the stage is left as it is).
   - `test` runs only inside a copy, and runs only the test commands you set for the repo, exactly as you set them,
     one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is stopped
     and counts as failed. When a command ends, or is stopped, everything still in its process group is stopped
