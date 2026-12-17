@@ -11496,6 +11496,107 @@ class MustHoldInCode(Base):
         self.assertIn("acme/app#8: ask posted", r.stdout)
         self.assertEqual(len(self.posted(8)), 1)
 
+    # --- Task 5b: push reads every changed file, whatever folder of the copy it runs from (rules 46, 53, 59)
+
+    HAND = "the owner makes that change by hand"
+    SECRET = "looks like it holds a secret"
+
+    def relative_scene(self):
+        """The owner's global git config holds `[diff] relative = true` (this test's GIT_CONFIG_GLOBAL only). The
+        default branch has a root CODEOWNERS, .github/workflows/ci.yml and src/app.py, so the copy has its src/
+        folder in every range. Returns the woken copy."""
+        for name, text in (("CODEOWNERS", "* @rob\n"), (".github/workflows/ci.yml", "on: push\njobs: {}\n"),
+                           ("src/app.py", "print('hi')\n")):
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.checkout / name).write_text(text)
+        sh("git", "add", ".", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "held files", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        with open(self.gitcfg, "a") as f:
+            f.write("[diff]\n\trelative = true\n")
+        cwd = self.woken_copy(3)
+        self.assertTrue((cwd / "src").is_dir())
+        return cwd
+
+    def range_with(self, cwd, name, text, env):
+        """A session range of one commit on top of origin/main that writes name (a path from the copy's top)."""
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+        (cwd / name).write_text(text)
+        sh("git", "add", name, cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def names_seen_from(self, folder):
+        """The changed files `git log --name-only` lists for the range when run from folder, with the test's config."""
+        out = subprocess.run(["git", "log", "-z", "--format=", "--name-only", "--no-renames", "origin/main..HEAD"],
+                             cwd=folder, env=self.env, capture_output=True, text=True, check=True).stdout
+        return [x.strip("\n") for x in out.split("\0") if x.strip("\n")]
+
+    def refused_from_src_as_from_the_top(self, cwd, n, words, name, why):
+        """The range is pushed from the copy's top folder, then from its src/ folder: both refused with the same
+        one line, naming name and why; nothing reaches origin and no branch is recorded."""
+        env = self.sess(n)
+        self.assertEqual(self.names_seen_from(cwd), [name])
+        self.assertEqual(self.names_seen_from(cwd / "src"), [])     # the gap: from src/, git lists no root file
+        top = self.run_it("push", "rob/app", str(n), words, cwd=cwd, env=env)
+        self.assertEqual(top.returncode, 1, top.stdout + top.stderr)
+        r = self.run_it("push", "rob/app", str(n), words, cwd=cwd / "src", env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(r.stderr.startswith("refused: "), r.stderr)
+        self.assertIn(name, r.stderr)
+        self.assertIn(why, r.stderr)
+        self.assertEqual(r.stderr, top.stderr)                      # exactly as from the top folder
+        self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+        f = self.home / "state" / "rob__app" / "prs.json"
+        self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+
+    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_changes_the_root_codeowners(self):
+        cwd = self.relative_scene()
+        self.range_with(cwd, "CODEOWNERS", "* @alice\n", self.sess(10))
+        self.refused_from_src_as_from_the_top(cwd, 10, "owners", "CODEOWNERS", self.HAND)
+
+    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_changes_a_ci_workflow(self):
+        cwd = self.relative_scene()
+        self.range_with(cwd, ".github/workflows/ci.yml", "on: push\njobs: {run: {runs-on: x}}\n", self.sess(11))
+        self.refused_from_src_as_from_the_top(cwd, 11, "ci", ".github/workflows/ci.yml", self.HAND)
+
+    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_adds_a_root_file_holding_a_token(self):
+        cwd = self.relative_scene()
+        self.range_with(cwd, "config.txt", f"key = {self.TOKEN}\n", self.sess(12))
+        self.refused_from_src_as_from_the_top(cwd, 12, "tok", "config.txt", self.SECRET)
+
+    def test_push_from_the_top_folder_with_diff_relative_still_refuses_all_three(self):
+        cwd = self.relative_scene()                                 # control: this holds today
+        for n, (name, text, why) in enumerate(
+                (("CODEOWNERS", "* @alice\n", self.HAND),
+                 (".github/workflows/ci.yml", "on: push\njobs: {run: {runs-on: x}}\n", self.HAND),
+                 ("config.txt", f"key = {self.TOKEN}\n", self.SECRET)), start=20):
+            with self.subTest(name):
+                env = self.sess(n)
+                self.range_with(cwd, name, text, env)
+                r = self.run_it("push", "rob/app", str(n), "held", cwd=cwd, env=env)
+                self.assertEqual(r.returncode, 1, (name, r.stdout + r.stderr))
+                self.assertTrue(r.stderr.startswith("refused: "), (name, r.stderr))
+                self.assertIn(name, r.stderr)
+                self.assertIn(why, r.stderr, name)
+                self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+                self.assertEqual(self.origin_refs(), ["refs/heads/main"], name)
+
+    def test_push_from_a_subfolder_with_diff_relative_still_publishes_a_harmless_change(self):
+        cwd = self.relative_scene()                                 # control: this holds today
+        env = self.sess(30)
+        self.range_with(cwd, "src/app.py", "print('hello')\n", env)
+        self.assertEqual(self.names_seen_from(cwd / "src"), ["app.py"])     # diff.relative is on from src/
+        r = self.run_it("push", "rob/app", "30", "fix-app", cwd=cwd / "src", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "issue-it/30-fix-app")
+        self.assertEqual(self.origin_refs(), ["refs/heads/issue-it/30-fix-app", "refs/heads/main"])
+        tip = subprocess.run(["git", "-C", str(self.t / "origin.git"), "rev-parse", "refs/heads/issue-it/30-fix-app"],
+                             capture_output=True, text=True).stdout.strip()
+        self.assertEqual(tip, self.head(cwd))
+
 
 
 if __name__ == "__main__":
