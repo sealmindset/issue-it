@@ -11891,6 +11891,159 @@ class MustHoldInCode(Base):
                 self.assertIn(f"\ndiff --git a/x b/x\n{line}\n", self.patch_seen(cwd))  # the message as written
                 self.refused_here(cwd, n, "fix-export", "a commit message", self.SECRET)
 
+    # --- Task 5b, after break-it round 2: a message's closing NUL, the binary check commit by commit, a file name that
+    # looks like a secret, and a line that is not UTF-8 (rules 53, 59)
+
+    BINARY = "is a binary file"
+
+    def commit_staged(self, cwd, n, msg):
+        """issue.py commit of what is staged, as a restricted session commits."""
+        r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_push_refuses_a_secret_on_the_last_line_of_a_commit_message_with_no_final_newline(self):
+        # item 1: git writes the message's closing NUL right after its last byte; that NUL is never part of the line
+        cwd, msg_file = self.woken_copy(3), self.t / "msg"
+        cases = [("control: password=, with a final newline", "Fix the export\n\n", "password=Abc12345xyz", "\n"),
+                 ("password=, as a one-line message", "", "password=Abc12345xyz", "")]
+        cases += [(line, "Fix the export\n\n", line, "") for line in (
+            "password=Abc12345xyz", "token: Abc12345xyz", "secret=Abc12345xyz", "api_key=Abc12345xyz")]
+        for n, (case, top, line, end) in enumerate(cases, start=180):
+            with self.subTest(case):
+                self.unpublish()
+                msg = f"{top}{line}{end}"
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                (cwd / "fix.txt").write_text(f"fixed {n}\n")
+                self.git_in(cwd, "add", "fix.txt")
+                before = self.head(cwd)
+                r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)      # commit refuses it, as it always has
+                self.assertEqual(self.head(cwd), before)
+                msg_file.write_bytes(msg.encode())
+                self.git_in(cwd, "commit", "-q", "--cleanup=verbatim", "-F", str(msg_file))   # git, as a full session
+                self.assertTrue(self.git_in(cwd, "cat-file", "commit", "HEAD").endswith(msg))  # stored as written
+                raw = subprocess.run(["git", "log", "-1", "--format=%x00%B%x00"], cwd=cwd, env=self.env,
+                                     capture_output=True, check=True).stdout
+                self.assertIn(f"{line}{end}\x00".encode(), raw)             # the closing NUL right after the message
+                r = self.refused_here(cwd, n, "fix-export", "a commit message", self.SECRET)
+                self.assertNotIn("Abc12345xyz", r.stdout + r.stderr)
+
+    def test_push_refuses_a_token_added_then_taken_out_of_a_file_that_attributes_mark_binary(self):
+        # item 2: attributes mark notes.txt binary (-diff or the binary macro), from the copy's .gitattributes (never
+        # committed), its .git/info/attributes, or the owner's core.attributesFile. Commit 1 adds a token line, commit
+        # 2 puts the file back as it was: the range's net change is none, and git log -p shows no line of either commit.
+        self.held_on_main(("notes.txt", "hello\n"))
+        (self.t / "no-attributes").write_text("")                  # names no file: no attribute from outside here
+        (self.t / "attributes").write_text("*.txt -diff\n")
+        base = self.gitcfg.read_text()
+        cwd = self.woken_copy(3)
+        copys = cwd / ".gitattributes"
+        info = cwd / self.git_in(cwd, "rev-parse", "--git-path", "info/attributes").strip()
+        for n, (case, where, text) in enumerate(
+                (("the copy's uncommitted .gitattributes, -diff", copys, "notes.txt -diff\n"),
+                 ("the copy's uncommitted .gitattributes, binary", copys, "notes.txt binary\n"),
+                 ("the copy's .git/info/attributes, -diff", info, "notes.txt -diff\n"),
+                 ("the owner's core.attributesFile, *.txt -diff", None, None)), start=200):
+            with self.subTest(case):
+                self.unpublish()
+                for f in (copys, info):
+                    f.unlink(missing_ok=True)
+                owners = self.t / ("attributes" if where is None else "no-attributes")
+                self.gitcfg.write_text(base + f"[core]\n\tattributesFile = {owners}\n")
+                if where:
+                    where.parent.mkdir(parents=True, exist_ok=True)
+                    where.write_text(text)
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                (cwd / "notes.txt").write_text(f"hello\nkey = {self.TOKEN}\n")
+                self.git_in(cwd, "add", "notes.txt")
+                self.commit_staged(cwd, n, "Add the key")
+                (cwd / "notes.txt").write_text("hello\n")
+                self.git_in(cwd, "add", "notes.txt")
+                self.commit_staged(cwd, n, "Take the key out again")
+                self.assertIn(self.TOKEN, self.git_in(cwd, "show", "HEAD~1:notes.txt"))   # the token is in commit 1
+                self.assertEqual(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"), "")   # net: no change
+                seen = self.patch_seen(cwd)
+                self.assertIn("Binary files a/notes.txt and b/notes.txt differ", seen)    # the attribute is on
+                self.assertNotIn("ghp_", seen)
+                if where == copys:
+                    self.assertIn("?? .gitattributes", self.git_in(cwd, "status", "--porcelain"))   # never committed
+                self.refused_here(cwd, n, "fix-export", "notes.txt", self.BINARY)
+
+    def test_push_refuses_a_binary_file_holding_a_token_that_a_later_commit_removes_or_makes_plain_text(self):
+        # items 3 and 3b: a real binary file (it holds a NUL byte) with a token in commit 1; commit 2 removes it (3),
+        # or rewrites it as plain text without the token (3b). The range's net change holds no binary file.
+        cwd = self.woken_copy(3)
+        for n, (case, name, data, then, net) in enumerate(
+                (("removed", "blob.bin", b"\x00\x01" + f"{self.TOKEN}\n".encode(), None, ""),
+                 ("rewritten as plain text", "data.txt", b"a\x00b\n" + f"key = {self.TOKEN}\n".encode(), b"a b\n",
+                  "1\t0\tdata.txt\n")), start=220):
+            with self.subTest(case):
+                self.unpublish()
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                (cwd / name).write_bytes(data)
+                self.git_in(cwd, "add", name)
+                self.commit_staged(cwd, n, f"Add {name}")
+                if then is None:
+                    self.git_in(cwd, "rm", "-q", name)
+                else:
+                    (cwd / name).write_bytes(then)
+                    self.git_in(cwd, "add", name)
+                self.commit_staged(cwd, n, f"Change {name} again")
+                self.assertEqual(self.git_in(cwd, "show", "--numstat", "--format=", "HEAD~1"),
+                                 f"-\t-\t{name}\n")                         # a binary file in commit 1
+                self.assertEqual(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"), net)  # not in the net
+                self.assertNotIn("ghp_", self.patch_seen(cwd))
+                self.refused_here(cwd, n, "fix-export", name, self.BINARY)
+
+    def test_push_refuses_a_file_whose_name_looks_like_a_secret_and_does_not_print_the_name_in_full(self):
+        # item 4: an empty file has no line for the secret check to read, and a file header is skipped; the name
+        # listing checks each name. The other secret refusals name where the secret is, never the secret itself.
+        cwd = self.woken_copy(3)
+        for n, (case, name, text) in enumerate(
+                (("an empty file", f"{self.TOKEN}.txt", ""),
+                 ("a file holding one harmless line, in a folder", f"docs/{self.TOKEN}.md", "notes\n")), start=240):
+            with self.subTest(case):
+                self.unpublish()
+                self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
+                (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / name).write_text(text)
+                self.git_in(cwd, "add", name)
+                self.commit_staged(cwd, n, "Add the notes file")           # a message without the token
+                self.assertEqual(self.names_seen_from(cwd), [name])
+                r = self.run_it("push", "rob/app", str(n), "notes", cwd=cwd, env=self.sess(n))
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertTrue(r.stderr.startswith("refused: "), r.stderr)
+                self.assertIn("file name", r.stderr.lower())
+                self.assertIn("secret", r.stderr)
+                self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+                self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+                f = self.home / "state" / "rob__app" / "prs.json"
+                self.assertNotIn(str(n), json.loads(f.read_text()) if f.exists() else {})
+
+    def test_push_refuses_a_secret_line_in_a_latin1_file_whose_space_is_byte_a0_or_85(self):
+        # item 5: a line that is not UTF-8 is read as the text a person would see. In Latin-1, byte A0 is a no-break
+        # space and byte 85 a next-line character; the same line in UTF-8 is refused today (the controls).
+        cwd = self.woken_copy(3)
+        cases = []
+        for shape, line, value in (("password", "password{s}={s}Hunter2Hunter2", "Hunter2Hunter2"),
+                                   ("Bearer", "Bearer{s}abcdefghijklmnopqrstuvwxyz012345",
+                                    "abcdefghijklmnopqrstuvwxyz012345")):
+            for space in ("\u00a0", "\u0085"):                 # in Latin-1, bytes A0 and 85
+                for enc in ("utf-8", "latin-1"):
+                    cases.append((f"{shape}, {'byte ' if enc == 'latin-1' else 'UTF-8 U+00'}{ord(space):02X}"
+                                  f"{' (control)' if enc == 'utf-8' else ''}", enc, line.format(s=space), value))
+        for n, (case, enc, line, value) in enumerate(cases, start=260):
+            with self.subTest(case):
+                self.unpublish()
+                data = f"# r\u00e9glages\n{line}\n".encode(enc)
+                if enc == "latin-1":
+                    self.assertRaises(UnicodeDecodeError, data.decode, "utf-8")     # not UTF-8
+                self.range_of_bytes(cwd, "settings.conf", data, self.sess(n))
+                self.assertEqual(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"),
+                                 "2\t0\tsettings.conf\n")                   # a text file of two lines, to git
+                r = self.refused_here(cwd, n, "tok", "settings.conf", self.SECRET)
+                self.assertNotIn(value, r.stdout + r.stderr)
+
 
 
 if __name__ == "__main__":
