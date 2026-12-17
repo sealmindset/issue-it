@@ -11191,6 +11191,240 @@ class MustHoldInCode(Base):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # the same, with clean text, opens
         self.assertEqual(len(opened()), 1)
 
+    # --- round 1 (Task 5): what review 1 and adversarial round 1 found
+
+    def one_refusal(self, r, error, why=""):
+        """r exits 1 with one short `refused: ...` line on stderr that names error, and no traceback."""
+        self.assertEqual(r.returncode, 1, (why, r.stdout + r.stderr))
+        self.assertNotIn("Traceback", r.stdout + r.stderr, why)
+        lines = r.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, (why, r.stderr))
+        self.assertTrue(lines[0].startswith("refused: "), (why, lines[0]))
+        self.assertIn(error, lines[0], why)
+
+    def members_pr_scene(self):
+        """members_repo(5), and prs.json records #5's pull request as #9, as `pr` leaves it. #9 and #12 (a pull
+        request prs.json does not record) have no labels or comments yet. Returns prs.json."""
+        self.members_repo(5)
+        for n in (9, 12):
+            self.routes[f"GET repos/acme/app/issues/{n}/labels"] = []
+            self.routes[f"GET repos/acme/app/issues/{n}/comments"] = []
+        f = self.home / "state" / "acme__app" / "prs.json"
+        f.write_text(json.dumps({"5": {"pr": 9, "branch": "issue-it/5-fix"}}))
+        return f
+
+    def writes_on(self, n, repo="acme/app"):
+        return [c for c in self.writes() if c["path"].startswith(f"repos/{repo}/issues/{n}/")]
+
+    # item 1: a question on the member's issue's own pull request counts against the issue (rule 13)
+
+    def test_a_question_on_a_members_issue_then_one_on_its_pull_request_is_refused(self):
+        self.members_pr_scene()
+        env = self.member_sess("s1", 5, 9)                  # as wake gives it for an event on #9: the batch is 5,9
+        r = self.ask(5, "Which page shows the error?", env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.ask(9, "And which browser? (asked on the pull request)", env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual(len(self.posted(5)), 1)
+        self.assertEqual(self.posted(9), [])
+        self.assertEqual(self.writes_on(9), [])                     # no comment, no needs-answer label on #9
+
+    def test_a_question_on_a_members_pull_request_then_one_on_its_issue_is_refused(self):
+        self.members_pr_scene()
+        env = self.member_sess("s1", 5, 9)
+        r = self.ask(9, "Which page shows the error? (asked on the pull request)", env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("acme/app#9: ask posted", r.stdout)
+        r = self.ask(5, "And which browser?", env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual(len(self.posted(9)), 1)
+        self.assertEqual(self.posted(5), [])
+        self.assertEqual(self.writes_on(5), [])
+
+    def test_a_second_question_on_a_members_pull_request_is_refused(self):
+        self.members_pr_scene()
+        env = self.member_sess("s1", 5, 9)
+        r = self.ask(9, "And which browser? (asked on the pull request)", env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = self.writes()
+        r = self.ask(9, "And which version?", env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual(len(self.posted(9)), 1)
+        self.assertEqual(self.writes(), before)                     # the refused one wrote nothing
+
+    def test_a_question_on_a_pull_request_with_prs_json_unreadable_in_a_members_repo_is_refused_in_one_line(self):
+        f = self.members_pr_scene()                         # members.json records #5; prs.json can't be read
+        for sid, how, error in (("s1", "bad JSON", "JSONDecodeError"), ("s2", "a folder", "IsADirectoryError")):
+            with self.subTest(how):
+                if how == "a folder":
+                    f.unlink()
+                    f.mkdir()
+                else:
+                    f.write_text("{not json")
+                (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+                r = self.ask(9, "Which page shows the error?", self.member_sess(sid, 5, 9))
+                self.one_refusal(r, error, how)
+                self.assertEqual(self.writes(), [], how)            # nothing posted, nothing labelled
+
+    def test_a_pull_request_prs_json_does_not_record_is_judged_by_its_own_number(self):
+        self.members_pr_scene()
+        env = self.member_sess("s1", 5, 9, 12)
+        r = self.ask(5, "Which page shows the error?", env)        # the member's issue's one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for text in ("Which branch is this on?", "And which version?"):
+            r = self.ask(12, text, env)                     # not the member's: no limit, as today
+            self.assertEqual(r.returncode, 0, (text, r.stdout + r.stderr))
+            self.assertIn("acme/app#12: ask posted", r.stdout)
+        self.assertEqual((len(self.posted(5)), len(self.posted(12))), (1, 2))
+
+    # item 2: a question record that can't be read gives a short refusal, never a traceback
+
+    def test_a_question_record_with_no_read_permission_is_refused_in_one_line_and_nothing_is_posted(self):
+        self.members_repo(5)
+        f = self.home / "state" / "acme__app" / "questions-s1.json"
+        f.write_text("[]")
+        os.chmod(f, 0)
+        try:
+            r = self.ask(5, "Which page shows the error?", self.member_sess("s1", 5))
+        finally:
+            os.chmod(f, 0o600)
+        self.one_refusal(r, "PermissionError")
+        self.assertEqual(self.writes(), [])
+
+    def test_a_folder_in_place_of_the_question_record_is_refused_in_one_line_and_nothing_is_posted(self):
+        self.members_repo(5)
+        (self.home / "state" / "acme__app" / "questions-s1.json").mkdir()
+        r = self.ask(5, "Which page shows the error?", self.member_sess("s1", 5))
+        self.one_refusal(r, "IsADirectoryError")
+        self.assertEqual(self.writes(), [])
+
+    # item 3: renaming a held file away is refused (rules 46 and 53)
+
+    def test_push_refuses_a_range_that_renames_a_codeowners_or_ci_file_away(self):
+        for name, text in (("CODEOWNERS", "* @rob\n"), ("docs/CODEOWNERS", "docs/ @rob\n"),
+                           (".github/workflows/ci.yml", "on: push\njobs: {}\n")):
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.checkout / name).write_text(text)
+        sh("git", "add", ".", cwd=self.checkout)                 # the default branch already has all three
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "held files", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        cwd = self.woken_copy(3)
+
+        def rename(old, new, env):
+            sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+            sh("git", "mv", old, new, cwd=cwd)
+            r = self.run_it("commit", "rob/app", stdin=f"move {old}", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            seen = subprocess.run(["git", "-C", str(cwd), "show", "-M", "--name-status", "--format=", "HEAD"],
+                                  capture_output=True, text=True).stdout.split()
+            self.assertEqual(seen, ["R100", old, new])          # git sees a rename, not a change to the old name
+
+        # control first: renaming a file that is not held publishes as before
+        env = self.sess(20)
+        rename("README.md", "docs/README.md", env)
+        r = self.run_it("push", "rob/app", "20", "fine", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        published = self.origin_refs()
+        self.assertEqual(published, ["refs/heads/issue-it/20-fine", "refs/heads/main"])
+        for i, (old, new) in enumerate((("CODEOWNERS", "OWNERS.txt"), ("docs/CODEOWNERS", "docs/OWNERS"),
+                                        (".github/workflows/ci.yml", "docs/ci.yml"))):
+            with self.subTest(f"{old} -> {new}"):
+                env = self.sess(10 + i)
+                rename(old, new, env)
+                r = self.run_it("push", "rob/app", str(10 + i), f"moved-{i}", cwd=cwd, env=env)
+                self.assertEqual(r.returncode, 1, (old, new, r.stdout + r.stderr))
+                self.assertTrue(r.stderr.startswith("refused: "), (old, r.stderr))
+                self.assertIn(old, r.stderr)
+                self.assertIn("the owner makes that change by hand", r.stderr, old)
+                self.assertNotIn(f"refs/heads/issue-it/{10 + i}-moved-{i}", self.origin_refs())
+        self.assertEqual(self.origin_refs(), published)                 # nothing held was published
+
+    # item 4: the FAILED line of rule 32
+
+    FAILED = "rob/app#3: FAILED to set the stage fix-ready: "
+
+    def failed_lines(self, r):
+        return [x for x in r.stdout.splitlines() + r.stderr.splitlines() if x.startswith(self.FAILED)]
+
+    def recorded_pr(self):
+        return json.loads((self.home / "state" / "rob__app" / "prs.json").read_text())["3"]
+
+    def test_pr_says_one_failed_line_when_the_label_cannot_be_set_and_the_pull_request_stays_recorded(self):
+        cwd, env = self.pr_scene()
+        self.set_route("POST repos/rob/app/issues/3/labels", {"__fail__": "HTTP 502: Bad Gateway"})
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)           # the pull request is open
+        self.assertIn(self.LINK, r.stdout)
+        self.assertEqual(self.recorded_pr(), {"pr": 9, "branch": "issue-it/3-fix-export"})
+        self.assertEqual(len(self.label_posts(3)), 1)                    # the label POST was tried, and failed
+        failed = self.failed_lines(r)
+        self.assertEqual(len(failed), 1, r.stdout + r.stderr)
+        self.assertIn("HTTP 502", failed[0])                             # the error is said
+
+    def test_pr_with_problems_json_unreadable_says_one_failed_line_and_writes_no_stage(self):
+        cwd, env = self.pr_scene()
+        f = self.home / "state" / "problems.json"
+        f.write_text("{not json")
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.LINK, r.stdout)
+        self.assertEqual(self.recorded_pr(), {"pr": 9, "branch": "issue-it/3-fix-export"})
+        self.assertEqual(len(self.failed_lines(r)), 1, r.stdout + r.stderr)
+        self.assertEqual([c["path"] for c in self.writes() if c["path"] == "repos/rob/app/pulls"],
+                         ["repos/rob/app/pulls"])                       # the pull request opened, once
+        self.assertEqual(self.label_posts(3), [])                        # no label
+        self.assertEqual([c for c in self.writes() if "/issues/" in c["path"] or c["path"].endswith("/labels")],
+                         [])                                             # no status comment, no label at all
+        self.assertEqual(f.read_text(), "{not json")                     # and no stage written here
+
+    def test_under_rehearsal_pr_with_problems_json_unreadable_says_one_line_and_writes_nothing(self):
+        cwd, env = self.pr_scene()
+        f = self.home / "state" / "problems.json"
+        f.write_text("{not json")
+        env = dict(env, ISSUE_IT_REHEARSE="1")
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+        state = self.home / "state"
+        tree = lambda: {str(p.relative_to(state)): p.read_bytes() if p.is_file() else None  # noqa: E731
+                        for p in sorted(state.rglob("*"))}
+        before = tree()
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        said = [x for x in r.stdout.splitlines() + r.stderr.splitlines() if x.startswith("REHEARSAL")]
+        self.assertEqual(len(said), 1, r.stdout + r.stderr)
+        self.assertIn("pull request", said[0])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(tree(), before)                                 # the state folder, byte for byte
+
+    # item 5: row 3, a follow-up builds on the commit the prompt names
+
+    def test_wake_names_the_commit_a_follow_up_builds_on(self):
+        (self.checkout / "fix.txt").write_text("fix\n")
+        sh("git", "add", "fix.txt", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fix", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:refs/heads/issue-it/3-fix", cwd=self.checkout)
+        sha = self.head(self.checkout)
+        sh("git", "-C", str(self.checkout), "reset", "-q", "--hard", "HEAD~1")    # only origin has the commit
+        sh("git", "-C", str(self.checkout), "reflog", "expire", "--expire=now", "--all")
+        sh("git", "-C", str(self.checkout), "gc", "-q", "--prune=now")
+        self.config({"rob/app": {}})
+        (self.home / "state" / "rob__app" / "prs.json").write_text(
+            json.dumps({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": sha}}))
+        self.routes["GET repos/rob/app/issues/comments"] = [comment(50, 3, "rob", "Also the header row.")]
+        self.routes["GET repos/rob/app/issues/3"] = issue(3, "rob")
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        prompt = call["argv"][call["argv"].index("-p") + 1]
+        self.assertIn(f"#3: issue-it/3-fix is at commit {sha}", prompt)        # the prompt names the commit
+        self.assertIn("For a follow-up, start from that commit", prompt)        # and says to build on it
+        r = subprocess.run(["git", "-C", call["cwd"], "switch", "-q", "-c", "issue-it/3-fix", sha],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)                             # the copy can build on it
+        self.assertEqual(self.head(call["cwd"]), sha)
+
 
 
 if __name__ == "__main__":
