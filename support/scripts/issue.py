@@ -1182,6 +1182,15 @@ GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git co
             "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git commit)", "Bash(git commit *)",
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
             "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
+# A restricted session's file tools stay out of git's own folders: a forged refs/remotes/origin/<default> would
+# empty every push check's range, and .git/config can name a command that git status or git diff then starts.
+# One Edit rule covers Edit and Write. On the command line, /x is read from the session's folder (the copy), and a
+# deny beats the plain Edit and Write allow. A review session has no file-editing tool, so it does not get these.
+GIT_DIR_DENY = ["Edit(/.git)",          # the copy's own .git itself
+                "Edit(/.git/**)",       # everything inside it: config, HEAD, refs, hooks, objects, modules
+                "Edit(**/.git)",        # a .git file or folder in any folder below: git would take it for a repo
+                "Edit(**/.git/**)"]     # everything inside such a .git folder (the top one is named on its own
+                                        # above: the docs don't say whether **/ also matches at the copy's top)
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
                "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list",
                "test {r} *")     # runs only the set test commands, already allowed on their own (none: refused)
@@ -1195,9 +1204,10 @@ REVIEW_GIT = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show") 
 
 def claude_cmd(prompt, cfg, rc, repo, review=False):
     """The one place that says how a session is started. ISSUE_IT_CLAUDE replaces the binary (tests).
-    restricted: claude's --restricted mode (no user or project settings, file tools confined to the copy),
-    only the tools and commands listed, and anything else denied without a prompt. A review session is always
-    restricted and read-only, whatever the repo's permission: it reads the change and records a verdict."""
+    restricted: claude's --restricted mode (no user or project settings, file tools confined to the copy and kept
+    out of every .git in it), only the tools and commands listed, and anything else denied without a prompt. A
+    review session is always restricted and read-only, whatever the repo's permission: it reads the change and
+    records a verdict."""
     cmd = [os.environ.get("ISSUE_IT_CLAUDE", "claude"), "-p", prompt, "--output-format", "json",
            "--append-system-prompt", PLAYBOOK.read_text()]
     if review:
@@ -1214,7 +1224,8 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
         for c in rc.get("test_commands", []):
             allow += [f"Bash({c})", f"Bash({c} *)"]
         cmd += ["--restricted", "--strict-mcp-config", "--tools", SESSION_TOOLS,
-                "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY]
+                "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY,
+                *GIT_DIR_DENY]
     if cfg.get("settings", {}).get("model"):
         cmd += ["--model", cfg["settings"]["model"]]
     return cmd

@@ -210,6 +210,11 @@ Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git r
 `git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
 or `--exec`. It can't merge: nothing on the list merges.
 
+Its file tools (Edit and Write) can't write inside `.git`, the copy's own or one in any folder below it (it starts
+with `Edit(/.git)`, `Edit(/.git/**)`, `Edit(**/.git)` and `Edit(**/.git/**)` denied; one Edit rule covers Write
+too). That is Claude Code's rule for its file tools only: a command the session may run, a test command for
+example, can still write files there itself.
+
 ## review sessions
 
 A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
