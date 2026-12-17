@@ -17,6 +17,8 @@ cp "$root/install.sh" "$root/install.ps1" "$root/VERSION" "$root/CHANGELOG.md" "
 echo "command v1" > "$R/commands/issue-it.md"
 echo "print('issue')" > "$R/support/scripts/issue.py"
 echo "low risk v1" > "$R/support/references/low-risk.md"
+echo "session page v1" > "$R/support/references/session.md"     # the page a fixing session gets (Task 6)
+echo "review page v1" > "$R/support/references/review.md"       # the page a review session gets (Task 6)
 ver="$(cat "$R/VERSION")"
 
 shells=(sh); command -v pwsh >/dev/null 2>&1 && shells+=(ps)
@@ -45,8 +47,10 @@ for kind in "${shells[@]}"; do
   out="$(inst)"; rc=$?
   [ $rc -eq 0 ] && cmp -s "$R/commands/issue-it.md" "$C/commands/issue-it.md" && [ -f "$S/scripts/issue.py" ] \
     && [ -f "$S/references/low-risk.md" ] && [ -f "$S/INSTALLED" ] && [ -f "$S/VERSION" ] && [ -f "$S/CHANGELOG.md" ] && [ -f "$S/$cp_name" ] \
-    && ok "$kind: a fresh install lands the command, scripts, references, installer, VERSION and CHANGELOG" || bad "$kind: fresh install (exit $rc: $out)"
+    && cmp -s "$R/support/references/session.md" "$S/references/session.md" && cmp -s "$R/support/references/review.md" "$S/references/review.md" \
+    && ok "$kind: a fresh install lands the command, scripts, references (both session pages), installer, VERSION and CHANGELOG" || bad "$kind: fresh install (exit $rc: $out)"
   grep -q "  commands/issue-it.md$" "$S/INSTALLED" && grep -q "  issue-it-support/scripts/issue.py$" "$S/INSTALLED" \
+    && grep -q "  issue-it-support/references/session.md$" "$S/INSTALLED" && grep -q "  issue-it-support/references/review.md$" "$S/INSTALLED" \
     && ok "$kind: INSTALLED records sha256 and path" || bad "$kind: INSTALLED content"
   [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] && grep -q "^Installed /issue-it none -> $ver: " <<<"$out" \
     && grep -q "/issue-it watch <owner/repo>" <<<"$out" && ok "$kind: it prints one plain line, none -> $ver, that points to watch" || bad "$kind: output was: $out"
