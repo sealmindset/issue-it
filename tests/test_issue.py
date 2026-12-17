@@ -12651,15 +12651,21 @@ class NoBareRepoEscape(Base):
     .make-it/sdd/reports/task-5c-adversarial-1.md). A restricted session can write plain files evil/HEAD, evil/config,
     evil/objects/keep and evil/refs/keep, which git then takes for a bare repo when run from evil. That repo's config
     can name the copy as its work tree and a command (core.fsmonitor) that git status, git commit and the like start.
-    So: restricted and review sessions get safe.bareRepository=explicit in their environment (git then refuses a bare
-    repo it finds by looking around), issue.py's own git carries it as `-c`, and issue.py's commit, test, push and pr
-    run only from a copy's top folder (in_copy).
+    So: restricted and review sessions get safe.bareRepository=explicit in their environment, issue.py's own git
+    carries it as `-c`, and issue.py's commit, test, push and pr run only from a copy's top folder (in_copy). With the
+    setting, git refuses a bare repo it finds by looking around, except one in a folder named exactly .git, or under
+    .git/worktrees/ or .git/modules/ (git still opens those), but a restricted session's file tools can't write there
+    (the .git rules, NoGitWrites), as permissions.md says.
 
     Round 2 (the brief's "Task 5c round 2", items 1-6): permissions.md names the .git folders git still opens a bare
     repo in; a repo with no "permission" recorded gets the three variables too, and claude_cmd and wake take that
     choice from one helper; the refusals name `cd <top>` exactly; a scan of issue.py's source finds no git started
     without the -c (remote_url excepted by name); in_copy also wants a .git folder in the top; and run from
     WORK/<owner>__<repo> itself, the refusal says to cd into a copy.
+
+    Round 2b (the brief's "Task 5c round 2b", item 1): a top folder whose .git is a link to a real .git folder is
+    refused too; the scan takes `-c` only in lower case (git reads `-C` as "change folder"), and it also reads the
+    strings of a list handed to a process start (["sh", "-c", "git status"]).
 
     Real git runs here, never gh or claude: the planted command is `touch <marker>` with the marker in the test's own
     temp folder, and every in-process call runs in a child process, so this test's own folder never changes."""
@@ -12845,18 +12851,10 @@ class NoBareRepoEscape(Base):
         copy = self.woken_copy()
         (copy / "src").mkdir()
         evil, _ = self.plant(copy)
-        body = ("os.chdir(sys.argv[2])\n"
-                "try:\n"
-                "    mod.in_copy('rob/app')\n"
-                "    print('accepted')\n"
-                "except mod.Refused as e:\n"
-                "    print('refused:', e)\n")
-        r = self.in_issue_py(body, str(copy))
-        self.assertEqual(r.stdout.strip(), "accepted", r.stdout + r.stderr)
+        self.assertEqual(self.in_copy_from(copy), "accepted")
         for d in (copy / "src", evil, evil / "refs"):
-            r = self.in_issue_py(body, str(d))
-            out = r.stdout.strip()
-            self.assertTrue(out.startswith("refused:"), (d, r.stdout + r.stderr))
+            out = self.in_copy_from(d)
+            self.assertTrue(out.startswith("refused:"), (d, out))
             self.assert_cd_to_the_top(out, copy)              # round 2, item 3: `cd <top>` exactly, not the folder
 
     def test_commit_from_a_fake_bare_repo_is_refused_and_runs_nothing(self):
@@ -13005,13 +13003,23 @@ class NoBareRepoEscape(Base):
     @classmethod
     def git_starts(cls, src):
         """Python source src read as a syntax tree, so line breaks and layout don't matter. Returns (sites, problems).
+        What it checks is only what is written out in the source:
         sites: (line, function) of every list or tuple whose first item is git ("git", or a path ending in /git),
         wherever it is written (handed to subprocess.run, Popen, check_output and the like, or built first).
         problems: (line, function, what) for
-        - a site whose next item is not *NAME, NAME being issue.py's module-level name for ("-c",
-          "safe.bareRepository=explicit") (SAFE_GIT today, whatever it is called), nor those two strings written out;
-        - any other "git" string (a name for it, a which, an exec's program): a git the list check would not see;
-        - a shell string that runs git, handed to a process start.
+        - a site whose next item is not *NAME, NAME being a module-level name for ("-c",
+          "safe.bareRepository=explicit") (SAFE_GIT today, whatever it is called), nor those two strings written out.
+          The pair is compared as git reads it: "-c" exactly (git takes "-C" as "change to this folder"), the key
+          safe.bareRepository in any letter case (git's keys ignore case), the value "explicit" exactly (git refuses
+          "EXPLICIT");
+        - any other string that is exactly git or a path ending in /git (a name for it, a which, an exec's program),
+          outside such a list;
+        - a shell string that runs git (the word git at its start or after a space, ; & | ( or /), handed to a call
+          named like a process start (STARTERS, exec*, spawn*, posix_spawn*): as one of its arguments or its args=,
+          or as an item of a list or tuple written right there whose first item is not git (["sh", "-c", "git
+          status"]).
+        Not seen: a shell list built first and handed over later by a name, a command put together at run time, and
+        git started some other way the source does not spell out.
         function: the module-level function around it ("class <name>" in a class, "" at module level). The one
         exception is the module-level function remote_url (it reads only the owner's own folder, which may be a bare
         repo), excepted by that name only."""
@@ -13033,7 +13041,19 @@ class NoBareRepoEscape(Base):
             return text(n) is not None and text(n).rsplit("/", 1)[-1] == "git"
 
         def is_safe_pair(nodes):
-            return [str(text(e)).lower() for e in nodes] == [a.lower() for a in cls.SAFE_ARGS]
+            flag, setting = cls.SAFE_ARGS
+            key, value = setting.split("=", 1)
+            got = [text(e) for e in nodes]
+            if len(got) != 2 or got[0] != flag or got[1] is None or "=" not in got[1]:
+                return False
+            k, v = got[1].split("=", 1)
+            return k.lower() == key.lower() and v == value
+
+        def shell_runs_git(n):
+            s = text(n)
+            if isinstance(n, ast.JoinedStr):
+                s = "".join(text(v) or "{}" for v in n.values)
+            return bool(s) and re.search(r"(^|[\s;&|(/])git(\s|$)", s) is not None
 
         safe = {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Tuple, ast.List))
                 and is_safe_pair(n.value.elts) for t in n.targets if isinstance(t, ast.Name)}
@@ -13053,20 +13073,23 @@ class NoBareRepoEscape(Base):
             if isinstance(n, ast.Call):
                 f = n.func
                 last = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
-                if last in cls.STARTERS or last.startswith(("exec", "spawn", "posix_spawn")):
-                    first = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
-                    shell = text(first) if first is not None else None
-                    if isinstance(first, ast.JoinedStr):
-                        shell = "".join(text(v) or "{}" for v in first.values)
-                    if shell and re.search(r"(^|[\s;&|(/])git(\s|$)", shell) and where(n) != "remote_url":
-                        problems.append((n.lineno, where(n), "a shell string that runs git"))
+                if (last in cls.STARTERS or last.startswith(("exec", "spawn", "posix_spawn"))) \
+                        and where(n) != "remote_url":
+                    for a in [*n.args, *(k.value for k in n.keywords if k.arg == "args")]:
+                        if isinstance(a, (ast.List, ast.Tuple)) and not (a.elts and is_git(a.elts[0])):
+                            items, what = a.elts, "a shell string that runs git, in a list handed to a process start"
+                        else:
+                            items, what = [a], "a shell string that runs git"
+                        problems += [(n.lineno, where(n), what) for e in items if shell_runs_git(e)]
         return sorted(sites), sorted(problems)
 
     def test_no_git_issue_py_starts_lacks_safe_bare_repository_by_a_scan_of_its_source(self):
         """Round 2, item 4: no git call can slip in without the -c. All of issue.py is scanned (git_starts): every list
         that starts git, however it is laid out and whatever process call it is handed to, has *SAFE_GIT (issue.py's
-        name for -c safe.bareRepository=explicit) right after "git", and git is named nowhere else; remote_url, by
-        name, is the one exception. The scan is not empty: it sees git()'s own call."""
+        name for -c safe.bareRepository=explicit, -c in lower case) right after "git"; no other string is exactly git
+        (or a path to it); and no shell string that runs git is handed to a process start, alone or in a list written
+        there (round 2b). remote_url, by name, is the one exception. The scan reads only what the source spells out
+        (git_starts says what it does not see). It is not empty: it sees git()'s own call."""
         sites, problems = self.git_starts(SCRIPT.read_text())
         self.assertIn("git", {fn for _, fn in sites}, f"the scan did not find git()'s own call: {sites}")
         self.assertEqual(problems, [], "issue.py starts git without -c safe.bareRepository=explicit right after it "
@@ -13075,9 +13098,11 @@ class NoBareRepoEscape(Base):
     def test_the_source_scan_sees_a_git_call_however_it_is_written(self):
         """The scan (git_starts) on small made-up sources: it finds a git call split across lines, in Popen or
         check_output, as a tuple, by a path, with the -c later or a different -c, built first, under another name, in a
-        shell string or an exec, and in a function that is not the module-level remote_url. It passes *SAFE_GIT (or
-        another name for the same two strings, or the two strings written out) right after git, remote_url's own
-        call, and git named only in a message."""
+        shell string or an exec, and in a function that is not the module-level remote_url. Round 2b: it finds -C in
+        place of -c (written out or by a name), the value in capitals, and a shell given as a list (["sh", "-c",
+        "git ..."], a tuple, an f-string, args=, an exec's list). It passes *SAFE_GIT (or another name for the same two
+        strings, or the two strings written out, the key in any letter case) right after git, remote_url's own call,
+        a git list whose own arguments hold the word git, and git named only in a message or in no process start."""
         top = ('import os, subprocess\nSAFE_GIT = ("-c", "safe.bareRepository=explicit")\n'
                'GIT_SAFE = ["-c", "safe.bareRepository=explicit"]\nOTHER = ("-c", "x.y=z")\n')
         caught = {
@@ -13097,6 +13122,18 @@ class NoBareRepoEscape(Base):
                                                     '["git", "-C", p, "config"])\n    return remote_url()\n',
             "a method named remote_url": 'class C:\n    def remote_url(self, p):\n        subprocess.run(["git", "-C", '
                                          'p, "config"])\n',
+            # round 2b: -c compared exactly, and a shell given as a list
+            "-C in place of -c": 'def f():\n    subprocess.run(["git", "-C", "safe.bareRepository=explicit", '
+                                 '"status"])\n',
+            "a name for -C in place of -c": 'UPPER = ("-C", "safe.bareRepository=explicit")\n'
+                                            'def f():\n    subprocess.run(["git", *UPPER, "status"])\n',
+            "the value in capitals": 'def f():\n    subprocess.run(["git", "-c", "safe.bareRepository=EXPLICIT", '
+                                     '"status"])\n',
+            "a shell given as a list": 'def f():\n    subprocess.run(["sh", "-c", "git status"])\n',
+            "a shell given as a tuple, an f-string": 'def f(top):\n    subprocess.check_output(("bash", "-lc", '
+                                                     'f"cd {top} && git status"))\n',
+            "a shell list as args=": 'def f():\n    subprocess.Popen(args=["/bin/sh", "-c", "/usr/bin/git status"])\n',
+            "a shell list handed to an exec": 'def f():\n    os.execvp("sh", ["sh", "-c", "git status"])\n',
         }
         for what, body in caught.items():
             with self.subTest(what):
@@ -13111,6 +13148,10 @@ class NoBareRepoEscape(Base):
                                            '"status"])\n',
             "remote_url, the one exception": 'def remote_url(p):\n    return subprocess.run(["git", "-C", p, "config", '
                                              '"--get", "x"])\n',
+            "the key in any letter case": 'def f():\n    subprocess.run(["git", "-c", "safe.barerepository=explicit", '
+                                          '"status"])\n',
+            "a git list whose own arguments hold the word git": 'def f():\n    subprocess.run(["git", *SAFE_GIT, '
+                                                                '"commit", "-m", "fix: git status"])\n',
         }
         for what, body in passed.items():
             with self.subTest(what):
@@ -13118,7 +13159,9 @@ class NoBareRepoEscape(Base):
                 self.assertEqual(len(sites), 1, f"the scan did not see the git call in {what}")
                 self.assertEqual(problems, [], what)
         for what, body in {"git in a message only": 'def f(e):\n    raise OSError(f"git status: {e}")\n',
-                           "another program": 'def f():\n    subprocess.run(["gh", "api", "user"])\n'}.items():
+                           "another program": 'def f():\n    subprocess.run(["gh", "api", "user"])\n',
+                           "a shell list with no git in it": 'def f():\n    subprocess.run(["sh", "-c", "make test"])\n',
+                           "a list naming git, handed to no process start": 'TOOLS = ["Bash(git status:*)"]\n'}.items():
             with self.subTest(what):
                 self.assertEqual(self.git_starts(top + body), ([], []), what)
 
@@ -13136,6 +13179,26 @@ class NoBareRepoEscape(Base):
         for d in (plain, gitfile):
             out = self.in_copy_from(d)
             self.assertTrue(out.startswith("refused:"), f"in_copy accepted {d.name}/, with no .git folder in it: {out}")
+        self.assertEqual(self.in_copy_from(copy), "accepted")
+
+    def test_in_copy_refuses_a_top_folder_whose_git_is_a_link_to_a_real_git_folder(self):
+        """Round 2b, item 1 (round 2, item 5's link part: no link following beyond what resolve() already did). A
+        folder right under WORK/rob__app whose .git is a symbolic link to a real .git folder is refused: the copy's own
+        .git, and a real clone's .git outside WORK. Each link really leads to a folder, so the plain "no .git folder"
+        check alone would let it through, and only the link check refuses it. The copy itself is still accepted."""
+        copy = self.woken_copy()
+        elsewhere = self.t / "elsewhere"
+        sh("git", "clone", "-q", str(self.t / "origin.git"), str(elsewhere))
+        for name, target in (("to-the-copy", copy / ".git"), ("to-elsewhere", elsewhere / ".git")):
+            with self.subTest(name):
+                d = copy.parent / name
+                d.mkdir()
+                (d / ".git").symlink_to(target, target_is_directory=True)
+                self.assertTrue((d / ".git").is_symlink() and (d / ".git").is_dir(),
+                                f"{name}/.git is not a link that leads to the real folder {target}")
+                out = self.in_copy_from(d)
+                self.assertTrue(out.startswith("refused:"),
+                                f"in_copy accepted {name}/, whose .git is a link to {target}: {out}")
         self.assertEqual(self.in_copy_from(copy), "accepted")
 
     def test_in_copy_run_from_the_repos_work_folder_itself_says_to_cd_into_a_copy(self):
