@@ -11567,6 +11567,15 @@ class MustHoldInCode(Base):
         self.range_with(cwd, "config.txt", f"key = {self.TOKEN}\n", self.sess(12))
         self.refused_from_src_as_from_the_top(cwd, 12, "tok", "config.txt", self.SECRET)
 
+    def test_push_from_a_subfolder_with_diff_relative_refuses_a_range_that_adds_a_root_binary_file(self):
+        cwd = self.relative_scene()
+        sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+        (cwd / "logo.png").write_bytes(b"\x89PNG\x00\x00\x01binary")      # as the existing binary-file refusal
+        sh("git", "add", "logo.png", cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin="add logo.png", cwd=cwd, env=self.sess(13))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.refused_from_src_as_from_the_top(cwd, 13, "logo", "logo.png", "is a binary file")
+
     def test_push_from_the_top_folder_with_diff_relative_still_refuses_all_three(self):
         cwd = self.relative_scene()                                 # control: this holds today
         for n, (name, text, why) in enumerate(
