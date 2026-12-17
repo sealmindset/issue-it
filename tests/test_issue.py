@@ -10870,5 +10870,328 @@ class WorkOutsideClaude(Base):
         self.assert_claude_not_made()
 
 
+class MustHoldInCode(Base):
+    """Every rule a session must keep is held by issue.py itself, with a test that fails if its code is removed
+    (gap 6, part one; Task 5). Three new refusals of what the instructions already forbid: one question at most on a
+    member's issue in a session (rule 13), `pr` sets fix-ready itself (rule 32), `push` refuses a CODEOWNERS file
+    anywhere (rule 46). And a test for each rule the code already held where no test caught its removal: the deny
+    list (52), the allow list (56) and the secret net on commit messages (59)."""
+
+    LINK = "https://github.com/rob/app/pull/9"
+    PR_JSON = json.dumps({"title": "Fix the export", "body": "The export skipped the last row."})
+    ONE_QUESTION = "refused: one question at most on a member's issue; work from what you have, or escalate"
+    TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+
+    def writes(self):
+        """Every call that would change something on GitHub (as Rehearse.writes)."""
+        return [c for c in self.calls() if c["method"] != "GET"
+                and not (c["path"] == "graphql" and re.match(r"\s*query\b", c["fields"].get("query", ""))
+                         and not re.search(r"\bmutation\b", c["fields"].get("query", "")))]
+
+    def head(self, cwd):
+        return subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+
+    def stage_of(self, n, repo="rob/app"):
+        f = self.home / "state" / "problems.json"
+        return (json.loads(f.read_text()) if f.exists() else {}).get(f"{repo}#{n}", {}).get("stage")
+
+    def status_comments(self, n, repo="rob/app"):
+        return [c["body"] for c in self.read_routes().get(f"GET repos/{repo}/issues/{n}/comments", [])
+                if "<!-- issue-it:status -->" in (c.get("body") or "")]
+
+    def issue_labels(self, n, repo="rob/app"):
+        return sorted(x["name"] for x in self.read_routes().get(f"GET repos/{repo}/issues/{n}/labels", []))
+
+    @staticmethod
+    def listed(argv, flag):
+        """The entries after flag, up to the next flag."""
+        i = argv.index(flag) + 1
+        j = next((k for k in range(i, len(argv)) if argv[k].startswith("--")), len(argv))
+        return argv[i:j]
+
+    # --- rule 13: a member's issue gets one question per session
+
+    def members_repo(self, *numbers):
+        """acme/app with members on, numbers recorded in members.json as a member's issues; issues 5, 6 and 8 have
+        no labels or comments yet (8 is a trusted person's issue)."""
+        self.add_repo("acme/app", "acme", "Organization")
+        self.config({"acme/app": {"members": True, "escalate_to": ["rob"]}})
+        (self.home / "state" / "acme__app" / "members.json").write_text(
+            json.dumps({str(n): {"login": "mem", "id": 7} for n in numbers}))
+        for n in (5, 6, 8):
+            self.routes[f"GET repos/acme/app/issues/{n}/labels"] = []
+            self.routes[f"GET repos/acme/app/issues/{n}/comments"] = []
+
+    def member_sess(self, sid, *numbers):
+        """The environment wake() gives the session it starts for a member's issues."""
+        return dict(self.sess(*numbers, repo="acme/app"), ISSUE_IT_SESSION=sid, ISSUE_IT_MEMBER="1")
+
+    def ask(self, n, text, env):
+        return self.run_it("ask", "acme/app", str(n), stdin=text, env=env)
+
+    def posted(self, n, repo="acme/app"):
+        return [c["body"]["body"] for c in self.calls()
+                if c["method"] == "POST" and c["path"] == f"repos/{repo}/issues/{n}/comments"]
+
+    def test_a_second_question_on_a_members_issue_in_one_session_is_refused_and_nothing_more_is_posted(self):
+        self.members_repo(5)
+        # controls first: a trusted person's issue in a session, and the owner's own shell, ask as often as needed
+        trusted = dict(self.sess(8, repo="acme/app"), ISSUE_IT_SESSION="s0")
+        for text in ("Which page?", "Which browser?"):
+            r = self.ask(8, text, trusted)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.posted(8)), 2)
+        for text in ("Owner asks once.", "Owner asks twice."):
+            r = self.ask(5, text, self.env)                       # no session: no count, as the 12-comment cap
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.posted(5)), 2)
+        env = self.member_sess("s1", 5)
+        r = self.ask(5, f"Is it this one? {self.TOKEN}", env)     # refused before posting: no question was posted
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("secret", r.stderr)
+        r = self.ask(5, "Which page shows the error?", env)       # the one question: allowed
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("acme/app#5: ask posted", r.stdout)
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:needs-answer"])
+        r = self.ask(5, "And which browser?", env)                # a second one in the same session
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        posted = self.posted(5)
+        self.assertEqual(len(posted), 3)                           # the owner's two and the session's one
+        self.assertIn("Which page shows the error?", posted[-1])
+        self.assertNotIn("which browser", "\n".join(posted).lower())
+        # the refusal's way out still works: a result is not a question, and escalating is allowed
+        r = self.run_it("result", "acme/app", "5", stdin="Worked from what the issue says.", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_it("escalate", "acme/app", "5", stdin="BRIEF: needs the member's answer. Choices: wait.", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.stage_of(5, "acme/app"), "stuck")
+
+    def test_the_count_is_per_session_and_per_issue(self):
+        self.members_repo(5, 6)
+        s1, s2 = self.member_sess("s1", 5, 6), self.member_sess("s2", 5)
+        self.assertEqual(self.ask(5, "First session, issue 5?", s1).returncode, 0)
+        r = self.ask(6, "First session, issue 6?", s1)              # another member's issue: its own one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.ask(5, "Second session, issue 5?", s2)             # another session: its own one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for n, env in ((5, s1), (6, s1), (5, s2)):
+            r = self.ask(n, "One more?", env)
+            self.assertEqual(r.returncode, 1, (n, env["ISSUE_IT_SESSION"], r.stdout + r.stderr))
+            self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual((len(self.posted(5)), len(self.posted(6))), (2, 1))
+
+    # --- rule 32: pr sets fix-ready itself
+
+    def pr_scene(self, *extra):
+        """A woken copy for #3 (and the extra issues in its batch); the pull request opens as LINK."""
+        self.routes.update({"POST repos/rob/app/pulls": {"html_url": self.LINK, "number": 9},
+                            "GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        return self.woken_copy(3), self.sess(3, *extra)
+
+    def stuck_4(self):
+        """#4 is stuck, on this Mac and on GitHub: its stuck status comment, the stuck and needs-human labels."""
+        (self.home / "state" / "problems.json").write_text(json.dumps({"rob/app#4": {"stage": "stuck", "at": NEW}}))
+        status = {"id": 77, "user": user("rob"), "created_at": NEW, "updated_at": NEW, "html_url": "u",
+                  "body": f"<!-- issue-it:status -->\n**Status:** This needs a person.\n\n{BY}"}
+        self.set_route("GET repos/rob/app/issues/4/comments", [status])
+        self.set_route("GET repos/rob/app/issues/4/labels", [{"name": "issue-it:stuck"}, {"name": "needs-human"}])
+
+    def test_pr_sets_fix_ready_itself_with_the_link_as_the_note_exactly_as_status_would(self):
+        cwd, env = self.pr_scene()
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.LINK, r.stdout)
+        self.assertEqual(json.loads((self.home / "state" / "rob__app" / "prs.json").read_text())["3"]["pr"], 9)
+        by_pr = self.status_comments(3)
+        self.assertEqual(by_pr, [f"<!-- issue-it:status -->\n**Status:** A change is ready and waiting for review."
+                                 f"\n\n{self.LINK}\n\n{BY}"])
+        self.assertEqual(self.issue_labels(3), ["issue-it:fix-ready"])
+        self.assertEqual(self.stage_of(3), "fix-ready")
+        # the same as the session saying it by hand: status edits that one comment to the same words, same label
+        r = self.run_it("status", "rob/app", "3", "fix-ready", self.LINK, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [edit] = [c for c in self.calls() if c["method"] == "PATCH"]
+        self.assertEqual(edit["body"]["body"], by_pr[0])
+        self.assertEqual(self.status_comments(3), by_pr)
+        self.assertEqual(self.issue_labels(3), ["issue-it:fix-ready"])
+        self.assertEqual(self.stage_of(3), "fix-ready")
+
+    def test_pr_leaves_a_stuck_issue_stuck_and_still_sets_fix_ready_on_one_that_is_not(self):
+        cwd, env = self.pr_scene(4)
+        self.stuck_4()
+        before = self.read_routes()
+        r = self.run_it("pr", "rob/app", "4", "issue-it/4-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len([c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]),
+                         1)                                         # the pull request still opens
+        self.assertEqual([c for c in self.writes() if "/issues/4" in c["path"]], [])
+        self.assertEqual(self.stage_of(4), "stuck")                 # escalating last still holds
+        after = self.read_routes()
+        for k in ("GET repos/rob/app/issues/4/comments", "GET repos/rob/app/issues/4/labels"):
+            self.assertEqual(after[k], before[k], k)
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(self.status_comments(3)), 1)          # one that is not stuck: fix-ready
+        self.assertEqual(self.issue_labels(3), ["issue-it:fix-ready"])
+        self.assertEqual(self.stage_of(3), "fix-ready")
+        self.assertEqual(self.stage_of(4), "stuck")
+
+    def test_under_rehearsal_pr_sets_no_stage_and_says_it_would(self):
+        cwd, env = self.pr_scene(4)
+        self.stuck_4()
+        env = dict(env, ISSUE_IT_REHEARSE="1")
+        (self.ghd / "calls.jsonl").unlink(missing_ok=True)
+
+        def lines(r):
+            out = [x for x in (r.stdout + r.stderr).splitlines() if x.startswith("REHEARSAL")]
+            for x in out:
+                self.assertRegex(x, r"^REHEARSAL: (?:[\w.-]+/[\w.-]+: )?would ")
+            return out
+
+        r = self.run_it("pr", "rob/app", "4", "issue-it/4-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(lines(r), r.stdout + r.stderr)
+        self.assertEqual([x for x in lines(r) if "fix-ready" in x], [])     # stuck: it would not set it either
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        said = lines(r)
+        self.assertTrue([x for x in said if re.search(r"\b3\b.*fix-ready|fix-ready.*\b3\b", x)], said)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual((self.stage_of(3), self.stage_of(4)), (None, "stuck"))
+        self.assertEqual((self.status_comments(3), self.issue_labels(3)), ([], []))
+        self.assertFalse((self.home / "state" / "rob__app" / "prs.json").exists()
+                         and json.loads((self.home / "state" / "rob__app" / "prs.json").read_text()))
+
+    # --- rule 46: push refuses a CODEOWNERS file anywhere
+
+    def test_push_refuses_a_range_that_touches_a_codeowners_file_anywhere_in_any_case(self):
+        (self.checkout / "CODEOWNERS").write_text("* @rob\n")          # the default branch already has one
+        sh("git", "add", "CODEOWNERS", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "owners", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        cwd = self.woken_copy(3)
+        self.assertTrue((cwd / "CODEOWNERS").exists())
+
+        def commit(name, env, text="* @alice\n", remove=False):
+            sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
+            if remove:
+                sh("git", "rm", "-q", name, cwd=cwd)
+            else:
+                (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / name).write_text(text)
+                sh("git", "add", name, cwd=cwd)
+            r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        # controls first: a file only named like one is not one, and publishes as before
+        for i, name in enumerate(("docs/codeowners.md", "src/codeowners_check.py")):
+            env = self.sess(20 + i)
+            commit(name, env, text="about owners\n")
+            r = self.run_it("push", "rob/app", str(20 + i), f"fine-{i}", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 0, (name, r.stdout + r.stderr))
+        published = self.origin_refs()
+        self.assertEqual(published, ["refs/heads/issue-it/20-fine-0", "refs/heads/issue-it/21-fine-1",
+                                     "refs/heads/main"])
+        cases = (("CODEOWNERS", "changed"), ("CODEOWNERS", "removed"), ("docs/codeowners", "added"),
+                 ("src/team/CodeOwners", "added"), (".github/CODEOWNERS", "added"),
+                 ("lib/CODEOWNERS", "added and then removed again"))
+        for i, (name, how) in enumerate(cases):
+            env = self.sess(10 + i)
+            commit(name, env, remove=how == "removed")
+            if how.endswith("removed again"):
+                sh("git", "rm", "-q", name, cwd=cwd)
+                self.assertEqual(self.run_it("commit", "rob/app", stdin="take it out again", cwd=cwd,
+                                             env=env).returncode, 0)
+            r = self.run_it("push", "rob/app", str(10 + i), f"owners-{i}", cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 1, (name, how, r.stdout + r.stderr))
+            self.assertTrue(r.stderr.startswith("refused: "), (name, how, r.stderr))
+            self.assertIn(name, r.stderr, how)
+            self.assertIn("the owner makes that change by hand", r.stderr, (name, how))
+            self.assertEqual(self.origin_refs(), published, (name, how))
+        recorded = json.loads((self.home / "state" / "rob__app" / "prs.json").read_text())
+        self.assertEqual(sorted(recorded), ["20", "21"])              # no branch recorded for a refused push
+
+    # --- exists rows that no test held: 52, 56, 59
+
+    def test_a_restricted_or_review_session_is_denied_git_push_commit_config_remote_and_c_in_every_form(self):
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        restricted = self.wait_claude()[0]["argv"]
+        review = load_issue_py("issue_must_hold_deny").claude_cmd("p", {}, {"permission": "restricted"}, "rob/app",
+                                                                  review=True)
+        want = {"Bash(git -c *)", "Bash(git -C *)"} | {
+            f"Bash(git {c}{t})" for c in ("push", "commit", "config", "remote") for t in ("", " *")}
+        for name, argv in (("restricted", restricted), ("review", review)):
+            self.assertIn("--restricted", argv, name)
+            deny = set(self.listed(argv, "--disallowedTools"))
+            self.assertEqual(sorted(want - deny), [], name)
+            allow = self.listed(argv, "--allowedTools")
+            self.assertFalse([a for a in allow if re.match(r"Bash\(git (-c|-C|push|commit|config|remote)\b", a)], name)
+
+    def test_a_restricted_or_review_session_is_allowed_nothing_beyond_its_list(self):
+        self.config({"rob/app": {"test_commands": ["npm test"]}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        argv = self.wait_claude()[0]["argv"]
+        s = SCRIPT.resolve().parent
+        want = ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Bash(npm test)", "Bash(npm test *)",
+                "Bash(git branch)", "Bash(git branch --show-current)", "Bash(git switch -c issue-it/*)",
+                "Bash(git checkout -b issue-it/*)", "Bash(git fetch origin)"]
+        want += [f"Bash(git {c}{t})" for c in ("status", "diff", "log", "show", "rev-parse", "add") for t in ("", " *")]
+        want += [f"Bash(python3 {s}/issue.py {x})" for x in (
+            "thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *", "escalate rob/app *",
+            "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *", "check-text", "problem list",
+            "test rob/app *")]
+        want += [f"Bash(python3 {s}/lessons.py {x})" for x in ("search *", "add")]
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+        self.assertEqual(sorted(self.listed(argv, "--allowedTools")), sorted(want))
+        review = load_issue_py("issue_must_hold_allow").claude_cmd("p", {}, {"permission": "full"}, "rob/app",
+                                                                   review=True)
+        self.assertEqual(review[review.index("--permission-prompts") + 1], "none")
+        self.assertEqual(sorted(self.listed(review, "--allowedTools")), sorted(
+            ["Read", "Glob", "Grep", f"Bash(python3 {s}/issue.py thread rob/app *)",
+             f"Bash(python3 {s}/issue.py review rob/app *)"]
+            + [f"Bash(git {c}{t})" for c in ("status", "diff", "log", "show") for t in ("", " *")]))
+
+    def test_a_token_in_a_commit_message_is_refused_by_commit_and_never_published_by_push(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        before = self.head(cwd)
+        (cwd / "fix.txt").write_text("fixed\n")
+        sh("git", "add", "fix.txt", cwd=cwd)
+        r = self.run_it("commit", "rob/app", stdin=f"Fix the export, token {self.TOKEN}", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("refused", r.stderr)
+        self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+        self.assertEqual(self.head(cwd), before)                     # nothing was committed
+        # a commit made by git itself (as a session in full permission can) is still never published
+        subprocess.run(["git", "commit", "-qm", f"Fix the export, token {self.TOKEN}"], cwd=cwd, env=self.env,
+                       check=True, capture_output=True)
+        self.assertNotEqual(self.head(cwd), before)
+        r = self.run_it("push", "rob/app", "3", "fix-export", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a commit message looks like it holds a secret", r.stderr)
+        self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+        self.assertEqual(self.origin_refs(), ["refs/heads/main"])
+
+    def test_pr_refuses_a_token_in_its_title_or_its_body_before_anything_opens(self):
+        cwd, env = self.pr_scene()
+        opened = lambda: [c for c in self.calls()  # noqa: E731
+                          if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
+        for data in ({"title": "Fix the export", "body": f"The token was {self.TOKEN}."},
+                     {"title": "Fix AKIAABCDEFGHIJKLMNOP", "body": "The export skipped the last row."}):
+            r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=json.dumps(data), cwd=cwd, env=env)
+            self.assertEqual(r.returncode, 1, (data, r.stdout + r.stderr))
+            self.assertIn("looks like it holds a secret", r.stderr, data)
+            self.assertEqual(opened(), [], data)
+        self.assertFalse((self.home / "state" / "rob__app" / "prs.json").exists())
+        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # the same, with clean text, opens
+        self.assertEqual(len(opened()), 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
