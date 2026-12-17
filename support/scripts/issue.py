@@ -2447,16 +2447,36 @@ def post_text(text):
     return f"{defang(text)}\n\n{footer()}"
 
 
+def session_file(repo, what):
+    """This session's own count file in the repo's state folder (what-<session id>.json), or None outside a session."""
+    sid = os.environ.get("ISSUE_IT_SESSION")
+    return repo_state(repo) / f"{what}-{re.sub(r'[^0-9A-Za-z.]', '', sid)[:40]}.json" if sid else None
+
+
 def count_comment(repo):
     """At most COMMENT_CAP questions and results per session. Outside a session there is no cap."""
-    sid = os.environ.get("ISSUE_IT_SESSION")
-    if not sid:
+    f = session_file(repo, "comments")
+    if not f:
         return
-    f = repo_state(repo) / f"comments-{re.sub(r'[^0-9A-Za-z.]', '', sid)[:40]}.json"
     used = read_json(f, 0)
     if used >= COMMENT_CAP:
         raise Refused(f"refused: this session already posted {COMMENT_CAP} comments; report what is left in the result")
     write_json(f, used + 1)
+
+
+def one_question(repo, n):
+    """At most one question per session on a member's issue (members.json records it). Counted per session id, as
+    COMMENT_CAP is, before the question is posted, so a failed post still uses it. Outside a session there is no
+    limit; a question refused before this (it looked like a secret) does not count."""
+    f = session_file(repo, "questions")
+    if not f or not recorded_member(repo, n):
+        return
+    with open(STATE / "problems.lock", "w") as lk:      # two questions asked at once still make one
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        asked = read_json(f, [])
+        if n in asked:
+            raise Refused("refused: one question at most on a member's issue; work from what you have, or escalate")
+        write_json(f, asked + [n])
 
 
 def swap_stage(repo, n, stage):
@@ -2483,6 +2503,15 @@ def swap_stage(repo, n, stage):
             escalations(repo, lambda q: q.pop(str(n), None))
         except Exception:
             pass
+
+
+def recorded_stage(repo, n):
+    """Issue n's stage as this Mac recorded it (problems.json), or None. A record that can't be read raises
+    ValueError."""
+    try:
+        return (read_json(STATE / "problems.json", {}).get(f"{repo}#{n}") or {}).get("stage")
+    except (OSError, ValueError, AttributeError) as e:
+        raise ValueError(f"problems.json can't be read ({type(e).__name__})")
 
 
 def status_body(words, note):
@@ -2608,6 +2637,8 @@ def cmd_post(kind, repo, n):
     check_scope(repo, n)
     watched(config(), repo)
     body = post_text(sys.stdin.read())
+    if kind == "ask":
+        one_question(repo, n)
     count_comment(repo)
     gh(f"repos/{repo}/issues/{n}/comments", "POST", {"body": body})
     if kind == "ask":
@@ -2658,10 +2689,13 @@ def copy_top(repo):
 
 
 def member_issue(repo, n):
-    """A member's issue: the session was started for one (ISSUE_IT_MEMBER=1), or members.json records it. A
-    members.json that can't be read counts as recording it: the answer that runs nothing."""
-    if os.environ.get("ISSUE_IT_MEMBER") == "1":
-        return True
+    """A member's issue: the session was started for one (ISSUE_IT_MEMBER=1), or members.json records it."""
+    return os.environ.get("ISSUE_IT_MEMBER") == "1" or recorded_member(repo, n)
+
+
+def recorded_member(repo, n):
+    """members.json records issue n as a member's issue. One that can't be read counts as recording it: the answer
+    that runs nothing."""
     try:
         rec = read_json(members_file(repo), {})
     except (OSError, ValueError):
@@ -2897,12 +2931,15 @@ CI_PATH = re.compile(
     r"|(^|/)(\.gitlab-ci\.ya?ml|azure-pipelines[^/]*\.ya?ml|bitbucket-pipelines\.ya?ml|jenkinsfile[^/]*"
     r"|\.travis\.ya?ml|appveyor\.ya?ml|\.drone\.ya?ml|cloudbuild[^/]*\.ya?ml|buildspec[^/]*\.ya?ml"
     r"|\.pre-commit-config\.ya?ml|lefthook[^/]*\.ya?ml|\.gitmodules|\.gitattributes|\.lfsconfig)$")
+# Who must review a change: an admin change, wherever the file is and however its name is written.
+CODEOWNERS_PATH = re.compile(r"(?i)(^|/)codeowners$")
 
 
 def publish_problem(base):
     """Why the commits after base must not be published, or None. A net, not a proof: it reads added lines and
     commit messages for secret-looking text, and refuses binary files and merge commits it can't read that way.
-    It also refuses any change to CI, hook or git-plumbing files (CI_PATH), in any commit of the range."""
+    It also refuses any change to CI, hook or git-plumbing files (CI_PATH) or to a CODEOWNERS file (CODEOWNERS_PATH),
+    in any commit of the range."""
     if git("rev-list", "--merges", f"{base}..HEAD").strip():
         return "the commits include a merge; publish a straight line of commits"
     # every commit's own file list, so a file added and then removed again is still seen
@@ -2910,6 +2947,9 @@ def publish_problem(base):
     # the quoted form would slip past the pattern while GitHub still runs the file.
     for name in git("log", "-z", "--format=", "--name-only", "--no-renames", f"{base}..HEAD").split("\0"):
         name = name.strip("\n")
+        if name and CODEOWNERS_PATH.search(name):
+            return (f"{name!r} is a CODEOWNERS file, which says who must review changes; the owner makes that change "
+                    f"by hand")
         if name and CI_PATH.search(name):
             return (f"{name!r} is a CI, hook or tool settings file, which can run code as soon as it is published or "
                     f"opened; the owner makes that change by hand")
@@ -2988,7 +3028,8 @@ def cmd_push(repo, n, words):
 
 def cmd_pr(repo, n, head):
     """Open the pull request on the watched repo from an issue-it/ branch. Title and body come as JSON on stdin
-    and are checked for secrets; "Fixes #n", the version line and the marker are added here."""
+    and are checked for secrets; "Fixes #n", the version line and the marker are added here. Then it sets the stage
+    fix-ready with the link as the note, as `status` would, unless the issue is stuck."""
     check_scope(repo, n)
     watched(config(), repo)
     if not HEAD_RE.match(head) or not head.startswith(f"issue-it/{n}-"):
@@ -3004,11 +3045,18 @@ def cmd_pr(repo, n, head):
         raise Refused('give {"title": "...", "body": "..."} as JSON on stdin')
     if not title or looks_secret(title) or looks_secret(body):
         raise Refused("refused: the title is empty, or the title or body looks like it holds a secret")
+    try:                 # a stuck issue keeps its stage, so escalating last still holds
+        stuck, unread = recorded_stage(repo, n) == "stuck", None
+    except ValueError as e:
+        stuck, unread = False, str(e)
     info = gh(f"repos/{repo}")
+    if rehearsing():     # one line for both writes: the pull request and the stage
+        stays = "it is stuck" if stuck else unread
+        rehearsal_line(f"open a pull request on {repo} from {head} for #{n}, "
+                       + (f"and leave #{n}'s stage as it is: {stays}" if stays else f"and set #{n} to fix-ready"))
+        return 0
     pr = gh(f"repos/{repo}/pulls", "POST", {"title": defang(title), "head": head, "base": info["default_branch"],
                                             "body": f"{defang(body)}\n\nFixes #{n}\n\n{footer()}"}) or {}
-    if rehearsing():
-        return 0         # the gh() guard above already said what would open; no pull request to record
     with open(STATE / "problems.lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         recs = read_json(prs_file(repo), {})
@@ -3016,6 +3064,15 @@ def cmd_pr(repo, n, head):
         write_json(prs_file(repo), recs)
     log("pr", repo, n)
     print(pr.get("html_url", "opened"))
+    if stuck:
+        print(f"{repo}#{n}: stuck, so the stage is left as it is")
+    elif unread:
+        print(f"{repo}#{n}: FAILED to set the stage fix-ready: {unread}")
+    else:
+        try:             # exactly as `status <repo> <n> fix-ready <link>`; the pull request is open whatever happens
+            cmd_status(repo, n, "fix-ready", pr.get("html_url") or "")
+        except Exception as e:   # so a failure here is said in one line, and pr still exits 0
+            print(f"{repo}#{n}: FAILED to set the stage fix-ready: {e}")
     return 0
 
 

@@ -98,6 +98,9 @@ turns it off. A session can't change it. With it on:
     `push` and `pr` refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
+  - `ask` refuses a second question on a member's issue (one `members.json` records) from the same session;
+  - `pr` sets the stage `fix-ready` itself, with the link as the note, as `status` would, unless the issue is stuck;
+  - `push` refuses a range that touches a file named `CODEOWNERS` anywhere, in any case: you make that change by hand;
   - `lessons.py add` stores the session's repo, whatever the lesson says.
   
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
