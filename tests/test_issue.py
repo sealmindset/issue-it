@@ -12655,10 +12655,22 @@ class NoBareRepoEscape(Base):
     repo it finds by looking around), issue.py's own git carries it as `-c`, and issue.py's commit, test, push and pr
     run only from a copy's top folder (in_copy).
 
+    Round 2 (the brief's "Task 5c round 2", items 1-6): permissions.md names the .git folders git still opens a bare
+    repo in; a repo with no "permission" recorded gets the three variables too, and claude_cmd and wake take that
+    choice from one helper; the refusals name `cd <top>` exactly; a scan of issue.py's source finds no git started
+    without the -c (remote_url excepted by name); in_copy also wants a .git folder in the top; and run from
+    WORK/<owner>__<repo> itself, the refusal says to cd into a copy.
+
     Real git runs here, never gh or claude: the planted command is `touch <marker>` with the marker in the test's own
     temp folder, and every in-process call runs in a child process, so this test's own folder never changes."""
 
     SAFE = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
+    IN_COPY = ("os.chdir(sys.argv[2])\n"
+               "try:\n"
+               "    mod.in_copy('rob/app')\n"
+               "    print('accepted')\n"
+               "except mod.Refused as e:\n"
+               "    print('refused:', e)\n")
 
     # --- helpers ---
 
@@ -12712,6 +12724,21 @@ class NoBareRepoEscape(Base):
     def head(self, d):
         return subprocess.run(["git", "-C", str(d), "rev-parse", "HEAD"], env=self.env, capture_output=True,
                               text=True, check=True).stdout.strip()
+
+    def assert_cd_to_the_top(self, text, copy):
+        """Round 2, item 3: the refusal says `cd <top>` followed by a space or the end (the item-6 push tests' check),
+        <top> being the copy's top folder as issue.py names it (WORK/rob__app/<copy>) or as the disk resolves it. So a
+        refusal that names the folder below the top it was run from fails."""
+        top = self.home / "work" / "rob__app" / copy.name
+        tops = sorted({str(top), os.path.realpath(top)}, key=len, reverse=True)
+        self.assertRegex(text, rf"\bcd ({'|'.join(map(re.escape, tops))})(\s|$)",
+                         "the refusal does not say to cd to the copy's top folder itself")
+
+    def in_copy_from(self, d):
+        """in_copy('rob/app') run in folder d (in a child process): 'accepted', or 'refused: <its message>'."""
+        r = self.in_issue_py(self.IN_COPY, str(d))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.strip()
 
     # --- 1. the session's environment ---
 
@@ -12830,8 +12857,7 @@ class NoBareRepoEscape(Base):
             r = self.in_issue_py(body, str(d))
             out = r.stdout.strip()
             self.assertTrue(out.startswith("refused:"), (d, r.stdout + r.stderr))
-            self.assertIn(copy.name, out, "the refusal does not name the copy's top folder")
-            self.assertRegex(out, r"\bcd\b", "the refusal does not say to cd to the copy's top folder first")
+            self.assert_cd_to_the_top(out, copy)              # round 2, item 3: `cd <top>` exactly, not the folder
 
     def test_commit_from_a_fake_bare_repo_is_refused_and_runs_nothing(self):
         copy = self.woken_copy()
@@ -12840,7 +12866,7 @@ class NoBareRepoEscape(Base):
         r = self.run_it("commit", "rob/app", stdin="fix: a change\n", cwd=evil, env=self.sess(3))
         self.assertFalse(marker.exists(), "issue.py commit run from evil/ ran the planted command")
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(copy.name, r.stderr, "the refusal does not name the copy's top folder")
+        self.assert_cd_to_the_top(r.stderr, copy)             # round 2, item 3: `cd <top>` exactly, not evil/
         self.assertNotIn("committed", r.stdout)
         self.assertEqual(self.head(copy), before)
 
@@ -12906,6 +12932,226 @@ class NoBareRepoEscape(Base):
                                                         "ignores the setting")
         self.assertTrue(has(review, r"\bbare"), "the review part does not say its git runs with "
                                                  "safe.bareRepository=explicit too")
+
+    # --- round 2, item 1: permissions.md names git's own exemption ---
+
+    def test_permissions_md_says_git_still_opens_a_bare_repo_in_a_git_folder_and_the_file_tools_cant_write_there(self):
+        """Round 2, item 1 (task-5c-adversarial-2.md, finding 1): with safe.bareRepository=explicit, git still opens a
+        bare repo nobody named in a folder literally named .git, or under .git/worktrees/ or .git/modules/. One
+        sentence of the restricted part names that exemption (the words 'bare', '.git', 'worktrees', 'modules', and
+        one of still / except... / exempt... / unless / but / even), and that sentence or the next says the file tools
+        can't write there. Read loosely, by the words a sentence holds."""
+        doc = (ROOT / "support" / "references" / "permissions.md").read_text()
+        restricted = self.sentences(doc, "restricted")
+        named = [i for i, x in enumerate(restricted)
+                 if all(re.search(p, x) for p in (r"\bbare\b", r"(?<![\w.])\.git(?![\w-])", r"\bworktrees\b",
+                                                   r"\bmodules\b", r"\b(still|except\w*|exempt\w*|unless|but|even)\b"))]
+        self.assertTrue(named, "no sentence in the restricted part says git still opens a bare repo it was not told "
+                               "about in a folder named .git, or under .git/worktrees/ or .git/modules/")
+        cant_write = [i for i in named for x in restricted[i:i + 2]
+                      if re.search(r"\b(can't|cannot|can not|never|won't|not)\b", x)
+                      and re.search(r"\bwrit(e|es|ing)\b", x) and re.search(r"file tools|\bedit\b|\brules?\b", x)]
+        self.assertTrue(cant_write, f"the sentence naming git's .git exemption (or the next one) does not say the "
+                                    f"file tools can't write there: {[restricted[i] for i in named]}")
+
+    # --- round 2, item 2: no "permission" recorded ---
+
+    def test_a_repo_with_no_permission_recorded_runs_git_with_bare_repositories_named_only(self):
+        """Round 2, item 2: a repo whose config records no "permission" starts its session restricted (claude_cmd),
+        so its environment holds the three variables too, and nothing of the owner's GIT_CONFIG_*. config() always
+        writes a permission: it is deleted here, as TrustBoundary's no-permission test does."""
+        self.recording_claude()
+        self.owner_git_config()
+        self.config({"rob/app": {}})
+        cfg = json.loads((self.home / "config.json").read_text())
+        del cfg["repos"]["rob/app"]["permission"]
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        r = self.run_it("poll")
+        self.assertIn("woke a session", r.stdout, r.stdout + r.stderr)
+        [call] = self.wait_claude()
+        self.assertIn("--restricted", call["argv"])
+        self.assertNotIn("bypassPermissions", call["argv"])
+        self.assertEqual(call["git_config"], self.SAFE)
+
+    def test_claude_cmd_and_wake_take_the_restricted_or_review_choice_from_one_helper(self):
+        """Round 2, item 2, the code's shape (a light source check of issue.py): claude_cmd and wake both call one
+        function of issue.py's that reads the repo's "permission", and neither compares "permission" itself. So the
+        session's flags and its environment come from one choice and can't disagree."""
+        import ast
+        tree = ast.parse(SCRIPT.read_text())
+        defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+        def called(fn):
+            return {n.func.id for n in ast.walk(defs[fn]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+
+        def reads_permission(node):
+            return any(isinstance(n, ast.Constant) and n.value == "permission" for n in ast.walk(node))
+
+        helpers = sorted(h for h in called("claude_cmd") & called("wake")
+                         if h in defs and h not in ("claude_cmd", "wake") and reads_permission(defs[h]))
+        self.assertTrue(helpers, "claude_cmd and wake call no common helper of issue.py's that reads the repo's "
+                                 "\"permission\": the restricted-or-review choice is still made in two places")
+        for fn in ("claude_cmd", "wake"):
+            own = [ast.unparse(n) for n in ast.walk(defs[fn]) if isinstance(n, ast.Compare) and reads_permission(n)]
+            self.assertEqual(own, [], f"{fn} still compares the repo's permission itself, beside {helpers}")
+
+    # --- round 2, item 4: a scan of issue.py's source for every git it starts ---
+
+    SAFE_ARGS = ("-c", "safe.bareRepository=explicit")
+    STARTERS = ("run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput", "system",
+                "popen")
+
+    @classmethod
+    def git_starts(cls, src):
+        """Python source src read as a syntax tree, so line breaks and layout don't matter. Returns (sites, problems).
+        sites: (line, function) of every list or tuple whose first item is git ("git", or a path ending in /git),
+        wherever it is written (handed to subprocess.run, Popen, check_output and the like, or built first).
+        problems: (line, function, what) for
+        - a site whose next item is not *NAME, NAME being issue.py's module-level name for ("-c",
+          "safe.bareRepository=explicit") (SAFE_GIT today, whatever it is called), nor those two strings written out;
+        - any other "git" string (a name for it, a which, an exec's program): a git the list check would not see;
+        - a shell string that runs git, handed to a process start.
+        function: the module-level function around it ("class <name>" in a class, "" at module level). The one
+        exception is the module-level function remote_url (it reads only the owner's own folder, which may be a bare
+        repo), excepted by that name only."""
+        import ast
+        tree = ast.parse(src)
+        up = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+
+        def where(n):
+            while n in up and not isinstance(up[n], ast.Module):
+                n = up[n]
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return n.name
+            return f"class {n.name}" if isinstance(n, ast.ClassDef) else ""
+
+        def text(n):
+            return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
+        def is_git(n):
+            return text(n) is not None and text(n).rsplit("/", 1)[-1] == "git"
+
+        def is_safe_pair(nodes):
+            return [str(text(e)).lower() for e in nodes] == [a.lower() for a in cls.SAFE_ARGS]
+
+        safe = {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Tuple, ast.List))
+                and is_safe_pair(n.value.elts) for t in n.targets if isinstance(t, ast.Name)}
+        sites, problems, heads = [], [], set()
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.List, ast.Tuple)) and n.elts and is_git(n.elts[0]):
+                heads.add(n.elts[0])
+                fn, nxt = where(n), n.elts[1:3]
+                sites.append((n.lineno, fn))
+                ok = (nxt and isinstance(nxt[0], ast.Starred) and isinstance(nxt[0].value, ast.Name)
+                      and nxt[0].value.id in safe) or is_safe_pair(nxt)
+                if not ok and fn != "remote_url":
+                    problems.append((n.lineno, fn, "git started without -c safe.bareRepository=explicit right after"))
+        for n in ast.walk(tree):
+            if is_git(n) and n not in heads and where(n) != "remote_url":
+                problems.append((n.lineno, where(n), "git named outside a [\"git\", ...] list"))
+            if isinstance(n, ast.Call):
+                f = n.func
+                last = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+                if last in cls.STARTERS or last.startswith(("exec", "spawn", "posix_spawn")):
+                    first = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
+                    shell = text(first) if first is not None else None
+                    if isinstance(first, ast.JoinedStr):
+                        shell = "".join(text(v) or "{}" for v in first.values)
+                    if shell and re.search(r"(^|[\s;&|(/])git(\s|$)", shell) and where(n) != "remote_url":
+                        problems.append((n.lineno, where(n), "a shell string that runs git"))
+        return sorted(sites), sorted(problems)
+
+    def test_no_git_issue_py_starts_lacks_safe_bare_repository_by_a_scan_of_its_source(self):
+        """Round 2, item 4: no git call can slip in without the -c. All of issue.py is scanned (git_starts): every list
+        that starts git, however it is laid out and whatever process call it is handed to, has *SAFE_GIT (issue.py's
+        name for -c safe.bareRepository=explicit) right after "git", and git is named nowhere else; remote_url, by
+        name, is the one exception. The scan is not empty: it sees git()'s own call."""
+        sites, problems = self.git_starts(SCRIPT.read_text())
+        self.assertIn("git", {fn for _, fn in sites}, f"the scan did not find git()'s own call: {sites}")
+        self.assertEqual(problems, [], "issue.py starts git without -c safe.bareRepository=explicit right after it "
+                                       "(remote_url is the only exception)")
+
+    def test_the_source_scan_sees_a_git_call_however_it_is_written(self):
+        """The scan (git_starts) on small made-up sources: it finds a git call split across lines, in Popen or
+        check_output, as a tuple, by a path, with the -c later or a different -c, built first, under another name, in a
+        shell string or an exec, and in a function that is not the module-level remote_url. It passes *SAFE_GIT (or
+        another name for the same two strings, or the two strings written out) right after git, remote_url's own
+        call, and git named only in a message."""
+        top = ('import os, subprocess\nSAFE_GIT = ("-c", "safe.bareRepository=explicit")\n'
+               'GIT_SAFE = ["-c", "safe.bareRepository=explicit"]\nOTHER = ("-c", "x.y=z")\n')
+        caught = {
+            "split across lines": 'def f(top):\n    return subprocess.check_output(\n        [\n            "git",\n'
+                                  '            "-C", top, "log",\n        ])\n',
+            "Popen, a tuple": 'def f():\n    subprocess.Popen(("git", "status"))\n',
+            "a path to git": 'def f():\n    subprocess.run(["/usr/bin/git", "status"])\n',
+            "the -c later": 'def f(top):\n    subprocess.run(["git", "-C", top, *SAFE_GIT, "status"])\n',
+            "another -c": 'def f():\n    subprocess.run(["git", *OTHER, "status"])\n',
+            "a list built first": 'def f():\n    args = ["git", "status"]\n    subprocess.run(args)\n',
+            "a name for git": 'GIT = "git"\ndef f():\n    subprocess.run([GIT, *SAFE_GIT, "status"])\n',
+            "a shell string": 'def f():\n    subprocess.run("git status --short", shell=True)\n',
+            "an f-string shell": 'def f(top):\n    subprocess.call(f"cd {top} && git status", shell=True)\n',
+            "an exec": 'def f():\n    os.execvp("git", ["git", *SAFE_GIT, "status"])\n',
+            "a name like remote_url's": 'def remote_urls(p):\n    subprocess.run(["git", "-C", p, "config"])\n',
+            "a remote_url inside another function": 'def f(p):\n    def remote_url():\n        return subprocess.run('
+                                                    '["git", "-C", p, "config"])\n    return remote_url()\n',
+            "a method named remote_url": 'class C:\n    def remote_url(self, p):\n        subprocess.run(["git", "-C", '
+                                         'p, "config"])\n',
+        }
+        for what, body in caught.items():
+            with self.subTest(what):
+                _, problems = self.git_starts(top + body)
+                self.assertTrue(problems, f"the scan missed {what}")
+        passed = {
+            "SAFE_GIT right after, split across lines": 'def f(top):\n    return subprocess.run(\n        ["git",\n'
+                                                        '         *SAFE_GIT,\n         "-C", top, "status"],\n'
+                                                        '        capture_output=True)\n',
+            "another name for the same -c": 'def f():\n    subprocess.check_output(("git", *GIT_SAFE, "status"))\n',
+            "the two strings written out": 'def f():\n    subprocess.run(["git", "-c", "safe.bareRepository=explicit", '
+                                           '"status"])\n',
+            "remote_url, the one exception": 'def remote_url(p):\n    return subprocess.run(["git", "-C", p, "config", '
+                                             '"--get", "x"])\n',
+        }
+        for what, body in passed.items():
+            with self.subTest(what):
+                sites, problems = self.git_starts(top + body)
+                self.assertEqual(len(sites), 1, f"the scan did not see the git call in {what}")
+                self.assertEqual(problems, [], what)
+        for what, body in {"git in a message only": 'def f(e):\n    raise OSError(f"git status: {e}")\n',
+                           "another program": 'def f():\n    subprocess.run(["gh", "api", "user"])\n'}.items():
+            with self.subTest(what):
+                self.assertEqual(self.git_starts(top + body), ([], []), what)
+
+    # --- round 2, items 5 and 6: in_copy ---
+
+    def test_in_copy_refuses_a_folder_right_under_the_repos_work_folder_with_no_git_folder(self):
+        """Round 2, item 5: every copy fresh_copy makes holds a .git folder, and in_copy wants one in the top. A folder
+        right under WORK/rob__app with none, a plain folder or one holding a .git file, is refused. The copy itself is
+        still accepted."""
+        copy = self.woken_copy()
+        plain, gitfile = copy.parent / "plain", copy.parent / "gitfile"
+        plain.mkdir()
+        gitfile.mkdir()
+        (gitfile / ".git").write_text(f"gitdir: {copy / '.git'}\n")
+        for d in (plain, gitfile):
+            out = self.in_copy_from(d)
+            self.assertTrue(out.startswith("refused:"), f"in_copy accepted {d.name}/, with no .git folder in it: {out}")
+        self.assertEqual(self.in_copy_from(copy), "accepted")
+
+    def test_in_copy_run_from_the_repos_work_folder_itself_says_to_cd_into_a_copy(self):
+        """Round 2, item 6: run from WORK/rob__app itself (the folder that holds rob/app's copies), the refusal says to
+        cd into a session's copy, a folder inside it. It no longer says 'runs only inside ... (under WORK/rob__app)'
+        to someone already there, and it does not say to cd to the folder they are in."""
+        copy = self.woken_copy()
+        out = self.in_copy_from(copy.parent)
+        self.assertTrue(out.startswith("refused:"), out)
+        self.assertRegex(out, r"\bcd\b", "run from WORK/rob__app, the refusal does not say to cd into a copy")
+        self.assertNotRegex(out, r"runs only inside .*\(under ", "the refusal still says 'runs only inside ... (under "
+                                                                 "WORK/rob__app)' to someone already there")
+        base = self.home / "work" / "rob__app"
+        for spelling in {str(base), os.path.realpath(base)}:
+            self.assertNotRegex(out, rf"\bcd {re.escape(spelling)}/?(\s|$)",
+                                "the refusal says to cd to WORK/rob__app, the folder it was run from")
 
 
 if __name__ == "__main__":
