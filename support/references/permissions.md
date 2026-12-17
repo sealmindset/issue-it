@@ -86,7 +86,9 @@ turns it off. A session can't change it. With it on:
 - **A short environment.** The session gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`,
   `TERM`, `TMPDIR` and `SSH_AUTH_SOCK` from yours, plus `ISSUE_IT_HOME`, `ISSUE_IT_WORK`, `ISSUE_IT_SESSION`, `ISSUE_IT_REPO` and
   `ISSUE_IT_NUMBERS`, `ISSUE_IT_MEMBER` for a member's issue, `ISSUE_IT_REHEARSE` for a rehearsal, `ISSUE_IT_REVIEW`
-  for a review session, and `GH_HOST` for a repo on a GitHub Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
+  for a review session, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0` (git's
+  `safe.bareRepository=explicit`, below) for a restricted or review session, and `GH_HOST` for a repo on a GitHub
+  Enterprise host. A token set in your shell (`GH_TOKEN` and the like) does not pass. It still has your normal
   `gh` sign-in, your SSH agent and your home folder.
 - **The scripts hold a session to its job.** When `ISSUE_IT_SESSION` is set, or the command runs inside a copy:
   - `issue.py` refuses watch, unwatch, trust add and remove, set, model, schedule and poll, and `lessons.py` refuses
@@ -210,20 +212,34 @@ Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git r
 `git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
 or `--exec`. It can't merge: nothing on the list merges.
 
-Its file tools (Edit and Write) can't write inside `.git`, the copy's own or one in any folder below it (it starts
-with `Edit(/.git)`, `Edit(/.git/**)`, `Edit(**/.git)` and `Edit(**/.git/**)` denied; one Edit rule covers Write
-too). That is Claude Code's rule for its file tools only: a command the session may run, a test command for
-example, can still write files there itself.
+Its file tools (Edit and Write) can't write inside `.git`, in any letter case, the copy's own or one in any folder
+below it: a Mac's disk usually ignores case, so `.GIT/config` is the same file as `.git/config`. It starts with
+`Edit(/.git)`, `Edit(/.git/**)`, `Edit(**/.git)` and `Edit(**/.git/**)` denied, and the same four written for any
+letter case (`Edit(/.[gG][iI][tT])`, `Edit(/.[gG][iI][tT]/**)`, `Edit(**/.[gG][iI][tT])` and
+`Edit(**/.[gG][iI][tT]/**)`); one Edit rule covers Write too. That is Claude Code's rule for its file tools only: a
+command the session may run, a test command for example, can still write files there itself.
+
+Its git runs with `safe.bareRepository=explicit` (set in its environment with `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`): git then refuses a bare repo it finds by looking around, and works
+only with one named by `--git-dir` or `GIT_DIR`, so a folder the session makes look like a bare repo, from plain
+files, can't start a command. The side effect: a test command that runs git inside a bare repo without naming it
+(`--git-dir` or `GIT_DIR`) fails in a restricted session. In every permission, `issue.py`'s `commit`, `test`, `push`
+and `pr` run only from the copy's top folder, never from a folder below it (the refusal names the folder to `cd`
+to), and every git command `issue.py` runs itself carries the same setting, except the one that reads your
+checkout's remote URL. Older git (before 2.38) ignores the setting; the top-folder rule for `issue.py` still holds
+there.
 
 ## review sessions
 
 A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
 repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
 `diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
-commit, push, test command or lessons. The same deny list applies. `review` is refused unless the background check
-started that session as a review session (it checks the session id it recorded), and only for the commit that
-session was given, so a fixing session can't record its own review by calling it. In a full-permission repo that
-is a rule, not a wall: a fixing session runs with no limits and could write the record itself (see below).
+commit, push, test command or lessons. The same deny list applies. Its git runs with `safe.bareRepository=explicit`
+too, as in a restricted session, so a folder made to look like a bare repo can't start a command. `review` is
+refused unless the background check started that session as a review session (it checks the session id it
+recorded), and only for the commit that session was given, so a fixing session can't record its own review by
+calling it. In a full-permission repo that is a rule, not a wall: a fixing session runs with no limits and could
+write the record itself (see below).
 
 ## full
 

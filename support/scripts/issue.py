@@ -1186,11 +1186,16 @@ GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git co
 # empty every push check's range, and .git/config can name a command that git status or git diff then starts.
 # One Edit rule covers Edit and Write. On the command line, /x is read from the session's folder (the copy), and a
 # deny beats the plain Edit and Write allow. A review session has no file-editing tool, so it does not get these.
+# The docs say `**/name` (and a bare name) also matches at the copy's top, and a rule that matches a folder covers the
+# files under it, so the two `**/` rules alone would do; the `/.git` rules and the `/**` forms are kept as belt and
+# braces. A Mac's disk usually ignores letter case (.GIT/config is .git/config), so each rule comes twice: as written,
+# and with gitignore's bracket sets for any case. If Claude Code read '[' as itself, the lower-case set still holds.
 GIT_DIR_DENY = ["Edit(/.git)",          # the copy's own .git itself
                 "Edit(/.git/**)",       # everything inside it: config, HEAD, refs, hooks, objects, modules
                 "Edit(**/.git)",        # a .git file or folder in any folder below: git would take it for a repo
-                "Edit(**/.git/**)"]     # everything inside such a .git folder (the top one is named on its own
-                                        # above: the docs don't say whether **/ also matches at the copy's top)
+                "Edit(**/.git/**)",     # everything inside such a .git folder
+                "Edit(/.[gG][iI][tT])", "Edit(/.[gG][iI][tT]/**)",       # the same four in any letter case: .GIT,
+                "Edit(**/.[gG][iI][tT])", "Edit(**/.[gG][iI][tT]/**)"]   # .Git, x/.gIt/config (not .gitignore)
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
                "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list",
                "test {r} *")     # runs only the set test commands, already allowed on their own (none: refused)
@@ -1264,6 +1269,15 @@ def git_subcommand(args):
     return args[i] if i < len(args) else None
 
 
+# Put first on every git command issue.py starts (where the process starts, so a rehearsal line and git_subcommand see
+# the caller's arguments): git then refuses a bare repo it finds by looking around (a session can make one from plain
+# files, with a config that names a command git status or git commit starts), and works only with one named by
+# --git-dir or GIT_DIR. git before 2.38 ignores it. Not on remote_url: see there.
+SAFE_GIT = ("-c", "safe.bareRepository=explicit")
+# The same for a restricted or review session's own git, through its environment (git 2.31+ reads these).
+SAFE_GIT_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
+
+
 def git(*args, raw=False):
     """git's output. raw=True: every byte as git wrote it, decoded as UTF-8 by hand, so no line end is added (text
     mode turns a lone \\r into \\n) and no byte is lost (surrogateescape keeps a byte that is not UTF-8)."""
@@ -1275,7 +1289,7 @@ def git(*args, raw=False):
         if sub == "push":
             rehearsal_line(f"run git push ({' '.join(args)})")
             return ""
-    r = subprocess.run(["git", *args], capture_output=True, text=not raw, timeout=300)
+    r = subprocess.run(["git", *SAFE_GIT, *args], capture_output=True, text=not raw, timeout=300)
     out, err = (r.stdout.decode("utf-8", "surrogateescape"), r.stderr.decode("utf-8", "replace")) if raw \
         else (r.stdout, r.stderr)
     if r.returncode:
@@ -1284,7 +1298,9 @@ def git(*args, raw=False):
 
 
 def remote_url(path, name="origin"):
-    """That remote's URL as the owner wrote it in that checkout's config (insteadOf not applied), or None."""
+    """That remote's URL as the owner wrote it in that checkout's config (insteadOf not applied), or None. Without
+    SAFE_GIT: it reads only the owner's own folder (watch's path), outside every copy, and that may be a bare repo
+    (with SAFE_GIT, git config there finds no repo and answers nothing, so the repo could not be watched)."""
     r = subprocess.run(["git", "-C", str(path), "config", "--get", f"remote.{name}.url"], capture_output=True, text=True)
     return r.stdout.strip() or None
 
@@ -1420,6 +1436,8 @@ def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main", member
                   f"python3 {SCRIPTS}/issue.py and python3 {SCRIPTS}/lessons.py. "
                   f"The batch:\n{json.dumps(batch, indent=1)}")
     env = session_env(repo, numbers, stamp)
+    if review or rc.get("permission") != "full":     # restricted or review (claude_cmd): git refuses a fake bare repo
+        env.update(SAFE_GIT_ENV)
     if members:
         env["ISSUE_IT_MEMBER"] = "1"
     if rehearsing():
@@ -2701,8 +2719,15 @@ HEAD_RE = re.compile(r"^issue-it/[0-9]+-[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def in_copy(repo):
-    if not Path.cwd().resolve().is_relative_to((WORK / slug(repo)).resolve()):
+    """Run only from a copy's top folder (a folder right under WORK/<owner>__<repo>, as fresh_copy makes them), never
+    from a folder below it: one there could be a fake bare repo whose config names a command git would start."""
+    cwd, base = Path.cwd().resolve(), (WORK / slug(repo)).resolve()
+    if not cwd.is_relative_to(base) or cwd == base:
         raise Refused(f"this runs only inside a session's copy of {repo} (under {WORK / slug(repo)})")
+    if cwd.parent != base:
+        top = WORK / slug(repo) / cwd.relative_to(base).parts[0]
+        raise Refused(f"refused: this runs only from the top folder of a session's copy of {repo}, not from a folder "
+                      f"below it: cd {top} first")
 
 
 def cmd_commit(repo):
@@ -2832,8 +2857,8 @@ def copy_files(top):
     mtime, ctime and inode (a symlink as itself), or None when it is not there. Noted before a test run and again
     after it: a file changed during the run and put back before it ended still shows, as its ctime (which ordinary
     tools can't set back) or its inode differs. Raises OSError when git can't list them."""
-    r = subprocess.run(["git", "-C", str(top), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                       capture_output=True, timeout=300)
+    r = subprocess.run(["git", *SAFE_GIT, "-C", str(top), "ls-files", "-z", "--cached", "--others",
+                        "--exclude-standard"], capture_output=True, timeout=300)
     if r.returncode:
         why = r.stderr.decode(errors="replace").strip().splitlines() or ["failed"]
         raise OSError(f"git ls-files: {why[-1][:200]}")
@@ -2857,8 +2882,8 @@ def newest_red(top, runs, head):
                 and sha != head):
             continue
         try:
-            r = subprocess.run(["git", "-C", str(top), "merge-base", "--is-ancestor", sha, head], capture_output=True,
-                               timeout=300)
+            r = subprocess.run(["git", *SAFE_GIT, "-C", str(top), "merge-base", "--is-ancestor", sha, head],
+                               capture_output=True, timeout=300)
         except (OSError, subprocess.SubprocessError):
             continue
         if r.returncode == 0:
@@ -3393,7 +3418,7 @@ def change_has_code(repo, pushed):
     tips = ["HEAD"]
     if isinstance(pushed, str) and SHA_RE.fullmatch(pushed):
         try:
-            held = subprocess.run(["git", "-C", str(top), "cat-file", "-e", f"{pushed}^{{commit}}"],
+            held = subprocess.run(["git", *SAFE_GIT, "-C", str(top), "cat-file", "-e", f"{pushed}^{{commit}}"],
                                   capture_output=True, timeout=300).returncode == 0
         except (OSError, subprocess.SubprocessError):
             held = False
