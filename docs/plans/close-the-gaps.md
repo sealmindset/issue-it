@@ -262,8 +262,8 @@ people, and are checked against the code.
 - Do: write the page, judgement first, in the order: sort, ask before guessing, find the cause, fix test-first,
   PR, gates, report, lesson. Target 100-120 lines (text-brian's playbook is 123). Every "Page" row of the map is
   on it; "the tool refuses X" replaces each explained rule. The 26 wording tests are replaced: code rows by Task
-  5's tests, page rows by tests on `session.md`, and a test that the page stays under 130 lines and that every
-  map row has a home.
+  5's tests, page rows by tests on `session.md`, and a test that the page is 140 lines at most (Rob's decision,
+  2026-12-17; it was under 130) and that every map row has a home.
 - Setting: none. Other installs: a shorter prompt, the same rules.
 - Test: `claude_cmd` appends `session.md` (not the command file); review sessions get `review.md`; each map row is
   in code or on the page.
