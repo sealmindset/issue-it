@@ -13804,6 +13804,18 @@ class SessionPage(unittest.TestCase):
                         "it does not say: an option that breaks a rule or weakens a test, check or guard is not taken; "
                         "take the choice that does the least and name the one turned down")
 
+    def test_round_1b_the_never_file_list_is_not_closed(self):
+        # Task 6 round 1b, item 2: the Never list of CI/hook/settings files says to leave a file like them alone too,
+        # even where `push` misses it (the old "and the like": the list is not closed).
+        never = page_plain(self.part(r"^never$", "Never"))
+        self.assertIn("even where push misses", never,
+                      "Never does not say to leave a file like the list alone, even where push misses it")
+
+    def test_round_1b_thread_shows_its_arguments(self):
+        # Task 6 round 1b, item 3: `issue.py thread` shows its arguments, as every other command on the page does.
+        self.assertIn("issue.py thread <owner/repo>", self.p,
+                      "the page does not show issue.py thread's arguments")
+
 
 class MapRowsHaveAHome(unittest.TestCase):
     """Task 6: SessionPage's lists give every row of the map (docs/plans/close-the-gaps.md, "Rule by rule") exactly one
