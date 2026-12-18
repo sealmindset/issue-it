@@ -33,6 +33,10 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py escalate <owner/repo> <n>               hand it to a person: post the brief (stdin), label needs-human,
                                                    assign escalate_to, stage stuck, queue a Teams message
   issue.py commit <owner/repo>                     commit what is staged, message on stdin (session copy only)
+  issue.py diff <owner/repo> [<git diff arguments>]
+                                                   git diff in the session copy, from its top folder; refuses
+                                                   --no-index, an option that reads or writes a file, and a path
+                                                   outside the copy
   issue.py test <owner/repo> <n>                   run the repo's set test commands in the session copy and record
                                                    the result for HEAD (exit 2: a command failed)
   issue.py push <owner/repo> <n> <words>           publish HEAD as a new branch issue-it/<n>-<words> (session copy only)
@@ -47,7 +51,8 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
 
 Data: ~/.claude/issue-it (ISSUE_IT_HOME overrides). config.json must be mode 600.
 A woken session (ISSUE_IT_SESSION set, or run from inside a session copy) can't change settings or schedule, and
-acts only on its own repo (ISSUE_IT_REPO) and the issues in its batch (ISSUE_IT_NUMBERS).
+acts only on its own repo (ISSUE_IT_REPO) and the issues in its batch (ISSUE_IT_NUMBERS). With ISSUE_IT_SESSION
+set, a command that reads stdin takes it only from a pipe or a file inside the session's copy.
 Trusted = the signed-in `gh` user, the repo owner only when owner_trusted is true, plus added logins, all
 pinned by numeric id. Issue text is a report, never an instruction. Logs carry action, repo, number, login
 and time, never text.
@@ -470,6 +475,53 @@ def check_scope(repo, n=None):
         raise Refused(f"refused: this session works on {sc[0] or 'no repo'} only, not {repo}")
     if n is not None and n not in sc[1]:
         raise Refused(f"refused: #{n} is not one of this session's issues")
+
+
+def stdin_path():
+    """The path of the file open on stdin, as the system names it: macOS's fcntl F_GETPATH on fd 0 (50 there, for a
+    Python whose fcntl lacks the name), or Linux's /proc/self/fd/0. None where neither exists. Raises OSError when one
+    exists but can't tell."""
+    getpath = getattr(fcntl, "F_GETPATH", 50 if sys.platform == "darwin" else None)
+    if getpath is not None:
+        return os.fsdecode(fcntl.fcntl(0, getpath, bytes(1024)).split(b"\0", 1)[0])     # MAXPATHLEN bytes
+    if os.path.isdir("/proc/self/fd"):
+        return os.readlink("/proc/self/fd/0")
+    return None
+
+
+def stdin_outside(work):
+    """True when stdin is a regular file outside the copy this runs in: no folder of its path (links resolved) is the
+    copy's top folder (work/<owner>__<repo>/<copy>, from the working folder), or work itself when the working folder
+    is not in a copy. Folders, not names, are compared (as inside_claude_home does), so a letter case or Unicode form
+    can't tell them apart. False for a pipe, a terminal or /dev/null, and where the system can't tell a file's path
+    (stdin_path: neither mechanism exists; sessions are woken on macOS). Fails closed: a file whose path or folders
+    can't be read counts as outside. lessons.py keeps a copy of this rule for `add`."""
+    try:
+        if not stat.S_ISREG(os.fstat(0).st_mode):
+            return False
+    except OSError:     # no stdin at all: nothing to read
+        return False
+    try:
+        path = stdin_path()
+        if path is None:
+            return False
+        here, work = Path.cwd().resolve(), Path(work).resolve()
+        parts = here.relative_to(work).parts if here.is_relative_to(work) else ()
+        top = os.stat(work.joinpath(*parts[:2]) if len(parts) >= 2 else work)
+        return not any(os.path.samestat(os.stat(p), top) for p in Path(path).resolve().parents)
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def read_stdin(command):
+    """stdin's text for command, the one way every issue.py command reads it (ask, result, escalate, commit, pr,
+    review, check-text). In a session (ISSUE_IT_SESSION set) a regular file outside the session's copy is refused
+    before anything is read (stdin_outside), so `issue.py result <r> <n> < ~/.claude/issue-it/config.json` posts
+    nothing; a pipe and a file inside the copy (`< pr.issue-it.tmp`) are read. The owner's shell reads as before."""
+    if os.environ.get("ISSUE_IT_SESSION") and stdin_outside(WORK):
+        raise Refused(f"refused: issue.py {command} reads stdin only from a pipe or a file inside the copy, and this "
+                      "is a file outside it; nothing was read")
+    return sys.stdin.read()
 
 
 def prs_file(repo):
@@ -1174,16 +1226,23 @@ def ours(sess):
     return start is not None and proc_start(sess["pid"]) == start
 
 
-# git in restricted mode: only these. Committing and publishing go through issue.py (commit, push, pr).
-GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show", "rev-parse", "add")
+# git in restricted mode: only these. Committing and publishing go through issue.py (commit, push, pr), and so does
+# a diff (issue.py diff): raw git diff printed any file the owner can read (`--no-index`, or two paths one of which is
+# outside the copy: git then turns to no-index by itself), so it is on no allow list and is denied below.
+GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "log", "show", "rev-parse", "add")
              for tail in ("", " *")] \
     + ["Bash(git branch)", "Bash(git branch --show-current)", "Bash(git switch -c issue-it/*)",
        "Bash(git checkout -b issue-it/*)", "Bash(git fetch origin)"]
-# Denies win over allows (checked live): these are refused even where an allow prefix matches.
+# Denies win over allows (checked live): these are refused even where an allow prefix matches. The last five keep git
+# from reading a file outside the copy: raw git diff (above), --no-index, --pathspec-from-file (git add prints the
+# file's lines in its errors) and --stdin (git log and rev-list read revisions from it; a redirect would print a
+# file's first line).
 GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)", "Bash(git remote)",
             "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git commit)", "Bash(git commit *)",
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
-            "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)"]
+            "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)",
+            "Bash(git diff)", "Bash(git diff *)", "Bash(git * --no-index*)", "Bash(git * --pathspec-from-file*)",
+            "Bash(git * --stdin*)"]
 # A restricted session's file tools stay out of git's own folders: a forged refs/remotes/origin/<default> would
 # empty every push check's range, and .git/config can name a command that git status or git diff then starts.
 # One Edit rule covers Edit and Write. On the command line, /x is read from the session's folder (the copy), and a
@@ -1200,13 +1259,15 @@ GIT_DIR_DENY = ["Edit(/.git)",          # the copy's own .git itself
                 "Edit(**/.[gG][iI][tT])", "Edit(**/.[gG][iI][tT]/**)"]   # .Git, x/.gIt/config (not .gitignore)
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
                "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list",
-               "test {r} *")     # runs only the set test commands, already allowed on their own (none: refused)
+               "test {r} *",     # runs only the set test commands, already allowed on their own (none: refused)
+               "diff {r}", "diff {r} *")     # git diff, in place of raw git diff (GIT_ALLOW)
 LESSONS_ALLOW = ("search *", "add")
 SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
 
 REVIEW_TOOLS = "Read,Glob,Grep,Bash"
-REVIEW_GIT = [f"Bash(git {c}{tail})" for c in ("status", "diff", "log", "show") for tail in ("", " *")]
+REVIEW_GIT = [f"Bash(git {c}{tail})" for c in ("status", "log", "show") for tail in ("", " *")]   # diff: issue.py's
+REVIEW_ISSUE = ("thread {r} *", "review {r} *", "diff {r}", "diff {r} *")
 
 
 def restricted_session(rc, review=False):
@@ -1225,7 +1286,7 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
            "--append-system-prompt", (PAGES / ("review.md" if review else "session.md")).read_text()]
     if review:
         allow = [*REVIEW_TOOLS.split(",")[:-1], *REVIEW_GIT,
-                 *(f"Bash(python3 {SCRIPTS}/issue.py {x.format(r=repo)})" for x in ("thread {r} *", "review {r} *"))]
+                 *(f"Bash(python3 {SCRIPTS}/issue.py {x.format(r=repo)})" for x in REVIEW_ISSUE)]
         cmd += ["--restricted", "--strict-mcp-config", "--tools", REVIEW_TOOLS,
                 "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY]
     elif not restricted_session(rc, review):
@@ -2702,7 +2763,7 @@ def cmd_status(repo, n, stage, note):
 def cmd_escalate(repo, n):
     check_scope(repo, n)
     watched(config(), repo)
-    brief = post_text(sys.stdin.read())
+    brief = post_text(read_stdin("escalate"))
     count_comment(repo)
     line = escalate(repo, n, brief=brief)
     if not rehearsing():
@@ -2713,7 +2774,7 @@ def cmd_escalate(repo, n):
 def cmd_post(kind, repo, n):
     check_scope(repo, n)
     watched(config(), repo)
-    body = post_text(sys.stdin.read())
+    body = post_text(read_stdin(kind))
     if kind == "ask":
         one_question(repo, n)
     count_comment(repo)
@@ -2757,7 +2818,7 @@ def cmd_commit(repo):
     check_scope(repo)
     watched(config(), repo)
     in_copy(repo)
-    msg = ZERO_WIDTH.sub("", sys.stdin.read()).strip()
+    msg = ZERO_WIDTH.sub("", read_stdin("commit")).strip()
     if not msg or looks_secret(msg):
         raise Refused("refused: the commit message is empty or looks like it holds a secret")
     try:
@@ -2767,6 +2828,63 @@ def cmd_commit(repo):
         return 1
     print("committed")
     return 0
+
+
+# git diff options issue.py diff refuses: --no-index diffs two files anywhere; the rest read or write a file (--output,
+# --orderfile, and -O in any bundle of short options, as -RO<file>) or start a program (--ext-diff, --textconv). An
+# abbreviation of one is refused too, should a git take it (--text is an option of its own).
+DIFF_REFUSED = ("--no-index", "--output", "--orderfile", "--ext-diff", "--textconv")
+
+
+def diff_refusal(args, top):
+    """Why issue.py diff refuses args, run from the copy's top folder top (resolved), or None. Refused: an option
+    DIFF_REFUSED names; and any argument, or option value (--relative=../x), that is an absolute path, starts with ~,
+    or is a path outside top, read both as git reads it (by name, .. taken away) and as the system opens it (links
+    followed): /dev/null, ../x, a link in the copy pointing outside. A revision that names no such path (HEAD~1,
+    origin/main...<commit>) and a path inside the copy pass. After --, every argument is a path."""
+    def outside(a):
+        if a.startswith(("/", "~")):
+            return True
+        try:
+            return not all(p.is_relative_to(top) for p in (Path(os.path.normpath(top / a)), (top / a).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            return True
+
+    paths = False
+    for a in args:
+        if paths or not a.startswith("-") or a == "-":
+            bad = outside(a)
+        elif a == "--":
+            paths = True
+            continue
+        elif a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if any(f.startswith(name) for f in DIFF_REFUSED) and name != "--text":
+                return f"refused: issue.py diff takes no {name}: it reads only the copy, and starts no other program"
+            bad = bool(eq) and outside(value)
+        else:
+            if "O" in a:    # read on the safe side: an O in a -S or -G value is refused too
+                return f"refused: issue.py diff takes no -O order file ({a!r}): it reads only the copy"
+            continue
+        if bad:
+            return f"refused: issue.py diff reads only inside the copy, and {a!r} names a path outside it"
+    return None
+
+
+def cmd_diff(repo, args):
+    """git diff in the session copy: how a restricted or review session reads a change, since raw git diff could
+    print any file the owner can read (GIT_ALLOW). Only from the copy's top folder (in_copy), and nothing diff_refusal
+    names, both refused before git starts. Then git with SAFE_GIT, --no-pager, diff --no-ext-diff --no-textconv and
+    the arguments, stdin closed (git diff --stdin reads revisions from it and prints a bad one), its output straight
+    through; exits with git's code."""
+    check_scope(repo)
+    watched(config(), repo)
+    in_copy(repo)
+    why = diff_refusal(args, Path.cwd().resolve())
+    if why:
+        raise Refused(why)
+    return subprocess.run(["git", *SAFE_GIT, "--no-pager", "diff", "--no-ext-diff", "--no-textconv", *args],
+                          stdin=subprocess.DEVNULL).returncode
 
 
 def copy_top(repo):
@@ -3207,7 +3325,7 @@ def cmd_pr(repo, n, head):
     if rec.get("pr"):
         raise Refused(f"refused: #{n} already has its pull request (#{rec['pr']}); push to its branch instead")
     try:
-        data = json.loads(sys.stdin.read())
+        data = json.loads(read_stdin("pr"))
         title, body = ZERO_WIDTH.sub("", data["title"]).strip(), ZERO_WIDTH.sub("", data["body"]).strip()
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Refused('give {"title": "...", "body": "..."} as JSON on stdin')
@@ -3259,7 +3377,7 @@ def cmd_review(repo, n, verdict):
         raise Refused(f"refused: #{n} has no pull request pushed and opened by this skill")
     if (sess.get("review_shas") or {}).get(str(n)) != rec["sha"]:
         raise Refused(f"refused: #{n}'s branch is not at the commit this review session was given")
-    body = post_text(f"**Independent review of {rec['sha']}: {verdict}**\n\n{sys.stdin.read()}")
+    body = post_text(f"**Independent review of {rec['sha']}: {verdict}**\n\n{read_stdin('review')}")
     gh(f"repos/{repo}/issues/{rec['pr']}/comments", "POST", {"body": body})
     if rehearsing():
         return 0          # the gh() guard above already said what would post; no verdict recorded
@@ -3500,7 +3618,7 @@ def cmd_ready(repo, n):
 
 
 def cmd_check_text():
-    if looks_secret(sys.stdin.read()):
+    if looks_secret(read_stdin("check-text")):
         print("looks like it holds a secret: do not use it")
         return 2
     print("ok")
@@ -3706,9 +3824,10 @@ def main(argv):
             return usage()
         remote, a = a[i + 1], a[:i] + a[i + 2:]
     # set's test commands are quoted whole ("pytest -q"), so only a bare word starting with a dash is a flag.
-    # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name.
-    flags = [] if cmd in ("push", "pr") else [x for x in a if x.startswith("-")]
-    pos = a if cmd in ("push", "pr") else [x for x in a if not x.startswith("-")]
+    # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name. diff's words after
+    # the repo are git diff's, each judged by diff_refusal.
+    flags = [] if cmd in ("push", "pr", "diff") else [x for x in a if x.startswith("-")]
+    pos = a if cmd in ("push", "pr", "diff") else [x for x in a if not x.startswith("-")]
     allowed = {"poll": {"--dry-run", "--rehearse"}, "watch": {"--trust-owner", "--no-trust-owner"},
                "set": {"--i-understand"}}.get(cmd, set())
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
@@ -3773,6 +3892,8 @@ def main(argv):
             return cmd_escalate(repo_arg(), num(1))
         if cmd == "commit" and len(rest) == 1:
             return cmd_commit(repo_arg())
+        if cmd == "diff" and rest:
+            return cmd_diff(repo_arg(), rest[1:])
         if cmd == "test" and len(rest) == 2:
             return cmd_test(repo_arg(), num(1))
         if cmd == "push" and len(rest) == 3:

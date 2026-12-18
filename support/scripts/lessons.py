@@ -2,7 +2,8 @@
 """issue-it lessons: one private library on this Mac, tagged by repo. Nothing here goes to GitHub.
 
   lessons.py search <words...>          the 6 closest confirmed lessons, from every repo: id, repo, plain, next_time
-  lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner
+  lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner (in a
+                                        session, stdin is a pipe or a file inside the copy)
   lessons.py list [waiting]             every lesson in full, or only those waiting for the owner
   lessons.py confirm|ignore|undo <id>   the owner's call on a lesson (never from a woken session)
   lessons.py stats                      counts by repo, fault and status
@@ -20,6 +21,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections import Counter
@@ -76,6 +78,41 @@ def session_repo():
     except ValueError:
         return None
     return rel.parts[0].replace("__", "/", 1) if rel.parts else ""
+
+
+def stdin_path():
+    """issue.py's stdin_path, the same rule: the path of the file open on stdin (macOS's fcntl F_GETPATH, 50 there
+    for a Python whose fcntl lacks the name; Linux's /proc/self/fd/0), None where neither exists, OSError when one
+    exists but can't tell."""
+    getpath = getattr(fcntl, "F_GETPATH", 50 if sys.platform == "darwin" else None)
+    if getpath is not None:
+        return os.fsdecode(fcntl.fcntl(0, getpath, bytes(1024)).split(b"\0", 1)[0])     # MAXPATHLEN bytes
+    if os.path.isdir("/proc/self/fd"):
+        return os.readlink("/proc/self/fd/0")
+    return None
+
+
+def stdin_outside():
+    """issue.py's stdin_outside, the same rule, for `add` in a session: True when stdin is a regular file outside the
+    copy this runs in (no folder of its path, links resolved, is the copy's top folder WORK/<owner>__<repo>/<copy>,
+    or WORK when the working folder is not in a copy; folders compared, not names). False for a pipe, a terminal or
+    /dev/null, and where the system can't tell a file's path (neither mechanism exists; sessions are woken on macOS).
+    A file whose path or folders can't be read counts as outside."""
+    try:
+        if not stat.S_ISREG(os.fstat(0).st_mode):
+            return False
+    except OSError:     # no stdin at all: nothing to read
+        return False
+    try:
+        path = stdin_path()
+        if path is None:
+            return False
+        here, work = Path.cwd().resolve(), WORK.resolve()
+        parts = here.relative_to(work).parts if here.is_relative_to(work) else ()
+        top = os.stat(work.joinpath(*parts[:2]) if len(parts) >= 2 else work)
+        return not any(os.path.samestat(os.stat(p), top) for p in Path(path).resolve().parents)
+    except (OSError, RuntimeError, ValueError):
+        return True
 
 
 def lock():
@@ -156,6 +193,10 @@ def main(a):
     if len(a) > 1 and a[0] == "search":
         print(json.dumps(search(" ".join(a[1:])), ensure_ascii=False, indent=1))
     elif a == ["add"]:
+        if os.environ.get("ISSUE_IT_SESSION") and stdin_outside():     # before anything is read
+            print("refused: lessons.py add reads stdin only from a pipe or a file inside the copy, and this is a file "
+                  "outside it; nothing was read", file=sys.stderr)
+            return 1
         try:
             data = json.load(sys.stdin)
         except ValueError:
