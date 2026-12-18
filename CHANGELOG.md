@@ -34,6 +34,10 @@ must keep are held in code, not only in its instructions.
   with the options on a short list (below), printing git's output and exiting with git's code. A restricted or review
   session reads a change with it in place of raw `git diff` (below); `session.md`'s conflict step, `review.md`'s first
   step and the review session's prompt name it.
+- New `issue.py add <owner/repo> <paths or -A>`: git's staging in the session's copy, run from its top folder, with
+  only `-A`, `--all`, `-u`, `--update`, `--` and paths inside the copy, git's stdin closed and `GIT_EDITOR=true`,
+  printing git's output and exiting with git's code. With no arguments it stages nothing and says to name paths or
+  `-A`. A restricted session stages with it in place of raw `git add` (below); `session.md`'s fix step names it.
 - git 2.28 or newer is needed to publish: the push checks use an option older git does not know, so with an older
   git `push` prints FAILED and publishes nothing. git 2.38 or newer is needed for the bare-repo refusal below: older
   git ignores that setting, and the rule that `issue.py`'s `commit`, `test`, `push` and `pr` run only from the
@@ -91,6 +95,16 @@ today's behaviour:
   or after `--`, that is absolute, starts with `~`, has a `..` part (`src/../x`; `main...HEAD` has none), or leads
   outside the copy, links followed. The side effect: a session can no longer diff against `/dev/null` or a file
   outside its copy, nor use an option off the list (`--relative`, `-S`, `--color-words`, `--stat=<width>`).
+- Raw `git add` in a restricted session, a member's included: use `issue.py add`. Fed by a redirect, `git add -p`
+  printed each line of a file outside the copy longer than one character, as answers it did not understand (given
+  one unsaved edit in the copy), and `git add -i` the first word of each line (no edit needed), in every spelling:
+  `--patch`, `--patc`, `--intera`, and bundles such as `-Ap`, `-vp` and `-fp`. A review session never had `git add`.
+- `issue.py add` with any option but `-A`, `--all`, `-u`, `--update` and `--`, each written exactly so: interactive
+  (`-p`, `-i`), editing (`-e`) and forcing (`-f`) options, `-N`, `--chmod=...`, `--pathspec-from-file`, a bundle
+  (`-Au`), git's abbreviation of a long option (`--al`) and `--end-of-options` are refused, before git starts. So is
+  any path that is absolute, starts with `~`, has a `..` part or leads outside the copy, links followed (the same
+  check as `issue.py diff`). The side effect: a restricted session can no longer stage part of a file, add a file
+  git ignores, mark a file as intended to be added, or change a file's mode.
 - In a session (`ISSUE_IT_SESSION` set), `issue.py` (`ask`, `result`, `escalate`, `commit`, `pr`, `review`,
   `check-text`) and `lessons.py add` reading stdin from a file outside the copy:
   `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json` would have posted that file. A pipe, a

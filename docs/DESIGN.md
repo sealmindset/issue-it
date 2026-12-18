@@ -126,9 +126,11 @@ tightened as follows. `support/references/permissions.md` is the full account of
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
   written in, the repo's `test_commands`) and a deny list that wins over it. A restricted or review session reads a
   diff through `issue.py diff`, which takes only a short list of options (none reads or writes a file or starts a
-  program) and refuses a path outside the copy; raw `git diff` is denied, and so are git's `--no-index`,
-  `--pathspec-from-file` in any spelling (`--pathspec*`), `--parseopt` and `--stdin`, through which git printed a
-  file outside the copy (0.17.0). Installed skills do not load in
+  program) and refuses a path outside the copy; a restricted session stages through `issue.py add`, which takes only
+  `-A`, `--all`, `-u`, `--update` and paths inside the copy, and runs git with its stdin closed. Raw `git diff` and
+  `git add` are denied (`git add -p` or `-i` fed by a redirect printed a file outside the copy), and so are git's
+  `--no-index`, `--pathspec-from-file` in any spelling (`--pathspec*`), `--parseopt` and `--stdin`, through which
+  git printed one too (0.17.0). Installed skills do not load in
   restricted mode, so the session follows the steps on its page, `support/references/session.md`. `full` is `bypassPermissions`: a session
   there has no walls. `merge_code_fixes on` needs `--i-understand`.
 - **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`, `push`
