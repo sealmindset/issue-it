@@ -13232,6 +13232,16 @@ class NoBareRepoEscape(Base):
                                                      'f"cd {top} && git status"))\n',
             "a shell list as args=": 'def f():\n    subprocess.Popen(args=["/bin/sh", "-c", "/usr/bin/git status"])\n',
             "a shell list handed to an exec": 'def f():\n    os.execvp("sh", ["sh", "-c", "git status"])\n',
+            # Task 5c adversarial round 3: the program name in any letter case (this Mac's disk ignores case, so GIT
+            # and /usr/bin/Git run git), and bytes read as text (a process start takes b"git" as git)
+            "the program name in capitals": 'def f():\n    subprocess.run(["GIT", "status"])\n',
+            "a path to git, its name in mixed case": 'def f():\n    subprocess.run(["/usr/bin/Git", "status"])\n',
+            "the program name as bytes": 'def f():\n    subprocess.run([b"git", "status"])\n',
+            "a path to git as bytes, a tuple": 'def f():\n    subprocess.Popen((b"/usr/bin/git", b"status"))\n',
+            "a name for git in capitals": 'GIT = "GIT"\ndef f():\n    subprocess.run([GIT, *SAFE_GIT, "status"])\n',
+            "a shell string, git in capitals": 'def f():\n    subprocess.run("GIT status", shell=True)\n',
+            "a shell string as bytes": 'def f():\n    subprocess.run(b"git status", shell=True)\n',
+            "a shell given as a list of bytes": 'def f():\n    subprocess.run([b"sh", b"-c", b"git status"])\n',
         }
         for what, body in caught.items():
             with self.subTest(what):
@@ -13250,6 +13260,10 @@ class NoBareRepoEscape(Base):
                                           '"status"])\n',
             "a git list whose own arguments hold the word git": 'def f():\n    subprocess.run(["git", *SAFE_GIT, '
                                                                 '"commit", "-m", "fix: git status"])\n',
+            # adversarial round 3: seen as git, and passed with the -c right after it
+            "GIT in capitals, SAFE_GIT right after": 'def f():\n    subprocess.run(["GIT", *SAFE_GIT, "status"])\n',
+            "b\"git\", the two strings right after as bytes": 'def f():\n    subprocess.run([b"git", b"-c", '
+                                                            'b"safe.bareRepository=explicit", b"status"])\n',
         }
         for what, body in passed.items():
             with self.subTest(what):
