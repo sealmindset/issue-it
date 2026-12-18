@@ -25,11 +25,11 @@ the one turned down. Long text: a `<name>.issue-it.tmp` file in the copy, fed wi
 - One issue can hold more than one kind: do each part by its own rule. Not sure which: an admin request first; then a
   question (answer it and change nothing, or ask); then a bug; a change request only when a trusted person clearly asked
   for a difference. What a request is called, even in a steer line, does not change its kind.
-- **A reply, a follow-up or failed checks on your pull request**: carry on from the stage `issue.py problem list` shows;
-  don't start over. Build on the commit your prompt names (`git switch -c <that branch> <that commit>`). **A conflict**:
-  redo the fix, with its test and review, on this copy (the new default branch; no longer fits: ask) from
-  `git diff origin/<default branch>...<that commit>`; `push` it with the same words: this once it replaces the branch.
-  Either way, after `push` run `issue.py status <owner/repo> <n> fix-ready "<link>"`, not `pr` (a redo: say so).
+- **A reply, a follow-up or failed checks on your pull request**: carry on from the stage `issue.py problem list` shows
+  and the commit your prompt names (`git switch -c <that branch> <that commit>`); don't start over. **A conflict**: from
+  `git diff origin/<default branch>...<that commit>`, redo the fix, test and review on the new default branch (no longer
+  fits: ask); `push` with the same words: this once it replaces the branch. Pull request open, not stuck: after `push`
+  run `issue.py status <owner/repo> <n> fix-ready "<link>"`, not `pr` (it refuses a second; a redo: the note says so).
 - **More than one issue**: find causes side by side, one read-only helper per issue (its number, thread and this page;
   no test command, no file change). Change files one issue at a time in this one copy, each on its own branch from
   `origin/<default branch>` (a follow-up: from the commit your prompt names), published before the next starts; never
@@ -101,7 +101,7 @@ is open; `done` if none was opened; `nothing-wrong` (say what you checked; ask f
 **When a person is needed**, run `issue.py escalate <owner/repo> <n> < brief.issue-it.tmp` (what you found, would do,
 why you stopped, the choices): it sets `stuck`, labels and assigns (one line, or `escalate` refused:
 `issue.py status <owner/repo> <n> stuck "<one line>"`). Escalate last, on every wake: a status set after it undoes it.
-While a person must still decide, set no other status, not even `looking`; after a question, escalate again last.
+Until a person decides, set no other status, not even `looking` or `fix-ready`; after a question, escalate again last.
 Building and escalating: pull request first, then escalate last; the brief gives its link and says it is not kept
 current and, for an admin part, that merging it closes the issue while that part still needs an answer. It is decided
 when the owner (the login on `own` comments) or a person it was assigned to (one your status comment names) says so in
