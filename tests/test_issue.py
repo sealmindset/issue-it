@@ -2489,8 +2489,8 @@ SESSION_MD = ROOT / "support" / "references" / "session.md"
 REVIEW_MD = ROOT / "support" / "references" / "review.md"
 COMMAND_MD = ROOT / "commands" / "issue-it.md"
 PAGE_WIDTH = 120            # the repo's documents wrap at 120; a longer line counts once for each 120 it takes
-SESSION_MAX_LINES = 140     # was 130; Rob raised it to 140 on 2026-12-17 so no rule is lost (task-6-brief.md,
-                            # "Page length")
+SESSION_MAX_LINES = 141     # was 130; Rob raised it to 140 on 2026-12-17 and to 141 on 2026-12-18 so no rule is
+                            # lost (task-6-brief.md, "Page length")
 REVIEW_MAX_LINES = 40       # today's "When you are woken to review" is 26 lines; 40 leaves room for a title and a lead,
                             # and keeps review.md well under half a page
 
@@ -13429,8 +13429,9 @@ class SessionPage(unittest.TestCase):
     "Decisions settled by the coordinator" and "Added by Task 5c round 1"; the map is the table "Rule by rule: where
     each instruction goes (gap 6)" in docs/plans/close-the-gaps.md.
 
-    Length: SESSION_MAX_LINES (140) lines at most, counted on a page PAGE_WIDTH (120) characters wide, so a long line
-    counts once for each 120 characters it takes. It was 130; Rob raised it to 140 on 2026-12-17 so no rule is lost.
+    Length: SESSION_MAX_LINES (141) lines at most, counted on a page PAGE_WIDTH (120) characters wide, so a long line
+    counts once for each 120 characters it takes. It was 130; Rob raised it to 140 on 2026-12-17 and to 141 on
+    2026-12-18 so no rule is lost.
 
     Order: the page's level-2 headings (`## `) include one matching each anchor below, in this order (any case; other
     headings may sit between them; "A member's issue" is a heading of its own, at any level, anywhere):
