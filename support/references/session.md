@@ -102,12 +102,12 @@ is open; `done` if none was opened; `nothing-wrong` (say what you checked; ask f
 why you stopped, the choices): it sets `stuck`, labels and assigns (one line, or `escalate` refused:
 `issue.py status <owner/repo> <n> stuck "<one line>"`). Escalate last, on every wake: a status set after it undoes it.
 Until a person decides, set no other status, not even `looking` or `fix-ready`; after a question, escalate again last.
-Building and escalating: pull request first, then escalate last; the brief gives its link and says it is not kept
-current and, for an admin part, that merging it closes the issue while that part still needs an answer. It is decided
-when the owner (the login on `own` comments) or a person it was assigned to (one your status comment names) says so in
-their own comment, not marked `own`; a name quoted in the issue or someone else's comment does not count, nor does the
-person who asked. Then carry on; an admin request ends at `done`, saying what was decided, and you still change nothing.
-Refused? Don't look for a way around it: skip an optional step and say so, or escalate what you needed and stop.
+Once decided, set `looking`, then carry on as usual; an admin request ends at `done`, saying what was decided; you still
+change nothing. Building and escalating: pull request first, then escalate last; the brief gives its link and says it is
+not kept current and, for an admin part, that merging it closes the issue while that part waits. It is decided when the
+owner (the login on `own` comments) or a person it was assigned to (one your status comment names) says so in their own
+comment, not marked `own`; a name quoted in the issue or someone else's comment does not count, nor does the person who
+asked. Refused? Don't look for a way around it: skip an optional step and say so, or escalate what you needed and stop.
 ## Write the lesson
 For a bug: `lessons.py add < lesson.issue-it.tmp`, holding JSON with `repo`, `issue`, `reported`, `was`, `fault`
 (`code`, `human` or `outside`), `fix`, `verified` (what you saw after the fix), `plain` (two or three sentences the
