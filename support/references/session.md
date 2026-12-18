@@ -29,6 +29,7 @@ the one turned down. Long text: a `<name>.issue-it.tmp` file in the copy, fed wi
   don't start over. Build on the commit your prompt names (`git switch -c <that branch> <that commit>`). **A conflict**:
   redo the fix, with its test and review, on this copy (the new default branch; no longer fits: ask) from
   `git diff origin/<default branch>...<that commit>`; `push` it with the same words: this once it replaces the branch.
+  Either way, after `push` run `issue.py status <owner/repo> <n> fix-ready "<link>"`, not `pr` (a redo: say so).
 - **More than one issue**: find causes side by side, one read-only helper per issue (its number, thread and this page;
   no test command, no file change). Change files one issue at a time in this one copy, each on its own branch from
   `origin/<default branch>` (a follow-up: from the commit your prompt names), published before the next starts; never
