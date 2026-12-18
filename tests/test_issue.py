@@ -13860,6 +13860,18 @@ class SessionPage(unittest.TestCase):
         self.assertTrue(hit, "no sentence says: while a person must still decide, set no status, not even looking "
                              "or fix-ready")
 
+    def test_adversarial_3_once_decided_set_looking_first(self):
+        # Task 6 adversarial round 3 fix (reports/task-6-adversarial-3.md finding 1): once a person has decided a
+        # stuck issue, the session sets looking first and then carries on as usual, so the fix-ready step applies;
+        # pr alone leaves a stuck stage as it is.
+        hit = [s for s in page_block_sentences(self.text)
+               if re.search(r"\bdecides\b|\bdecided\b", s)
+               and re.search(r"\blooking\b", s)
+               and re.search(r"\bfirst\b|\bcarry on\b", s)
+               and "not even" not in s]
+        self.assertTrue(hit, "no sentence says: once a person decides, set looking first (or carry on with "
+                             "looking)")
+
 
 class MapRowsHaveAHome(unittest.TestCase):
     """Task 6: SessionPage's lists give every row of the map (docs/plans/close-the-gaps.md, "Rule by rule") exactly one
