@@ -2481,7 +2481,7 @@ class CodeFix(Base):
         self.assertEqual(self.batches(), [])                     # the revert is the answer, not a fix-forward
 
 
-# --- Task 6 (gap 6, part two; .make-it/sdd/briefs/task-6-brief.md): a woken session's system prompt is no longer the
+# --- Task 6 of docs/plans/close-the-gaps.md (gap 6, part two): a woken session's system prompt is no longer the
 # whole command file but about one page: support/references/session.md for a fixing session and
 # support/references/review.md for a review session. The map that says where each rule went is the table "Rule by
 # rule: where each instruction goes (gap 6)" in docs/plans/close-the-gaps.md. These helpers read the two pages.
@@ -12332,16 +12332,16 @@ class MustHoldInCode(Base):
 
 
 class NoGitWrites(Base):
-    """Task 5c (.make-it/sdd/briefs/task-5c-brief.md): a restricted session's file tools can't write inside git's own
-    folders. Its command holds deny rules, in --disallowedTools and never in --allowedTools, that cover every path
-    inside the copy's own `.git`, that `.git` itself, and any file or folder named `.git` at any depth. A full session
-    and a review session are started exactly as before. permissions.md says it, with the limit: a command the session
-    may run can still write files itself.
+    """Task 5c (a follow-up to Task 5 of docs/plans/close-the-gaps.md, on Rob's call of 2026-12-17: "Deny .git writes
+    now"): a restricted session's file tools can't write inside git's own folders. Its command holds deny rules, in
+    --disallowedTools and never in --allowedTools, that cover every path inside the copy's own `.git`, that `.git`
+    itself, and any file or folder named `.git` at any depth. A full session and a review session are started exactly
+    as before. permissions.md says it, with the limit: a command the session may run can still write files itself.
 
-    The rules are held by what they cover, not by how they are spelled: `covers` reads one rule's pattern as the
-    facts (.make-it/sdd/briefs/task-5c-facts.md) say Claude Code reads a rule given on the command line, with
-    gitignore's meaning for `**`, `*`, `?` and bracket sets `[...]`. The two `test_the_pattern_reader_*` tests hold
-    the reader itself on patterns whose meaning is known.
+    The rules are held by what they cover, not by how they are spelled: `covers` reads one rule's pattern as Claude
+    Code's documentation (its permissions page, "How path patterns match", read on 2026-12-17) says Claude Code reads a
+    rule given on the command line, with gitignore's meaning for `**`, `*`, `?` and bracket sets `[...]`. The two
+    `test_the_pattern_reader_*` tests hold the reader itself on patterns whose meaning is known.
 
     Round 1 (the brief's "Task 5c round 1"): this Mac's disk ignores letter case, so `.GIT/config` is `.git/config`.
     The rules must hold in any letter case. The reader matches letters case-sensitively, so a lower-case rule does not
@@ -12609,7 +12609,7 @@ class NoGitWrites(Base):
 
     def test_the_pattern_reader_reads_bracket_sets_as_git_does(self):
         """Each (pattern, path, matches) here was also read by git's own matcher (git check-ignore --no-index,
-        core.ignorecase=false) and gave the same answer: .make-it/sdd/reports/task-5c-tests-r1.md."""
+        core.ignorecase=false) and gave the same answer, all 38, checked with git 2.55.0 when this test was written."""
         copies = ["/var/t/work/rob__app/20261217T000000.1"]
         cases = [
             ("/[abc]", "a", True), ("/[abc]", "d", False),
@@ -12745,15 +12745,14 @@ class NoGitWrites(Base):
 
 
 class NoBareRepoEscape(Base):
-    """Task 5c round 1, item 5 (.make-it/sdd/briefs/task-5c-brief.md, "the fake bare repo"; found as item 8 of
-    .make-it/sdd/reports/task-5c-adversarial-1.md). A restricted session can write plain files evil/HEAD, evil/config,
-    evil/objects/keep and evil/refs/keep, which git then takes for a bare repo when run from evil. That repo's config
-    can name the copy as its work tree and a command (core.fsmonitor) that git status, git commit and the like start.
-    So: restricted and review sessions get safe.bareRepository=explicit in their environment, issue.py's own git
-    carries it as `-c`, and issue.py's commit, test, push and pr run only from a copy's top folder (in_copy). With the
-    setting, git refuses a bare repo it finds by looking around, except one in a folder named exactly .git, or under
-    .git/worktrees/ or .git/modules/ (git still opens those), but a restricted session's file tools can't write there
-    (the .git rules, NoGitWrites), as permissions.md says.
+    """Task 5c round 1, item 5 ("the fake bare repo", found by Task 5c's first break-it round). A restricted session can
+    write plain files evil/HEAD, evil/config, evil/objects/keep and evil/refs/keep, which git then takes for a bare repo
+    when run from evil. That repo's config can name the copy as its work tree and a command (core.fsmonitor) that git
+    status, git commit and the like start. So: restricted and review sessions get safe.bareRepository=explicit in their
+    environment, issue.py's own git carries it as `-c`, and issue.py's commit, test, push and pr run only from a copy's
+    top folder (in_copy). With the setting, git refuses a bare repo it finds by looking around, except one in a folder
+    named exactly .git, or under .git/worktrees/ or .git/modules/ (git still opens those), but a restricted session's
+    file tools can't write there (the .git rules, NoGitWrites), as permissions.md says.
 
     Round 2 (the brief's "Task 5c round 2", items 1-6): permissions.md names the .git folders git still opens a bare
     repo in; a repo with no "permission" recorded gets the three variables too, and claude_cmd and wake take that
@@ -13337,7 +13336,7 @@ class NoBareRepoEscape(Base):
 
 
 class OnePage(Base):
-    """Task 6 (.make-it/sdd/briefs/task-6-brief.md): a fixing session's system prompt is support/references/session.md
+    """Task 6 of docs/plans/close-the-gaps.md: a fixing session's system prompt is support/references/session.md
     (restricted, full, a member's, a repo with no permission recorded), a review session's is
     support/references/review.md, and neither is ever the command file commands/issue-it.md. claude_cmd reads the page
     beside its own scripts folder, so an installed copy (~/.claude/issue-it-support/scripts/issue.py) reads
