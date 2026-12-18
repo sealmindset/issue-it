@@ -119,6 +119,68 @@ class Lessons(unittest.TestCase):
         for v in hit.values():
             self.assertIn(v, listed)
 
+    # --- Task 5d: in a session, add reads stdin only from a pipe or a file inside the copy ---
+
+    def stdin_platform(self):
+        """Skip only where neither mechanism the brief names can tell stdin's path (lessons.py then allows, by
+        design). Never on macOS, where sessions are woken."""
+        if os.uname().sysname != "Darwin" and not os.path.isdir("/proc/self/fd"):
+            self.skipTest("neither macOS's fcntl F_GETPATH nor Linux's /proc/self/fd/0 exists here, so lessons.py "
+                          "can't tell stdin's path and allows (brief 5d, section 3)")
+
+    def add_from(self, path, env, cwd):
+        """lessons.py add with its stdin a real redirect from path: fd 0 is that regular file, as `< path` gives in a
+        shell. macOS tells its path by fcntl F_GETPATH on fd 0, Linux by /proc/self/fd/0."""
+        with open(path, "rb") as f:
+            return subprocess.run(["python3", str(SCRIPT), "add"], env=env, stdin=f, cwd=cwd, capture_output=True,
+                                  text=True)
+
+    def outside_lesson(self):
+        """(marker, a lesson file outside the work folder and every copy holding the marker)."""
+        mark = "MARK5D" + os.urandom(8).hex()
+        outside = Path(self.t) / "outside"
+        outside.mkdir()
+        f = outside / "lesson.json"
+        f.write_text(json.dumps({**GOOD, "plain": f"Read from outside the copy. {mark}"}))
+        return mark, f
+
+    def test_add_in_a_session_refuses_stdin_from_a_file_outside_the_copy_and_takes_a_pipe_or_a_file_inside(self):
+        self.stdin_platform()
+        mark, outside = self.outside_lesson()
+        copy = Path(self.t) / "work" / "rob__app" / "c1"          # a session's copy, where issue.py puts them
+        copy.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(copy)], check=True, capture_output=True)
+        env = {**self.env, "ISSUE_IT_SESSION": "t1", "ISSUE_IT_REPO": "rob/app"}
+        stored = Path(self.t) / "lessons.jsonl"
+        r = self.add_from(outside, env, copy)
+        out = r.stdout + r.stderr
+        lines = out.strip().splitlines()
+        self.assertNotEqual(r.returncode, 0, out)
+        self.assertEqual(len(lines), 1, out)
+        self.assertTrue(lines[0].startswith("refused: "), lines[0])
+        self.assertRegex(lines[0], r"(?<![\w-])add(?![\w-])", "the refusal does not name add")
+        self.assertRegex(lines[0], r"\bpipe\b", "the refusal does not say a pipe still works")
+        self.assertRegex(lines[0], r"\bcopy\b", "the refusal does not say a file inside the copy still works")
+        self.assertNotIn(mark, out)
+        self.assertFalse(stored.exists(), "a lesson was stored from a file outside the copy")
+        inside = copy / "lesson.issue-it.tmp"
+        inside.write_text(json.dumps(GOOD))
+        r = self.add_from(inside, env, copy)
+        self.assertEqual(r.stdout.strip(), "L0001", r.stderr)
+        r = subprocess.run(["python3", str(SCRIPT), "add"], input=json.dumps(GOOD), env=env, cwd=copy,
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "L0002", r.stderr)
+        self.assertNotIn(mark, stored.read_text())
+
+    def test_add_outside_a_session_reads_a_file_outside_as_before(self):
+        # Passes before Task 5d too: the owner's own shell (no ISSUE_IT_SESSION, outside the work folder) is unchanged.
+        self.stdin_platform()
+        mark, outside = self.outside_lesson()
+        env = {k: v for k, v in self.env.items() if k != "ISSUE_IT_SESSION"}
+        r = self.add_from(outside, env, self.t)
+        self.assertEqual(r.stdout.strip(), "L0001", r.stderr)
+        self.assertIn(mark, (Path(self.t) / "lessons.jsonl").read_text())
+
     def test_unknown_command_refused(self):
         self.assertEqual(self.run_it("delete", "L0001").returncode, 1)
         self.assertEqual(self.run_it("list", "--all").returncode, 1)
