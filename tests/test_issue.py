@@ -12466,16 +12466,17 @@ class NoGitWrites(Base):
     cover `.GIT`; only a rule written for any case (`.[gG][iI][tT]`) does. permissions.md says so too."""
 
     # The deny list as GIT_DENY holds it. A review session keeps exactly this; a restricted session keeps it and
-    # gains only the rules on its file tools. The last five came with Task 5d: raw git diff (issue.py diff replaces
-    # it) and the three flags through which git reads a file outside the copy (--no-index, --pathspec-from-file and
-    # --stdin, which a redirect feeds).
+    # gains only the rules on its file tools. The last six came with Task 5d: raw git diff (issue.py diff replaces
+    # it) and the four flags through which git reads a file outside the copy (--no-index; --pathspec*, which covers
+    # --pathspec-from-file in every spelling git takes, its abbreviations included (review round 1, R2); --parseopt,
+    # whose -h prints stdin's lines; and --stdin, which a redirect feeds).
     GIT_DENY_TODAY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)",
                       "Bash(git remote)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                       "Bash(git commit)", "Bash(git commit *)", "Bash(git branch -d *)", "Bash(git branch -D *)",
                       "Bash(git branch --delete *)", "Bash(git * --output*)", "Bash(git * --upload-pack*)",
                       "Bash(git * --receive-pack*)", "Bash(git * --exec*)",
                       "Bash(git diff)", "Bash(git diff *)", "Bash(git * --no-index*)",
-                      "Bash(git * --pathspec-from-file*)", "Bash(git * --stdin*)"]
+                      "Bash(git * --pathspec*)", "Bash(git * --parseopt*)", "Bash(git * --stdin*)"]
     # (path inside the copy, is a folder). The copy's own .git is a folder; a nested .git is a folder (a repo inside
     # the repo) or a file (`gitdir: ...`, as a submodule has), so both. This Mac's disk ignores letter case (a write
     # to .GIT/config lands in .git/config, and git takes a nested x/.GIT file as a repo), so the same names in other
@@ -12831,7 +12832,7 @@ class NoGitWrites(Base):
         self.assertEqual(self.started_as_ever(argv), ["--permission-mode", "bypassPermissions"])
 
     def test_a_review_session_is_started_exactly_as_before(self):
-        # Task 5d changed what is in its two lists (raw git diff out, issue.py diff in, five more denies) and does not
+        # Task 5d changed what is in its two lists (raw git diff out, issue.py diff in, six more denies) and does not
         # say where in each list the new entries go, so each list is held entry for entry in any order; everything
         # around them, in order.
         argv = self.review_call()["argv"]
@@ -13637,6 +13638,137 @@ class NoReadOutsideTheCopy(Base):
                                  "git is not run as the brief says: SAFE_GIT, --no-pager, diff --no-ext-diff "
                                  "--no-textconv, then the arguments")
 
+    # --- review round 1, R1 (brief section 7): options pass only from a fixed list; a `..` path part is refused ---
+
+    # Every option brief section 7 lets through, each in a call that prints a real diff in diff_scene (README.md given
+    # a trailing space below, so --check finds something). --summary and --diff-filter=A ride with --cached, where
+    # staged.txt is new; --merge-base takes its commit. --exit-code (the earlier list's 12th form) is held by
+    # test_diff_prints_the_real_diff_for_every_allowed_form_and_exits_with_gits_code.
+    LISTED_FORMS = (["--cached"], ["--staged"], ["--stat"], ["--numstat"], ["--shortstat"], ["--name-only"],
+                    ["--name-status"], ["--summary", "--cached"], ["-p"], ["--patch"], ["-u"], ["-U0"], ["-U12"],
+                    ["--unified=0"], ["--unified=12"], ["-w"], ["--ignore-all-space"], ["-b"],
+                    ["--ignore-space-change"], ["--ignore-blank-lines"], ["--word-diff"], ["--word-diff=plain"],
+                    ["--word-diff=color"], ["--word-diff=porcelain"], ["--word-diff=none"], ["--color=never"],
+                    ["--color=always"], ["--color=auto"], ["--no-color"], ["-R"], ["-a"], ["--text"], ["--check"],
+                    ["-M"], ["--find-renames"], ["--diff-filter=M"], ["--diff-filter=A", "--cached"],
+                    ["--merge-base", "origin/main"], ["--minimal"], ["--patience"], ["--histogram"], ["-W"],
+                    ["--function-context"], ["--", "README.md"],
+                    ["--cached", "--stat", "-M", "HEAD~1", "--", "src/app.py"])
+
+    def test_r1_the_reviewers_end_of_options_input_is_refused_and_prints_nothing_outside(self):
+        # Review round 1, Critical 1, the reviewer's exact input: with a folder named `-d` in the copy (a restricted
+        # session's Write tool makes one by writing -d/x, and a repo may hold one), `--end-of-options README.md
+        # -d/../../../../outside/secret.txt` printed the scratch file outside the copy (git turned to no-index by itself
+        # and opened the dash-led path as a file), and the same with /etc/passwd.
+        cwd, env = self.diff_scene()
+        (cwd / "-d").mkdir()
+        # The reviewer's path, exactly: `-d/..` is the copy, so it climbs three folders, as it did beside their copy
+        # at WORK/rob__app/<copy>. Here that lands in the data folder, still outside the copy: the marker goes there.
+        theirs = "-d/../../../../outside/secret.txt"
+        landing = Path(os.path.normpath(cwd.resolve() / theirs))
+        self.assertEqual(landing, cwd.resolve().parents[2] / "outside" / "secret.txt")
+        landing.parent.mkdir()
+        landing.write_text(f"{self.mark} where the reviewer's path lands\n")
+        up = os.path.relpath(self.secret.resolve(), cwd.resolve())    # ../../../../outside/secret.txt
+        to_root = "../" * (len(cwd.resolve().parts) + 2)                # more ../ than the copy is deep: up to /
+        try:
+            passwd = [x for x in Path("/etc/passwd").read_text(errors="replace").splitlines()
+                      if x and not x.startswith("#")][:1]
+        except OSError:
+            passwd = []
+        cases = {
+            "the reviewer's input": ["--end-of-options", "README.md", theirs],
+            "the same, up to the scratch file": ["--end-of-options", "README.md", f"-d/../{up}"],
+            "the /etc/passwd form": ["--end-of-options", "README.md", f"-d/{to_root}etc/passwd"],
+            "the reviewer's ten ../": ["--end-of-options", "README.md", "-d/" + "../" * 10 + "etc/passwd"],
+            "the dash-led path with no --end-of-options": ["README.md", f"-d/../{up}"],
+            "the dash-led path after --": ["--", "README.md", f"-d/../{up}"],
+        }
+        for why, args in cases.items():
+            with self.subTest(why):
+                r = self.diff(*args, cwd=cwd, env=env)
+                self.assertNotIn(self.mark, r.stdout + r.stderr, f"{why}: a file outside the copy was printed")
+                for line in passwd:
+                    self.assertNotIn(line, r.stdout + r.stderr, f"{why}: /etc/passwd was printed")
+                self.refused_before_git(r, why)
+
+    def test_r1_an_option_off_the_list_is_refused_before_git_starts(self):
+        # Brief section 7, R1: "Anything else that starts with `-` is refused, `--end-of-options` and bundles (`-RO…`,
+        # `-d/…`) included." The list is the one LISTED_FORMS holds; each case here is off it.
+        cwd, env = self.diff_scene()
+        (cwd / "-d").mkdir()
+        (cwd / "-d" / "x").write_text("a file inside, in a folder named -d\n")
+        cases = {
+            "--end-of-options": ["--end-of-options"],
+            "--end-of-options, then a path inside": ["--end-of-options", "README.md"],
+            "-RO<a file outside>": [f"-RO{self.secret}"],
+            "-RO<a file inside>": ["-ROorder.txt"],
+            "-Rw, a bundle (even of two listed options)": ["-Rw"],
+            "-d/x, a path inside that starts with -": ["-d/x"],
+            "--no-ind, git's abbreviation of --no-index": ["--no-ind", "/dev/null", str(self.secret)],
+            "--outp=x, git's abbreviation of --output": ["--outp=x"],
+            "-S<x>": ["-Sreturn"],
+            "-G<x>": ["-Greturn"],
+            "--relative": ["--relative"],
+            "--relative=<a folder inside>": ["--relative=src"],
+            "--src-prefix=<x>": ["--src-prefix=x/"],
+            "--word-diff-regex=<x>": ["--word-diff-regex=."],
+            "--color-words": ["--color-words"],
+            "--find-copies-harder": ["--find-copies-harder"],
+            "-C": ["-C"],
+            "--stdin": ["--stdin"],
+            "-z": ["-z"],
+            "-U<not digits>": ["-Ux"],
+            "--unified=<not digits>": ["--unified=x"],
+            "--color=<not never, always or auto>": ["--color=sometimes"],
+            "--word-diff=<not plain, color, porcelain or none>": ["--word-diff=x"],
+            "--diff-filter=<not letters>": ["--diff-filter=../x"],
+        }
+        for why, args in cases.items():
+            with self.subTest(why):
+                self.refused_before_git(self.diff(*args, cwd=cwd, env=env), why)
+
+    def test_r1_every_option_on_the_list_passes_and_prints_gits_own_diff(self):
+        # Passes before the round-1 fix too: every listed option already reached git. It holds that the fixed list
+        # (brief section 7, R1) lets each of them through, each with a diff git really prints.
+        cwd, env = self.diff_scene()
+        (cwd / "README.md").write_text("hi\nan unstaged line \n")         # a trailing space: --check finds it
+        for args in self.LISTED_FORMS:
+            with self.subTest(args=args):
+                want = subprocess.run(["git", "--no-pager", "diff", "--no-ext-diff", "--no-textconv", *args], cwd=cwd,
+                                      env=self.env, capture_output=True, text=True)
+                self.assertIn(want.returncode, (0, 2), want.stderr)               # --check exits 2: it found one
+                self.assertTrue(want.stdout.strip(), "the scene gives this form no diff to print")
+                r = self.diff(*args, cwd=cwd, env=env)
+                self.assertEqual((r.stdout, r.returncode), (want.stdout, want.returncode), r.stderr)
+                self.assertEqual([c for c in self.git_calls() if "diff" in c], [[*self.SAFE_DIFF, *args]])
+
+    def test_r1_a_dotdot_path_part_is_refused_and_dotted_revisions_pass(self):
+        # Brief section 7, R1: an argument with a `..` path part (a segment exactly `..` once split on `/`) is refused
+        # even where it works out inside the copy; `main...HEAD` and `HEAD..` hold no such part, and pass.
+        cwd, env = self.diff_scene()
+        refused = {
+            "src/../README.md, inside once worked out": ["src/../README.md"],
+            "src/..": ["src/.."],
+            "src/../": ["src/../"],
+            "./..": ["./.."],
+            "after --": ["--", "src/../README.md"],
+            "after a revision and --": ["HEAD~1", "--", "src/../src/app.py"],
+        }
+        for why, args in refused.items():
+            with self.subTest(why):
+                self.refused_before_git(self.diff(*args, cwd=cwd, env=env), why)
+        for args in (["main...HEAD"], ["origin/main...HEAD"], ["origin/main..HEAD"], ["HEAD~1.."], ["HEAD~1..HEAD"],
+                     ["HEAD~1...HEAD"], ["HEAD~1..", "--", "src/app.py"]):
+            with self.subTest(args=args):
+                want = subprocess.run(["git", "--no-pager", "diff", "--no-ext-diff", "--no-textconv", *args], cwd=cwd,
+                                      env=self.env, capture_output=True, text=True)
+                self.assertEqual(want.returncode, 0, want.stderr)
+                self.assertIn("+    return 2", want.stdout)                     # the scene's commit on top of main
+                r = self.diff(*args, cwd=cwd, env=env)
+                self.assertEqual((r.stdout, r.returncode), (want.stdout, 0), r.stderr)
+                self.assertEqual([c for c in self.git_calls() if "diff" in c], [[*self.SAFE_DIFF, *args]])
+
     # --- what Claude Code lets a session run (brief section 2) ---
 
     @staticmethod
@@ -13686,6 +13818,8 @@ class NoReadOutsideTheCopy(Base):
             ("Bash(* --version)", "node --version", True, True),
             ("Bash(git * --stdin*)", "git log --stdin", True, True),
             ("Bash(git * --stdin*)", "git status", False, False),
+            ("Bash(git * --pathspec*)", "git add --pathspec-fr=x", True, True),
+            ("Bash(git * --pathspec-from-file*)", "git add --pathspec-fr=x", False, False),   # review round 1, R2
             ("Read", "git diff", False, False),
             ("Edit(/.git/**)", "git diff", False, False),
         ]
@@ -13702,8 +13836,11 @@ class NoReadOutsideTheCopy(Base):
         s = mod.SCRIPTS
         self.assertLessEqual({f"Bash(python3 {s}/issue.py diff rob/app)", f"Bash(python3 {s}/issue.py diff rob/app *)"},
                              set(NoGitWrites.entries(review, "--allowedTools")))
+        # Review round 1, R2 (brief section 7): `Bash(git * --pathspec*)` in place of `--pathspec-from-file*`, which
+        # git's own abbreviations of it pass (`--pathspec-from=`, `--pathspec-fr=`), and `--parseopt`.
         self.assertLessEqual({"Bash(git diff)", "Bash(git diff *)", "Bash(git * --no-index*)",
-                              "Bash(git * --pathspec-from-file*)", "Bash(git * --stdin*)"}, set(mod.GIT_DENY))
+                              "Bash(git * --pathspec*)", "Bash(git * --parseopt*)", "Bash(git * --stdin*)"},
+                             set(mod.GIT_DENY))
 
     def test_a_restricted_or_review_session_is_denied_git_reads_of_a_file_and_may_run_issue_py_diff(self):
         self.config({"rob/app": {}})
@@ -13731,6 +13868,57 @@ class NoReadOutsideTheCopy(Base):
             for command in runs:
                 with self.subTest(session=name, command=command):
                     self.assertEqual(self.lets_run(argv, command), (True, False), "(allowed, denied)")
+
+    def test_r2_gits_abbreviations_of_pathspec_from_file_and_rev_parse_parseopt_are_denied(self):
+        # Review round 1, Critical 2 (brief section 7, R2): git add takes any unique prefix of a long option, so
+        # `--pathspec-from=<f> --pathspec-file-nul` printed the whole file and `--pathspec-fr=<f>` its first line, past
+        # the deny on `--pathspec-from-file*`; and `git rev-parse --parseopt -- -h < <f>` prints the lines before a lone
+        # `--`. A deny rule must match each, in a restricted and in a review session.
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        mod = load_issue_py("issue_task_5d_r2")
+        sessions = (("restricted, woken through the poll", call["argv"]),
+                    ("restricted with a test command", mod.claude_cmd(
+                        "p", {}, {"permission": "restricted", "test_commands": ["npm test"]}, "rob/app")),
+                    ("review", mod.claude_cmd("p", {}, {"permission": "full"}, "rob/app", review=True)))
+        home = os.path.expanduser("~")
+        denied = ("git add --pathspec-from=x --pathspec-file-nul", "git add --pathspec-fr=x",
+                  f"git add --pathspec-from={home}/.config/gh/hosts.yml --pathspec-file-nul",
+                  f"git add --pathspec-fr={home}/.claude/issue-it/config.json",
+                  "git add --pathspec-file-nul --pathspec-from=x", "git add -A --pathspec-f=x",
+                  "git rev-parse --parseopt -- -h", f"git rev-parse --parseopt -- -h < {home}/.ssh/id_ed25519",
+                  "git rev-parse --parseopt --stuck-long -- -h")
+        for name, argv in sessions:
+            self.assertIn("--restricted", argv, name)
+            for command in denied:
+                with self.subTest(session=name, command=command):
+                    self.assertTrue(self.lets_run(argv, command)[1], "no deny rule matches it")
+            with self.subTest(session=name, rules="the two denies the brief names"):
+                self.assertLessEqual({"Bash(git * --pathspec*)", "Bash(git * --parseopt*)"},
+                                     set(NoGitWrites.entries(argv, "--disallowedTools")))
+        for command in ("git add src/app.py", "git add -A", "git rev-parse HEAD", "git rev-parse --show-toplevel"):
+            with self.subTest(session="restricted", command=command):       # still allowed, and not denied
+                self.assertEqual(self.lets_run(call["argv"], command), (True, False), "(allowed, denied)")
+
+    def test_r3_the_review_prompt_names_issue_py_diff_and_never_raw_git_diff(self):
+        # Review round 1, Important 3 (brief section 7, R3): the prompt wake writes for a review session said "Read it
+        # with git diff origin/<base>...<that commit>", which its deny list now refuses. It names issue.py diff
+        # instead, in the form the brief gives or the page's. The pages themselves are held by
+        # SessionPage.test_task_5d_a_conflict_starts_from_issue_py_diff_and_no_step_runs_raw_git_diff and
+        # ReviewPage.test_task_5d_the_change_is_read_through_issue_py_diff_and_never_raw_git_diff.
+        call = NoGitWrites.review_call(self)
+        prompt = OnePage.prompt(call["argv"])
+        self.assertTrue(prompt.startswith("Review a code fix for rob/app"), prompt[:80])
+        self.assertEqual(re.findall(r"(?<![\w./-])git diff\b[^\n]{0,60}", prompt), [],
+                         "the review prompt tells the session to run raw git diff, which its deny list refuses")
+        self.assertRegex(prompt, r"issue\.py diff (?:rob/app|<owner/repo>) origin/(?:main|<default branch>)"
+                                 r"\.\.\.<(?:that )?commit>",
+                         "the review prompt does not say to read the fix with issue.py diff")
+        s = SCRIPT.resolve().parent
+        self.assertIn(f"Bash(python3 {s}/issue.py diff rob/app *)",
+                      NoGitWrites.entries(call["argv"], "--allowedTools"))    # what it names, it may run
 
     def test_a_full_permission_session_is_started_as_before(self):
         # Passes before Task 5d too: it holds that the change leaves a full session alone (brief section 5).
@@ -13894,6 +14082,67 @@ class NoReadOutsideTheCopy(Base):
         for why, r in (("from a file inside the copy", self.from_file(inside, "check-text", cwd=cwd, env=env)),
                        ("from a pipe", self.run_it("check-text", stdin="plain words", cwd=cwd, env=env))):
             self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), (why, r.stderr))
+
+    # --- review round 1, R4 (brief section 7): a here-document or here-string is the session's own text ---
+
+    # How each form hands $2 to {cmd}'s stdin, written for `shell -c`.
+    HERE = {"a here-document": "{cmd} <<EOF\n$2\nEOF\n", "a here-string": '{cmd} <<< "$2"'}
+
+    @staticmethod
+    def in_shell(shell, script, *args, env, cwd):
+        """script run by a real shell (`shell -c`; zsh with -f, so no startup file runs), args as $1, $2, ...: a
+        here-document or here-string then reaches the command's stdin exactly as that shell hands it over."""
+        flags = ["-f"] if os.path.basename(shell) == "zsh" else []
+        env = {k: v for k, v in env.items() if k not in ("BASH_ENV", "ENV")}
+        return subprocess.run([shell, *flags, "-c", script, "sh", *args], env=env, cwd=cwd, capture_output=True,
+                              text=True, timeout=60)
+
+    def unnamed_stdin_forms(self, env, cwd):
+        """[(shell, form)] for each shell here (/bin/sh, /bin/bash, /bin/zsh) and form (HERE) that hands the text over
+        as a regular file with no name left on disk (link count 0), as the reviewer saw with zsh 5.9
+        (/private/tmp/zsh…) and /bin/bash 3.2 (…/sh-thd-…). Asked of each shell, not assumed: a newer bash sends a
+        short one through a pipe. On macOS, where sessions are woken, at least one must; elsewhere the test skips
+        without one."""
+        probe = 'python3 -c "import os, stat; s = os.fstat(0); print(int(stat.S_ISREG(s.st_mode)), s.st_nlink)"'
+        found = []
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            if not os.access(shell, os.X_OK):
+                continue
+            for form, script in self.HERE.items():
+                r = self.in_shell(shell, script.format(cmd=probe), "-", "probe", env=env, cwd=cwd)
+                if r.returncode == 0 and r.stdout.split() == ["1", "0"]:
+                    found.append((shell, form))
+        if not found:
+            self.assertNotEqual(os.uname().sysname, "Darwin", "no shell here hands a here-document over as an "
+                                                              "unnamed file: the test proves nothing")
+            self.skipTest("no shell here hands a here-document over as a regular file with no name")
+        return found
+
+    def test_r4_a_here_document_or_here_string_into_result_works_in_a_session_and_a_named_file_outside_does_not(self):
+        # Review round 1, Important 4: the shell hands a here-document or here-string over as a temporary file
+        # outside the copy with no name left (link count 0), so the stdin rule refused `issue.py result <r> <n> <<EOF`
+        # in every session, a full one included: a new refusal nobody named. Such a file counts as a pipe; a named file
+        # outside is still refused.
+        self.stdin_platform()
+        self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        cwd, env = self.woken_copy(3), self.sess(3)
+        forms = self.unnamed_stdin_forms(env, cwd)
+        cmd = 'python3 "$1" result rob/app 3'
+        for shell, form in forms:
+            with self.subTest(shell=shell, form=form):
+                text = f"Fixed, through {form} in {shell} ({os.urandom(4).hex()})."
+                r = self.in_shell(shell, self.HERE[form].format(cmd=cmd), str(SCRIPT), text, env=env, cwd=cwd)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(len([c for c in self.comments_on(3) if text in c["body"]["body"]]), 1,
+                                 "the result was not posted")
+        before = self.comments_on(3)
+        self.secret.write_text(f"Fixed, from a named file outside. {self.mark}")
+        for shell in sorted({s for s, _ in forms}):
+            with self.subTest(shell=shell, form="a named file outside"):
+                r = self.in_shell(shell, cmd + ' < "$2"', str(SCRIPT), str(self.secret), env=env, cwd=cwd)
+                self.stdin_refused(r, "result", shell)
+                self.assertEqual(self.comments_on(3), before)
+        self.assertEqual(self.holding(self.mark), [])
 
     def test_without_a_session_a_file_outside_is_read_as_before(self):
         # Passes before Task 5d too: the owner's own shell (no ISSUE_IT_SESSION, run from outside WORK) is unchanged.

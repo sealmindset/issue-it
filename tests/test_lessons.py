@@ -8,6 +8,9 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "support" / "scripts" / "lessons.py"
+ISSUE_PY = SCRIPT.parent / "issue.py"
+# How each form hands $2 to {cmd}'s stdin, written for `shell -c` (Task 5d review round 1, R4).
+HERE = {"a here-document": "{cmd} <<EOF\n$2\nEOF\n", "a here-string": '{cmd} <<< "$2"'}
 GOOD = {"repo": "rob/app", "issue": 4, "reported": "the export button does nothing",
         "was": "the export ran out of memory on big files", "fault": "code", "fix": "stream the export",
         "verified": "exported a 2 GB file and it downloaded", "plain": "Export failed on big files. It now streams.",
@@ -180,6 +183,122 @@ class Lessons(unittest.TestCase):
         r = self.add_from(outside, env, self.t)
         self.assertEqual(r.stdout.strip(), "L0001", r.stderr)
         self.assertIn(mark, (Path(self.t) / "lessons.jsonl").read_text())
+
+    # --- Task 5d review round 1 (brief section 7): R4, a here-document is the session's own text; R5, one rule ---
+
+    @staticmethod
+    def in_shell(shell, script, *args, env, cwd):
+        """script run by a real shell (`shell -c`; zsh with -f, so no startup file runs), args as $1, $2, ...: a
+        here-document or here-string then reaches the command's stdin exactly as that shell hands it over."""
+        flags = ["-f"] if os.path.basename(shell) == "zsh" else []
+        env = {k: v for k, v in env.items() if k not in ("BASH_ENV", "ENV")}
+        return subprocess.run([shell, *flags, "-c", script, "sh", *args], env=env, cwd=cwd, capture_output=True,
+                              text=True, timeout=60)
+
+    def unnamed_stdin_forms(self, env, cwd):
+        """[(shell, form)] for each shell here (/bin/sh, /bin/bash, /bin/zsh) and form (HERE) that hands the text over
+        as a regular file with no name left on disk (link count 0), as the reviewer saw with zsh 5.9 and /bin/bash
+        3.2. Asked of each shell, not assumed: a newer bash sends a short one through a pipe. On macOS, where sessions
+        are woken, at least one must; elsewhere the test skips without one."""
+        probe = 'python3 -c "import os, stat; s = os.fstat(0); print(int(stat.S_ISREG(s.st_mode)), s.st_nlink)"'
+        found = []
+        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
+            if not os.access(shell, os.X_OK):
+                continue
+            for form, script in HERE.items():
+                r = self.in_shell(shell, script.format(cmd=probe), "-", "probe", env=env, cwd=cwd)
+                if r.returncode == 0 and r.stdout.split() == ["1", "0"]:
+                    found.append((shell, form))
+        if not found:
+            self.assertNotEqual(os.uname().sysname, "Darwin", "no shell here hands a here-document over as an "
+                                                              "unnamed file: the test proves nothing")
+            self.skipTest("no shell here hands a here-document over as a regular file with no name")
+        return found
+
+    def session_copy(self):
+        """(a session's copy where issue.py puts them, the environment wake() gives the session)."""
+        copy = Path(self.t) / "work" / "rob__app" / "c1"
+        copy.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(copy)], check=True, capture_output=True)
+        return copy, {**self.env, "ISSUE_IT_SESSION": "t1", "ISSUE_IT_REPO": "rob/app"}
+
+    def test_add_in_a_session_takes_a_here_document_or_here_string_and_still_refuses_a_named_file_outside(self):
+        # Review round 1, Important 4: the shell hands a here-document or here-string over as a temporary file outside
+        # the copy with no name left (link count 0), so `lessons.py add <<EOF` was refused in every session. Such a
+        # file counts as a pipe; a named file outside is still refused.
+        self.stdin_platform()
+        copy, env = self.session_copy()
+        stored = Path(self.t) / "lessons.jsonl"
+        forms = self.unnamed_stdin_forms(env, copy)
+        for i, (shell, form) in enumerate(forms, 1):
+            with self.subTest(shell=shell, form=form):
+                plain = f"Export failed, said through {form} in {shell} ({os.urandom(4).hex()})."
+                r = self.in_shell(shell, HERE[form].format(cmd='python3 "$1" add'), str(SCRIPT),
+                                  json.dumps({**GOOD, "plain": plain}), env=env, cwd=copy)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, f"L{i:04d}"), r.stderr)
+                self.assertEqual(json.loads(stored.read_text().splitlines()[-1])["plain"], plain)
+        mark, outside = self.outside_lesson()
+        for shell in sorted({s for s, _ in forms}):
+            with self.subTest(shell=shell, form="a named file outside"):
+                r = self.in_shell(shell, 'python3 "$1" add < "$2"', str(SCRIPT), str(outside), env=env, cwd=copy)
+                lines = (r.stdout + r.stderr).strip().splitlines()
+                self.assertNotEqual(r.returncode, 0, lines)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertTrue(lines[0].startswith("refused: "), lines[0])
+                self.assertNotIn(mark, r.stdout + r.stderr)
+        self.assertNotIn(mark, stored.read_text() if stored.exists() else "")
+
+    def test_issue_py_and_lessons_py_decide_stdin_the_same_way(self):
+        # Review round 1, Minor 5 (brief section 7, R5): the stdin rule has two copies, issue.py's (read_stdin, which
+        # every issue.py command that reads stdin uses; check-text here, as it needs no GitHub) and lessons.py's (for
+        # add). Both are run on the same stdin in each case, and must make the same decision: the one expected.
+        self.stdin_platform()
+        copy, env = self.session_copy()
+        owner = {k: v for k, v in self.env.items() if k != "ISSUE_IT_SESSION"}     # the owner's own shell
+        _, outside = self.outside_lesson()
+        os.symlink(outside, copy / "link-out.issue-it.tmp")
+        inside = copy / "lesson.issue-it.tmp"
+        inside.write_text(json.dumps(GOOD))
+        text = json.dumps(GOOD)      # a lesson lessons.py stores, and plain words issue.py check-text passes
+        here = {}                    # form: the first shell here that hands it over as an unnamed file
+        for shell, form in self.unnamed_stdin_forms(env, copy):
+            here.setdefault(form, shell)
+        if os.uname().sysname == "Darwin":      # where sessions are woken: the brief's here-document case must run
+            self.assertIn("a here-document", here, "no shell here hands a here-document over as an unnamed file")
+
+        def by_file(path, e, cwd):
+            def run(argv):
+                with open(path, "rb") as f:
+                    return subprocess.run(argv, env=e, stdin=f, cwd=cwd, capture_output=True, text=True, timeout=60)
+            return run
+
+        def by_pipe(e, cwd):
+            return lambda argv: subprocess.run(argv, env=e, input=text, cwd=cwd, capture_output=True, text=True,
+                                               timeout=60)
+
+        def by_shell(form, e, cwd):     # $1 python3, $2 the text, $3 the script, $4 its command
+            return lambda argv: self.in_shell(here[form], HERE[form].format(cmd='"$1" "$3" "$4"'), argv[0], text,
+                                              argv[1], argv[2], env=e, cwd=cwd)
+
+        cases = [("a file outside the copy", by_file(outside, env, copy), "refused"),
+                 ("a link in the copy to a file outside", by_file(copy / "link-out.issue-it.tmp", env, copy),
+                  "refused"),
+                 ("a file inside the copy", by_file(inside, env, copy), "read"),
+                 ("a pipe", by_pipe(env, copy), "read"),
+                 *[(f"{form} ({here[form]})", by_shell(form, env, copy), "read") for form in HERE if form in here],
+                 ("no session: a file outside, from the owner's shell", by_file(outside, owner, self.t), "read")]
+
+        def decision(r):
+            lines = (r.stdout + r.stderr).strip().splitlines()
+            if r.returncode and len(lines) == 1 and lines[0].startswith("refused: ") and "pipe" in lines[0]:
+                return "refused"
+            return "read" if r.returncode == 0 else f"failed otherwise: {r.returncode} {lines}"
+
+        for why, run, want in cases:
+            with self.subTest(why):
+                said = (decision(run(["python3", str(ISSUE_PY), "check-text"])),
+                        decision(run(["python3", str(SCRIPT), "add"])))
+                self.assertEqual(said, (want, want), "(issue.py check-text, lessons.py add)")
 
     def test_unknown_command_refused(self):
         self.assertEqual(self.run_it("delete", "L0001").returncode, 1)
