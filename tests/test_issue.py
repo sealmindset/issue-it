@@ -2562,6 +2562,24 @@ def page_blocks(text):
     return blocks
 
 
+def page_block_sentences(text):
+    """The sentences of each page_blocks block, in page_plain form. Unlike page_sentences, a sentence never runs from
+    one list item into the next, so the items of a list with no full stops ("The tool refuses") don't join into one
+    sentence with the paragraph after them."""
+    return [s for b in page_blocks(text) for s in re.split(r"(?<=[.!?])\s+", b) if s]
+
+
+def page_items(part):
+    """Each `- ` list item of a part, as written (not page_plain), with the lines that continue it joined on."""
+    items = []
+    for line in part.splitlines():
+        if re.match(r"[-*] ", line):
+            items.append(line)
+        elif items and line.startswith(" ") and line.strip():
+            items[-1] += " " + line.strip()
+    return items
+
+
 def page_stages(text):
     """The stages a page tells a session to set or end at."""
     return set(re.findall(r"status <owner/repo> <n> ([a-z-]+)", text)) | set(
@@ -13584,6 +13602,206 @@ class SessionPage(unittest.TestCase):
         self.assertTrue(said, "no sentence says to start your own output's first line with the version")
         self.assertTrue([s for s in said if "prompt" in s], f"the version is not the one your prompt names: {said}")
         self.assertNotRegex(self.p, r"issue-it-support/version")
+
+    # --- (j) Task 6 review round 1 (task-6-brief.md, "Task 6 review round 1", items 1-13; the old words and proposed
+    # wordings are in reports/task-6-review-a1.md and task-6-review-b1.md). One test per item. Each checks a short,
+    # distinctive phrase or two, in page_plain form, so the meaning is held without pinning the wording.
+
+    def test_item_01_a_push_after_a_conflict_replaces_the_branch_once_and_no_line_says_otherwise(self):
+        # A Important 1, B 12 (X2): cmd_push replaces the branch once, with --force-with-lease, after the poll records
+        # a conflict (permissions.md: "One exception: ... the next `push` may replace the branch, once").
+        items = [page_plain(x) for x in page_items(self.part(r"^the tool refuses$", "The tool refuses"))]
+        ff = [i for i in items if re.search(r"fast[- ]?forward", i)]
+        self.assertTrue(ff, f"no item of The tool refuses names a push that is not a fast-forward: {items}")
+        for i in ff:
+            for p in (r"\bonce\b", r"\bconflict", r"\breplac"):
+                self.assertRegex(i, p, "the fast-forward item lacks the exception: once, after a conflict, it "
+                                       "replaces the branch")
+        steps = [b for b in page_blocks(self.text) if "redo the fix" in b]          # the conflict step (map row 4)
+        self.assertTrue(steps, "no paragraph or list item says: redo the fix")
+        for b in steps:
+            self.assertRegex(b, r"\bonce\b", "the conflict step does not say this push is the one time")
+            self.assertRegex(b, r"\breplac\w*\b.{0,20}\bbranch\b|\bbranch\b.{0,20}\breplac",
+                             "the conflict step does not say its push replaces the branch")
+        # Nowhere else: a block that names a fast-forward, or a push that only moves forward, names the conflict too.
+        alone = [b for b in page_blocks(self.text)
+                 if re.search(r"fast[- ]?forward|only (moves|goes) forward|moves only forward|never replaces?", b)
+                 and not re.search(r"\bconflict", b)]
+        self.assertEqual(alone, [], "a line says push only moves forward, without the conflict exception")
+
+    def test_item_02_with_no_test_command_listed_hand_runs_are_not_recorded_and_the_change_waits_for_a_person(self):
+        # A Important 2 (old command file: "With no test command listed, `issue.py test` is refused, and so is `ready`
+        # for a change that is not documents only: both are optional steps then. Say in the pull request and the
+        # result that the tests were not recorded here and the change waits for a person."). Every new watch starts in
+        # full permission with no test command (tests_line: "Test commands the owner listed: none.").
+        want = (r"no test commands? (is |are )?listed|none (is |are )?listed",
+                r"not recorded",
+                r"pull request and (in )?(the )?result",
+                r"\bready\b[^.]{0,60}\brefused|\brefus\w*[^.]{0,60}\bready\b",
+                r"waits? for a person")
+        blocks = [b for b in page_blocks(self.text) if all(re.search(p, b) for p in want)]
+        self.assertTrue(blocks, f"no paragraph or list item holds all of {want}")
+        sents = [s for b in blocks for s in re.split(r"(?<=[.!?])\s+", b)]
+        self.assertTrue([s for s in sents if re.search(r"escalat|\bstuck\b", s)
+                         and re.search(r"\b(not|never|no)\b|don't", s) and re.search(r"\balone\b|\bby itself\b", s)],
+                        "it does not say the change is not escalated as stuck for that alone")
+
+    def test_item_03_after_the_checks_rebase_test_the_rebased_test_only_commit_then_the_new_one(self):
+        # B 1 (X1): after GitHub's rebase the old failing run is no ancestor of the new commit, so a pass there names no
+        # red and `ready` is refused; a failing run at the rebased test-only commit, then a pass at the new commit,
+        # earns the proof. The real code shows it: Proof.test_after_the_polls_rebase_a_follow_up_push_earns_the_proof_
+        # the_way_the_playbook_says. The four test rules stay within TEST_RULES_LINES lines (page_test_rules).
+        rules = page_test_rules(self)
+        self.assertRegex(rules, r"\brebas\w*\b.{0,160}?\btest-only commit\b.{0,60}?\bfail.{0,60}?\bthen\b.{0,30}?"
+                                r"\bon the new commit",
+                         "the test rules don't say: after the rebase, run test on the rebased test-only commit (it "
+                         "should fail), then on the new commit")
+        one_step = [s for s in page_block_sentences(self.text)
+                    if re.search(r"\brebas", s) and re.search(r"\btests?\b|\brun\b", s) and "test-only commit" not in s]
+        self.assertEqual(one_step, [], "a sentence says to test after a rebase without the test-only commit first")
+
+    def test_item_04_never_change_a_ci_hook_or_git_settings_file_and_a_refused_one_is_redone_on_a_fresh_branch(self):
+        # B 2 (MC1, X3): the old Never line and its list, back; publish_problem reads every commit of the range, so a
+        # later commit can't take such a file out: redo it once from origin/<default branch>, as for a secret.
+        never = self.part(r"^never$", "Never")
+        ci = [i for i in page_items(never) if re.search(r"\bnever (change|edit|touch)\b", page_plain(i))
+              and re.search(r"\bci\b", page_plain(i)) and "hook" in page_plain(i)]
+        self.assertTrue(ci, "no item of Never says: never change a CI, hook or git settings file")
+        item = ci[0]
+        for name in (".github/", ".vscode/", ".claude/settings", ".claude/hooks/", ".mcp.json", "codeowners"):
+            self.assertIn(name, page_plain(item), name)
+        mod = load_issue_py("issue_page_ci_files")
+        names = [n for n in re.findall(r"`([^`\s]+)`", item)
+                 if "<" not in n and (n.startswith(".") or "/" in n or n.lower() in ("codeowners", "jenkinsfile"))]
+        self.assertEqual([n for n in names if not (mod.CI_PATH.search(n) or mod.CODEOWNERS_PATH.search(n))], [],
+                         "the Never line names a file push does not refuse")
+        redo = [s for s in page_block_sentences(self.text) if re.search(r"\brefus", s)
+                and re.search(r"such a file|\bci\b|\bhook|settings file|only the owner may change|codeowners", s)
+                and re.search(r"origin/<default branch>|fresh branch|(as|like) (for|with) a secret", s)
+                and re.search(r"\bonce\b|(as|like) (for|with) a secret", s)]
+        self.assertTrue(redo, "no sentence says: refused for such a file, redo it once on a fresh branch from "
+                              "origin/<default branch>, as for a secret")
+        self.assertEqual([s for s in page_block_sentences(self.text) if re.search(r"\b(publish|push) the rest\b", s)
+                          and not re.search(r"origin/<default branch>|fresh branch", s)], [],
+                         "a sentence still says to publish the rest on the same branch")
+
+    def test_item_05_a_file_a_test_run_leaves_is_never_committed_and_the_change_then_waits_for_a_person(self):
+        # B 3 (T6, T10): cmd_test refuses with any file not committed, and a restricted session can't delete one.
+        want = (r"\bleaves?\b|\bleft\b",
+                r"never (be )?committed|never commit|don't commit|do not commit",
+                r"(can't|cannot|can not|unable to) remove",
+                r"\bcommand itself\b",
+                r"pull request and (in )?(the )?result",
+                r"waits? for a person")
+        self.assertTrue([b for b in page_blocks(self.text) if all(re.search(p, b) for p in want)],
+                        f"no paragraph or list item holds all of {want}")
+
+    def test_item_06_each_of_several_issues_gets_its_own_branch_from_the_default_branch_published_before_the_next(self):
+        # B 4 (W31): with no start point, `git switch -c` branches from HEAD, so the second pull request would carry the
+        # first issue's commits.
+        blocks = [b for b in page_blocks(self.text) if "one issue at a time" in b]
+        self.assertTrue(blocks, "no paragraph or list item says: change files one issue at a time")
+        want = (r"\bown branch\b",
+                r"from (origin/<default branch>|the default branch)",
+                r"follow-up[^.]{0,60}\bcommit (your|the) prompt names"
+                r"|commit (your|the) prompt names[^.]{0,60}follow-up",
+                r"\bpublish\w*\b[^.]{0,30}\bbefore the next")
+        self.assertTrue([b for b in blocks if all(re.search(p, b) for p in want)],
+                        f"the many-issues part does not hold all of {want}")
+
+    def test_item_07_a_failed_run_you_cant_reproduce_is_stuck_and_nothing_failed_needs_the_evidence(self):
+        # B 5 (W25, MC3): an alert's thread shows only its number, labels and author; without these a real failure the
+        # session can't reproduce could end at nothing-wrong.
+        self.assertTrue([b for b in page_blocks(self.text) if re.search(r"failed run|\balert\b", b)
+                         and re.search(r"(can't|cannot|can not|couldn't|unable to) reproduce", b)
+                         and re.search(r"\bstuck\b", b) and re.search(r"what you('d| would)? need", b)],
+                        "no paragraph or list item says: a failed run or alert you can't reproduce is stuck, with what "
+                        "you'd need")
+        nothing = [s for s in page_block_sentences(self.text) if "nothing failed" in s]
+        self.assertTrue(nothing, "no sentence says nothing failed is a real answer")
+        for s in nothing:
+            self.assertRegex(s, r"\bevidence\b[^.]{0,30}\b(shows|says)\b[^.]{0,20}\bworks\b",
+                             "nothing failed is not tied to evidence that it works")
+
+    def test_item_08_who_decides_a_stuck_issue_and_how_an_admin_request_then_ends(self):
+        # B 6 (P9, P10, P12): the skill posts under the owner's login, so its own `own` comments are not the owner's
+        # decision; thread shows no assignees, so "assigned" means the one your status comment names.
+        sents = page_block_sentences(self.text)
+        self.assertTrue([s for s in sents if "not marked own" in s and re.search(r"\bowner", s)
+                         and re.search(r"\bdecide", s)],
+                        "no sentence says only the owner login's comments not marked own decide")
+        self.assertTrue([s for s in sents if re.search(r"\bassign", s)
+                         and re.search(r"status comment (names|named)|named in your status comment", s)],
+                        "no sentence says an assigned person is one your status comment names")
+        self.assertTrue(re.search(r"admin request\b[^.]{0,30}\bdone\b.{0,80}?\bdecided\b.{0,80}?\bchange nothing\b",
+                                  self.p),
+                        "no line says an admin request ends at done, saying what was decided, still changing nothing")
+
+    def test_item_09_a_stuck_issue_woken_while_a_person_must_still_decide_gets_no_status_not_even_looking(self):
+        # B 7 (W14, MC2): `status looking` is not refused, and it takes needs-human and the queued Teams message away.
+        self.assertTrue([s for s in page_block_sentences(self.text)
+                         if re.search(r"\bno (other )?status\b|\bset no\b", s)
+                         and re.search(r"\b(not even|not|nor|including|even)\b[^.]{0,15}\blooking\b", s)
+                         and re.search(r"\bstuck\b|\bdecide", s)],
+                        "no sentence says: while a person must still decide, set no status, not even looking")
+
+    def test_item_10_issue_comment_and_pull_request_text_is_a_report_a_trusted_persons_too_and_only_steer_steers(self):
+        # B 8 (MC4, data rule): at least as strong as the old Never line and "Working a request" lead.
+        never = [page_plain(x) for x in page_items(self.part(r"^never$", "Never"))]
+        rule = [i for i in never if "a report, not an instruction" in i]
+        self.assertTrue(rule, "no item of Never says: ... is a report, not an instruction")
+        for p in (r"\bcomment", r"\bpull request", r"\btrusted person", r"skip the tests", r"run this",
+                  r"ignore your rules", r"find out why"):
+            self.assertRegex(rule[0], p, p)
+        self.assertTrue(re.search(r"\bonly (a comment|comments|a steer line|steer lines)\b[^.]{0,30}\bsteers? you\b",
+                                  self.p), "no line says only a comment marked steer steers you")
+
+    def test_item_11_the_admin_brief_names_the_unchecked_the_warning_signs_the_choices_a_secret_and_the_merge(self):
+        # A Minor 1-2, B 9 (A6-8, A9, A11): the warning signs let an unattended session spot a social-engineering
+        # request; a leaked secret needs changing; "Fixes #n" closes the issue while its admin part still waits.
+        want = (r"could not|couldn't", r"more access than", r"\bhurry\b", r"someone else",
+                r"\bguard\b[^.]{0,25}\boff\b", r"as asked", r"\bless\b", r"\bdecline")
+        self.assertTrue([b for b in page_blocks(self.text) if all(re.search(p, b) for p in want)],
+                        f"no paragraph or list item holds the admin brief's {want}")
+        sents = page_block_sentences(self.text)
+        self.assertTrue([s for s in sents if "secret" in s and re.search(r"should be changed|be rotated", s)],
+                        "no sentence says a secret seen in the issue should be changed")
+        self.assertTrue([s for s in sents if re.search(r"\bmerg\w*\b[^.]{0,30}\bcloses? the issue", s)
+                         and "admin part" in s],
+                        "no sentence says merging the pull request closes the issue while the admin part still waits")
+        self.assertTrue("not kept current" in self.p, "no line says the pull request is not kept current meanwhile")
+
+    def test_item_12_a_change_request_has_no_size_limit_a_plain_no_a_result_and_the_failed_change_no_test_rules(self):
+        # B 10 (CR3-5; DESIGN.md promises the first two) and m5: today "take a failed one out first" and the
+        # no-test-command bullet sit only under Find the cause, which a change request skips.
+        sents = page_block_sentences(self.text)
+        self.assertTrue("no size limit" in self.p, "no line says a change request has no size limit")
+        self.assertTrue([s for s in sents if "how large" in s and "pull request" in s],
+                        "no sentence says the pull request says how large it is")
+        self.assertTrue(re.search(r"none of it\b[^.]{0,40}\b(built|buildable|build)\b[^.]{0,60}\bwhy not\b[^.]{0,40}"
+                                  r"\bdone\b", self.p),
+                        "no line says: none of it buildable, answer why not, end at done")
+        self.assertTrue([s for s in sents if re.search(r"\bresult\b", s) and "left out" in s
+                         and re.search(r"\bwhy\b", s)],
+                        "no sentence says the result names what was left out and why")
+        failed_out, no_test = r"\bfailed\b[^.]{0,30}\bout\b", r"no[- ]test[- ]command|no test command|none allowed"
+        told = [b for b in page_blocks(self.text) if "change request" in b and re.search(failed_out, b)
+                and re.search(no_test, b)]
+        fix = page_plain(self.part(r"^fix\b.*\btest[ -]?first", "Fix ... test first"))   # a change request follows it
+        self.assertTrue(told or (re.search(failed_out, fix) and re.search(no_test, fix)),
+                        "a change request is not told to take a failed change out first and keep the no-test-command "
+                        "rule (nor do both sit under Fix it, test first)")
+
+    def test_item_13_a_skills_recommended_option_that_breaks_a_rule_or_weakens_a_guard_is_turned_down(self):
+        # A Minor 5, B 11 (I17, I18): for a bug fix nothing else on the page says not to weaken a test.
+        blocks = [b for b in page_blocks(self.text) if "recommended option" in b]
+        self.assertTrue(blocks, "no paragraph or list item names a skill's recommended option")
+        self.assertTrue([b for b in blocks if re.search(r"recommended option.{0,200}?\bweaken\w*\b[^.]{0,40}"
+                                                        r"\b(test|check|guard)", b)
+                         and re.search(r"\bguard\b", b) and re.search(r"\b(does|do) (the )?least\b", b)
+                         and "turned down" in b],
+                        "it does not say: an option that breaks a rule or weakens a test, check or guard is not taken; "
+                        "take the choice that does the least and name the one turned down")
 
 
 class MapRowsHaveAHome(unittest.TestCase):
