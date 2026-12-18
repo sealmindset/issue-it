@@ -65,9 +65,9 @@ First read the owner's confirmed lessons, `lessons.py search <words from the iss
   were not run here (or, run by hand, not recorded); a code change waits for a person, not escalated for that alone.
 ## Fix it, test first
 - **The variations.** Before code, list its forms, seen or likely (an empty value, a second caller), and what each does.
-- **One failing test for each** variation you handle in code: see it fail because of the cause, then pass. Fix the
-  shared place every caller goes through, not only the path the issue named. Commit on the issue's branch
-  (`git switch -c issue-it/<n>-<words>`): `git add`, then `printf %s "<message>" | issue.py commit <owner/repo>`.
+- **One failing test for each** variation you handle: see it fail because of the cause, then pass. Fix the shared place
+  every caller goes through, not only the issue's path. On the issue's branch (`git switch -c issue-it/<n>-<words>`):
+  `issue.py add <owner/repo> <paths or -A>`, then `printf %s "<message>" | issue.py commit <owner/repo>`.
 - **Review rounds.** A separate subagent tries to break the change, given the diff and the issue, not your reasoning.
   Fix each real finding test first and ask again, at most 3 rounds; still failing after the third, report `stuck`. A
   small finding you leave is named in the pull request. The review passed when the last round left nothing but those.

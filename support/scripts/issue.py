@@ -32,6 +32,9 @@ Stdlib only. Talks to GitHub only through the `gh` CLI (`gh api`, argument lists
   issue.py result <owner/repo> <n>                 post the result (text on stdin)
   issue.py escalate <owner/repo> <n>               hand it to a person: post the brief (stdin), label needs-human,
                                                    assign escalate_to, stage stuck, queue a Teams message
+  issue.py add <owner/repo> <paths or -A>          stage in the session copy, from its top folder; takes only -A,
+                                                   --all, -u, --update, -- and paths inside the copy (git's stdin
+                                                   closed)
   issue.py commit <owner/repo>                     commit what is staged, message on stdin (session copy only)
   issue.py diff <owner/repo> [<git diff arguments>]
                                                    git diff in the session copy, from its top folder; takes only
@@ -1230,24 +1233,27 @@ def ours(sess):
     return start is not None and proc_start(sess["pid"]) == start
 
 
-# git in restricted mode: only these. Committing and publishing go through issue.py (commit, push, pr), and so does
-# a diff (issue.py diff): raw git diff printed any file the owner can read (`--no-index`, or two paths one of which is
-# outside the copy: git then turns to no-index by itself), so it is on no allow list and is denied below.
-GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "log", "show", "rev-parse", "add")
+# git in restricted mode: only these. Committing and publishing go through issue.py (commit, push, pr), and so do
+# a diff (issue.py diff) and staging (issue.py add): raw git diff printed any file the owner can read (`--no-index`,
+# or two paths one of which is outside the copy: git then turns to no-index by itself), and raw git add read stdin in
+# its interactive modes (-p, -i, in any spelling or bundle), so `git add -p < <file>` printed the file's lines. Both
+# are on no allow list and are denied below.
+GIT_ALLOW = [f"Bash(git {c}{tail})" for c in ("status", "log", "show", "rev-parse")
              for tail in ("", " *")] \
     + ["Bash(git branch)", "Bash(git branch --show-current)", "Bash(git switch -c issue-it/*)",
        "Bash(git checkout -b issue-it/*)", "Bash(git fetch origin)"]
-# Denies win over allows (checked live): these are refused even where an allow prefix matches. The last six keep git
+# Denies win over allows (checked live): these are refused even where an allow prefix matches. The last eight keep git
 # from reading a file outside the copy: raw git diff (above), --no-index, --pathspec* (git add prints the lines of a
 # --pathspec-from-file in its errors, and takes any unique abbreviation of it: --pathspec-from=, --pathspec-fr=),
-# --parseopt (git rev-parse --parseopt -- -h prints stdin's lines before a lone --) and --stdin (git log and rev-list
-# read revisions from it; a redirect would print a file's first line).
+# --parseopt (git rev-parse --parseopt -- -h prints stdin's lines before a lone --), --stdin (git log and rev-list
+# read revisions from it; a redirect would print a file's first line) and raw git add (above: no deny pattern holds
+# every spelling of -p and -i, --patc, --intera, -Ap, -vp, so all of it).
 GIT_DENY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)", "Bash(git remote)",
             "Bash(git remote *)", "Bash(git push)", "Bash(git push *)", "Bash(git commit)", "Bash(git commit *)",
             "Bash(git branch -d *)", "Bash(git branch -D *)", "Bash(git branch --delete *)",
             "Bash(git * --output*)", "Bash(git * --upload-pack*)", "Bash(git * --receive-pack*)", "Bash(git * --exec*)",
             "Bash(git diff)", "Bash(git diff *)", "Bash(git * --no-index*)", "Bash(git * --pathspec*)",
-            "Bash(git * --parseopt*)", "Bash(git * --stdin*)"]
+            "Bash(git * --parseopt*)", "Bash(git * --stdin*)", "Bash(git add)", "Bash(git add *)"]
 # A restricted session's file tools stay out of git's own folders: a forged refs/remotes/origin/<default> would
 # empty every push check's range, and .git/config can name a command that git status or git diff then starts.
 # One Edit rule covers Edit and Write. On the command line, /x is read from the session's folder (the copy), and a
@@ -1265,7 +1271,8 @@ GIT_DIR_DENY = ["Edit(/.git)",          # the copy's own .git itself
 ISSUE_ALLOW = ("thread {r} *", "status {r} *", "ask {r} *", "result {r} *", "escalate {r} *", "commit {r}",
                "push {r} *", "pr {r} *", "lowrisk {r} *", "check-text", "problem list",
                "test {r} *",     # runs only the set test commands, already allowed on their own (none: refused)
-               "diff {r}", "diff {r} *")     # git diff, in place of raw git diff (GIT_ALLOW)
+               "diff {r}", "diff {r} *",     # git diff, in place of raw git diff (GIT_ALLOW)
+               "add {r}", "add {r} *")       # git add, in place of raw git add (GIT_ALLOW)
 LESSONS_ALLOW = ("search *", "add")
 SESSION_TOOLS = "Read,Edit,Write,Glob,Grep,Agent,Bash"
 
@@ -2849,31 +2856,48 @@ DIFF_OPTION_FORMS = re.compile(r"-U[0-9]+|--unified=[0-9]+|--word-diff=(?:plain|
                                r"|--color=(?:never|always|auto)|--diff-filter=[A-Za-z]+")
 
 
-def diff_refusal(args, top):
-    """Why issue.py diff refuses args, run from the copy's top folder top (resolved), or None. An argument that starts
-    with - passes only when DIFF_OPTIONS or DIFF_OPTION_FORMS names it exactly, anywhere. Every other argument, and
-    every argument after --, is a revision or a path, and is refused when it is absolute, starts with ~, has a ..
-    part (a part exactly .. once split on /: src/../x, ./..; main...HEAD and HEAD~1.. have none), or names a path that
-    works out outside top with links followed (a link in the copy pointing outside, or a path through one). With no
-    .. part and nothing absolute, no name reaches outside the copy, so git never turns to no-index by itself. A
-    revision that names no such path (HEAD~1, origin/main...<commit>) and a path inside the copy pass."""
-    def outside(a):
-        if a.startswith(("/", "~")) or ".." in a.split("/"):
-            return True
-        try:
-            return not (top / a).resolve().is_relative_to(top)
-        except (OSError, RuntimeError, ValueError):
-            return True
+def path_outside(a, top):
+    """True when the argument a, read as a path from the copy's top folder top (resolved), could reach outside the
+    copy: it is absolute, starts with ~, has a .. part (a part exactly .. once split on /: src/../x, ./..; main...HEAD
+    and HEAD~1.. have none), or works out outside top with links followed (a link in the copy pointing outside, or a
+    path through one). With no .. part and nothing absolute, no name reaches outside the copy. issue.py diff and
+    issue.py add both judge their arguments by it (args_refusal)."""
+    if a.startswith(("/", "~")) or ".." in a.split("/"):
+        return True
+    try:
+        return not (top / a).resolve().is_relative_to(top)
+    except (OSError, RuntimeError, ValueError):
+        return True
 
+
+def args_refusal(args, top, options, forms=None):
+    """The first of args that issue.py diff or add refuses, run from the copy's top folder top (resolved), as
+    ("option", a) or ("path", a); None when every one passes. An argument that starts with - passes only when options
+    names it exactly, or forms (a pattern, fullmatch) does, wherever it stands, after -- too: anything else is
+    refused, so nothing has to be listed as bad (git's abbreviations of a long option, a bundle of short ones,
+    --end-of-options). Every other argument, and every argument after --, is a revision or a path, and is refused
+    when path_outside says it could reach outside the copy; a revision that names no such path (HEAD~1,
+    origin/main...<commit>) and a path inside the copy pass."""
     paths = False
     for a in args:
-        if a.startswith("-") and a not in DIFF_OPTIONS and not DIFF_OPTION_FORMS.fullmatch(a):
-            return (f"refused: issue.py diff takes only the options on its list (--stat, --name-only, --cached, -U<n>, "
-                    f"-w, ...), not {a!r}: it reads only the copy, and starts no other program")
-        if (paths or not a.startswith("-")) and outside(a):
-            return (f"refused: issue.py diff reads only inside the copy, and {a!r} is absolute, starts with ~, has a "
-                    f".. part or leads outside it")
+        if a.startswith("-") and a not in options and not (forms and forms.fullmatch(a)):
+            return "option", a
+        if (paths or not a.startswith("-")) and path_outside(a, top):
+            return "path", a
         paths = paths or a == "--"
+    return None
+
+
+def diff_refusal(args, top):
+    """Why issue.py diff refuses args, run from the copy's top folder top (resolved), or None: args_refusal with
+    DIFF_OPTIONS and DIFF_OPTION_FORMS. With no .. part and nothing absolute, git never turns to no-index by itself."""
+    bad = args_refusal(args, top, DIFF_OPTIONS, DIFF_OPTION_FORMS)
+    if bad and bad[0] == "option":
+        return (f"refused: issue.py diff takes only the options on its list (--stat, --name-only, --cached, -U<n>, "
+                f"-w, ...), not {bad[1]!r}: it reads only the copy, and starts no other program")
+    if bad:
+        return (f"refused: issue.py diff reads only inside the copy, and {bad[1]!r} is absolute, starts with ~, has a "
+                f".. part or leads outside it")
     return None
 
 
@@ -2891,6 +2915,47 @@ def cmd_diff(repo, args):
         raise Refused(why)
     return subprocess.run(["git", *SAFE_GIT, "--no-pager", "diff", "--no-ext-diff", "--no-textconv", *args],
                           stdin=subprocess.DEVNULL).returncode
+
+
+# The only options issue.py add passes to git: they stage every change (-A, --all) or every change to a tracked file
+# (-u, --update), and none asks a question, opens an editor or forces. Anything else that starts with - is refused:
+# -p and -i (git reads its answers from stdin, so a redirect printed a file outside the copy: --patc, --intera, -Ap,
+# -vp in any spelling), -e (an editor), -f, -N, --chmod, --pathspec-from-file, a bundle (-Au), git's abbreviation of
+# a long option (--al) and --end-of-options.
+ADD_OPTIONS = frozenset(("-A", "--all", "-u", "--update", "--"))
+
+
+def add_refusal(args, top):
+    """Why issue.py add refuses args, run from the copy's top folder top (resolved), or None: args_refusal with
+    ADD_OPTIONS, so a path gets issue.py diff's check (path_outside)."""
+    bad = args_refusal(args, top, ADD_OPTIONS)
+    if bad and bad[0] == "option":
+        return (f"refused: issue.py add takes only -A, --all, -u, --update and --, not {bad[1]!r}: it stages without "
+                f"asking, reading stdin, opening an editor or forcing")
+    if bad:
+        return (f"refused: issue.py add stages only inside the copy, and {bad[1]!r} is absolute, starts with ~, has a "
+                f".. part or leads outside it")
+    return None
+
+
+def cmd_add(repo, args):
+    """git add in the session copy: how a restricted session stages, since raw git add read stdin in its interactive
+    modes (-p, -i, in any spelling or bundle) and so printed a file redirected into it (GIT_ALLOW). Only from the copy's
+    top folder (in_copy), and only the options and paths add_refusal lets through, both checked before git starts.
+    With no arguments it stages nothing and says to name paths or -A. Then git with SAFE_GIT and add, its stdin closed
+    and GIT_EDITOR=true (nothing listed asks or edits; belt and braces), its output straight through; exits with
+    git's code. It reads no stdin itself."""
+    check_scope(repo)
+    watched(config(), repo)
+    in_copy(repo)
+    if not args:
+        raise Refused("refused: issue.py add stages nothing without arguments: name the paths to stage, or -A for "
+                      "every change")
+    why = add_refusal(args, Path.cwd().resolve())
+    if why:
+        raise Refused(why)
+    return subprocess.run(["git", *SAFE_GIT, "add", *args], stdin=subprocess.DEVNULL,
+                          env=dict(os.environ, GIT_EDITOR="true")).returncode
 
 
 def copy_top(repo):
@@ -3830,10 +3895,10 @@ def main(argv):
             return usage()
         remote, a = a[i + 1], a[:i] + a[i + 2:]
     # set's test commands are quoted whole ("pytest -q"), so only a bare word starting with a dash is a flag.
-    # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name. diff's words after
-    # the repo are git diff's, each judged by diff_refusal.
-    flags = [] if cmd in ("push", "pr", "diff") else [x for x in a if x.startswith("-")]
-    pos = a if cmd in ("push", "pr", "diff") else [x for x in a if not x.startswith("-")]
+    # push and pr take no flags: every word is an argument, so a "-f" is judged as a branch name. diff's and add's
+    # words after the repo are git diff's and git add's, each judged by diff_refusal or add_refusal.
+    flags = [] if cmd in ("push", "pr", "diff", "add") else [x for x in a if x.startswith("-")]
+    pos = a if cmd in ("push", "pr", "diff", "add") else [x for x in a if not x.startswith("-")]
     allowed = {"poll": {"--dry-run", "--rehearse"}, "watch": {"--trust-owner", "--no-trust-owner"},
                "set": {"--i-understand"}}.get(cmd, set())
     if not cmd or any(f not in allowed for f in flags) or len(flags) > 1:
@@ -3900,6 +3965,8 @@ def main(argv):
             return cmd_commit(repo_arg())
         if cmd == "diff" and rest:
             return cmd_diff(repo_arg(), rest[1:])
+        if cmd == "add" and rest:
+            return cmd_add(repo_arg(), rest[1:])
         if cmd == "test" and len(rest) == 2:
             return cmd_test(repo_arg(), num(1))
         if cmd == "push" and len(rest) == 3:
