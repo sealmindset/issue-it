@@ -13816,6 +13816,22 @@ class SessionPage(unittest.TestCase):
         self.assertIn("issue.py thread <owner/repo>", self.p,
                       "the page does not show issue.py thread's arguments")
 
+    def test_adversarial_1_a_follow_up_or_redo_ends_at_fix_ready(self):
+        # Task 6 adversarial round 1 fix (reports/task-6-adversarial-1.md finding 1): after a follow-up push (a
+        # review comment or a failed check on the open pull request) and after a conflict redo, the session must run
+        # `issue.py status <owner/repo> <n> fix-ready "<link>"` (a redo says it was redone); `pr` is refused once an
+        # issue already has a pull request, so only this keeps it from staying at cause-found or looking while the
+        # pull request is open. Accepted sections, where the brief says this belongs: "Sort" (the follow-up /
+        # conflict bullet) and "Publish and open the pull request". Checking only these two keeps the test from
+        # passing on "Report back" (which already says `fix-ready` is the final stage, with no `issue.py status`
+        # command next to it) or "The tool refuses" (which never names `fix-ready` at all).
+        sort = self.part(r"^sort\b", "Sort") or ""
+        publish = self.part(r"^publish\b.*\bpull request", "Publish and open the pull request") or ""
+        accepted = page_plain(sort + "\n" + publish)
+        self.assertIn("issue.py status <owner/repo> <n> fix-ready", accepted,
+                      "neither Sort's follow-up/conflict text nor Publish and open the pull request names "
+                      "issue.py status <owner/repo> <n> fix-ready")
+
 
 class MapRowsHaveAHome(unittest.TestCase):
     """Task 6: SessionPage's lists give every row of the map (docs/plans/close-the-gaps.md, "Rule by rule") exactly one
