@@ -13101,7 +13101,9 @@ class NoBareRepoEscape(Base):
     @classmethod
     def git_starts(cls, src):
         """Python source src read as a syntax tree, so line breaks and layout don't matter. Returns (sites, problems).
-        What it checks is only what is written out in the source:
+        What it checks is only what is written out in the source. A string written as bytes (b"git") is read as the
+        text it holds, as a process start reads it, and git's program name is compared in any letter case: this
+        Mac's disk ignores case, so "GIT" and "/usr/bin/Git" run git.
         sites: (line, function) of every list or tuple whose first item is git ("git", or a path ending in /git),
         wherever it is written (handed to subprocess.run, Popen, check_output and the like, or built first).
         problems: (line, function, what) for
@@ -13111,11 +13113,11 @@ class NoBareRepoEscape(Base):
           safe.bareRepository in any letter case (git's keys ignore case), the value "explicit" exactly (git refuses
           "EXPLICIT");
         - any other string that is exactly git or a path ending in /git (a name for it, a which, an exec's program),
-          outside such a list;
-        - a shell string that runs git (the word git at its start or after a space, ; & | ( or /), handed to a call
-          named like a process start (STARTERS, exec*, spawn*, posix_spawn*): as one of its arguments or its args=,
-          or as an item of a list or tuple written right there whose first item is not git (["sh", "-c", "git
-          status"]).
+          anywhere but as the first item of such a list;
+        - a shell string that runs git (the word git, in any letter case, at its start or after a space, ; & | ( or
+          /, with a space or the end of the string right after it), handed to a call named like a process start
+          (STARTERS, exec*, spawn*, posix_spawn*): as one of its arguments or its args=, or as an item of a list or
+          tuple written right there whose first item is not git (["sh", "-c", "git status"]).
         Not seen: a shell list built first and handed over later by a name, a command put together at run time, and
         git started some other way the source does not spell out.
         function: the module-level function around it ("class <name>" in a class, "" at module level). The one
@@ -13133,10 +13135,12 @@ class NoBareRepoEscape(Base):
             return f"class {n.name}" if isinstance(n, ast.ClassDef) else ""
 
         def text(n):
+            if isinstance(n, ast.Constant) and isinstance(n.value, bytes):
+                return n.value.decode("utf-8", "surrogateescape")
             return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
 
         def is_git(n):
-            return text(n) is not None and text(n).rsplit("/", 1)[-1] == "git"
+            return text(n) is not None and text(n).rsplit("/", 1)[-1].lower() == "git"
 
         def is_safe_pair(nodes):
             flag, setting = cls.SAFE_ARGS
@@ -13151,7 +13155,7 @@ class NoBareRepoEscape(Base):
             s = text(n)
             if isinstance(n, ast.JoinedStr):
                 s = "".join(text(v) or "{}" for v in n.values)
-            return bool(s) and re.search(r"(^|[\s;&|(/])git(\s|$)", s) is not None
+            return bool(s) and re.search(r"(?i)(^|[\s;&|(/])git(\s|$)", s) is not None
 
         safe = {t.id for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, (ast.Tuple, ast.List))
                 and is_safe_pair(n.value.elts) for t in n.targets if isinstance(t, ast.Name)}
@@ -13198,9 +13202,12 @@ class NoBareRepoEscape(Base):
         check_output, as a tuple, by a path, with the -c later or a different -c, built first, under another name, in a
         shell string or an exec, and in a function that is not the module-level remote_url. Round 2b: it finds -C in
         place of -c (written out or by a name), the value in capitals, and a shell given as a list (["sh", "-c",
-        "git ..."], a tuple, an f-string, args=, an exec's list). It passes *SAFE_GIT (or another name for the same two
-        strings, or the two strings written out, the key in any letter case) right after git, remote_url's own call,
-        a git list whose own arguments hold the word git, and git named only in a message or in no process start."""
+        "git ..."], a tuple, an f-string, args=, an exec's list). Adversarial round 3: it finds git's program name in
+        capitals or mixed case, and written as bytes (b"git", b"/usr/bin/git", a bytes shell string or shell list).
+        It passes *SAFE_GIT (or another name for the same two strings, or the two strings written out, the key in any
+        letter case, as bytes too) right after git (GIT and b"git" included), remote_url's own call, a git list whose
+        own arguments hold the word git, and git named only in a message or in no process start. Every source is a
+        string parsed here: no file is written."""
         top = ('import os, subprocess\nSAFE_GIT = ("-c", "safe.bareRepository=explicit")\n'
                'GIT_SAFE = ["-c", "safe.bareRepository=explicit"]\nOTHER = ("-c", "x.y=z")\n')
         caught = {
