@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.17.0 -- 2026-12-18
+
+Every woken session now follows one short page instead of the whole command file, and more of the rules a session
+must keep are held in code, not only in its instructions.
+
+- A woken session is given one page as its system prompt: `support/references/session.md`, 141 lines at most (the
+  cap was 130; Rob raised it to 140 and then to 141 so no rule is lost). A review session gets
+  `support/references/review.md` instead. Neither session is given the command file. The prompt names the running
+  version (`Version line: /issue-it X.Y.Z`) and says "Follow the page in your system prompt". The command file,
+  `commands/issue-it.md`, keeps the owner's routes, help, update steps and set dialogues; its "An issue link" route
+  works the issue in that session from the installed `session.md`.
+- Nothing the old file enforced is lost. Each of the 61 rules mapped from it has a home, on the page, on
+  `review.md` or in code, and a test checks that. The rules the page no longer spells out are held by code: a
+  member's words are a report, never a steer (`thread` marks them); a member's session runs restricted with no test
+  command; `ready` is refused for a member's issue; the branch is named `issue-it/<n>-<words>` (`push` names it); a
+  pull request goes through a file and gets "Fixes #n" (`pr` adds it); one pull request per issue; a stranger's
+  issue or comment never reaches a session; the Teams address is never printed; the version line on what it posts
+  is added by `issue.py`; `ready` needs the recorded test runs, and `done` is refused while the pull request is
+  open (both since 0.16.0). New in code in this version: one question on a member's issue, `pr` setting
+  `fix-ready`, and `push` refusing `CODEOWNERS` (below).
+- The page also says what to do in two places the old file left open: after a follow-up or a redo, with the pull
+  request still open and the issue not stuck, set `fix-ready` again with `status`, not `pr` (it refuses a second
+  pull request); and once a person decides a stuck issue, set `looking` first, then carry on.
+- `pr` now sets the issue's stage to `fix-ready` itself, with the link as the note, exactly as
+  `status <owner/repo> <n> fix-ready "<link>"` would, unless the issue is stuck (then the stage is left as it is).
+  If it can't (the label can't be set, or `problems.json` can't be read), the pull request stays opened and
+  recorded, and `pr` prints one line, `<owner/repo>#<n>: FAILED to set the stage fix-ready: <why>`. A rehearsal
+  says in one line that it would open the pull request and set the stage (or leave a stuck one as it is).
+- `push`'s binary check now reads the session's own commits (`origin/<default branch>..HEAD`) one by one, so a
+  binary file that the default branch itself added or removed after the session started is no longer refused by
+  mistake. Every commit the session made is still checked.
+- git 2.28 or newer is needed to publish: the push checks use an option older git does not know, so with an older
+  git `push` prints FAILED and publishes nothing. git 2.38 or newer is needed for the bare-repo refusal below: older
+  git ignores that setting, and the rule that `issue.py`'s `commit`, `test`, `push` and `pr` run only from the
+  copy's top folder still holds. The README says so under "Install".
+
+Now refused. Each is new in this version, and each is an exception to the rule that a new behaviour's default keeps
+today's behaviour:
+
+- A second `ask` from one session on a member's issue (one `members.json` records). A question on the pull request
+  this skill opened for that issue counts as one on the issue, in either order. `ask` also refuses, in one line,
+  when it can't read what it counts with: this Mac's record of the pull requests (`prs.json`) in a repo with a
+  member's issue, or the session's own question record. The owner's own shell has no such limit.
+- `push` of a range that touches a file named `CODEOWNERS`, anywhere, in any case, renaming one away included: the
+  owner makes that change by hand.
+- `push` of a range with a binary file in any of its commits (before, only the range's net change was read), a
+  text file that the copy's or the owner's attributes mark `-diff` or `binary` included.
+- `push` of a range with a file name that looks like a secret. The refusal does not print the name.
+- `push` of an added line holding a NUL byte. UTF-16 text has one between its letters, so the secret check can't
+  read it: an edit to a UTF-16 file is the owner's to make by hand.
+- `push` of a range whose secret, binary file, CI file or `CODEOWNERS` the owner's git display settings or the
+  copy's attributes used to hide from the checks. The checks now read the names and lines git stores, whatever
+  `diff.relative`, `log.showSignature`, a textconv or external diff, colour, diff prefixes, `log.showRoot`,
+  `i18n.logOutputEncoding`, `diff.submodule`, `diff.ignoreSubmodules` or `core.quotePath` say. A line that is not
+  UTF-8 is also read as Latin-1, as an editor shows it.
+- A restricted session's file tools (Edit and Write) writing inside `.git`, in any letter case, the copy's own or
+  one in any folder below it. A command the session may run, a test command for example, can still write there.
+- A bare repo git finds by looking around. Restricted and review sessions run git with
+  `safe.bareRepository=explicit`, and so does every git command `issue.py` runs itself, except the one that reads
+  your checkout's remote URL: git then works only with a bare repo named by `--git-dir` or `GIT_DIR`, so a folder
+  made to look like one can't start a command (git still opens one inside a `.git` folder, where a restricted
+  session's file tools can't write). The side effect: a test command that runs git inside a bare repo without
+  naming it fails in a restricted session.
+- `issue.py commit`, `test`, `push` and `pr` from a folder below the copy's top folder (the refusal names the folder
+  to `cd` to), from a top folder with no real `.git` folder (a `.git` file or a link), and from the repo's own
+  folder in the work folder (`<work folder>/<owner>__<repo>`) itself.
+
 ## 0.16.0 -- 2026-12-16
 
 A stage now says what is true, a code fix merges only with a recorded test run that failed before the fix and

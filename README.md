@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.16.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.17.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -46,6 +46,10 @@ Or from a clone: `bash install.sh`. Windows (PowerShell): `.\install.ps1`.
 
 It puts the command in `~/.claude/commands/issue-it.md` and its support files in `~/.claude/issue-it-support/`.
 It does not turn anything on. Restart Claude Code afterwards.
+
+It needs git 2.28 or newer to publish a fix: with an older git, `push` prints a FAILED line and publishes
+nothing. Git 2.38 or newer is needed for git to refuse a folder made to look like a bare repo; an older git
+ignores that setting, and `issue.py`'s `commit`, `test`, `push` and `pr` still run only from a copy's top folder.
 
 ## First use
 
@@ -197,8 +201,8 @@ only an instruction. With `merge_low_risk`, on for a new watch, a document chang
 with no person reading it, from the first issue. Keep full only for a repo where you accept that.
 
 Your own git hooks don't run in the copy. Before it publishes anything, it checks the change for things that look
-like passwords or keys and refuses binary files; that check is a net for known formats, not a guarantee. The repo's
-own checks still run on the pull request.
+like passwords or keys and refuses binary files and UTF-16 text (an edit to a UTF-16 file is yours to make by
+hand); that check is a net for known formats, not a guarantee. The repo's own checks still run on the pull request.
 
 It never publishes a change to a workflow or hook file; that is yours to make by hand. But a branch it
 publishes does run the workflows you already have, on code it wrote, with the secrets those workflows use. If

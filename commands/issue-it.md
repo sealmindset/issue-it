@@ -30,7 +30,7 @@ and `update` (which then says the version before and after). `help` shows its ow
 
 **When the input is exactly `help` (any case), `--help` or `-h`: show the line and the table below as they are, and do nothing else.**
 
-**/issue-it 0.16.0.** `/issue-it update` checks for a newer one. What each release changed:
+**/issue-it 0.17.0.** `/issue-it update` checks for a newer one. What each release changed:
 https://github.com/sealmindset/issue-it/blob/main/CHANGELOG.md
 
 | You type | What happens |

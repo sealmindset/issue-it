@@ -159,9 +159,12 @@ turns it off. A session can't change it. With it on:
   code. The secret check is the guard there; the repo's own CI still runs on the pull request.
 - **The secret check is a net, not a proof.** It looks for known token shapes (GitHub, AWS, Google, Slack, Stripe,
   GitLab, npm, PyPI, SendGrid, `sk-` keys, JWTs, Azure `AccountKey=`, private key headers, `Bearer` values,
-  `password=`-style assignments with a value that has letters and digits, URLs with a password in them) in the added lines and commit messages, after
-  removing invisible characters and odd dashes. It misses secrets in a format it doesn't know, split across lines,
-  encoded (base64 and the like), in a file name, or short. It doesn't read binary files, so `push` refuses them.
+  `password=`-style assignments with a value that has letters and digits, URLs with a password in them) in the added
+  lines, commit messages and file names of every commit, after removing invisible characters and odd dashes. `push`
+  refuses a file name that looks like one without printing it. It misses secrets in a format it doesn't know, split
+  across lines, encoded (base64 and the like), or short. It doesn't read binary files, so `push` refuses them in any
+  commit of the range. Nor can it read UTF-16 text, which has a NUL byte between its letters, so `push` refuses an
+  added line holding a NUL byte: an edit to a UTF-16 file is yours to make by hand.
 - **What it posts is defanged.** In comments, pull request titles and bodies, an `@mention` and a closing keyword
   with an issue reference (`fixes #12`, `closes owner/repo#3`, a link to an issue) are put in backticks, so they
   notify nobody and close nothing. The one "Fixes #n" line `pr` adds is the exception.
@@ -237,7 +240,7 @@ Older git (before 2.38) ignores the setting; the top-folder rule for `issue.py` 
 A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
 repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
 `diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
-commit, push, test command or lessons. The same deny list applies. Its git runs with `safe.bareRepository=explicit`
+commit, push, test command or lessons. The same git deny list applies. Its git runs with `safe.bareRepository=explicit`
 too, as in a restricted session, so a folder made to look like a bare repo can't start a command (outside a folder
 named `.git`, as above). `review` is
 refused unless the background check started that session as a review session (it checks the session id it
