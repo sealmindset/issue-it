@@ -185,8 +185,9 @@ step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watch
 permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
 
 **Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
-change files in that copy, use a short list of git commands, post and open one pull request through its own
-script, and run the test commands you list for the repo (`/issue-it set <owner/repo> test_commands
+change files in that copy, use a short list of git commands (a diff goes through its own script, which refuses any
+path outside the copy), post and open one pull request through its own script, and run the test commands you list
+for the repo (`/issue-it set <owner/repo> test_commands
 "<command>"`). Anything else is refused, and it reports that it is stuck and what it needed. It works only on
 that repo and the issues that woke it, and it can't change its own settings or who it listens to.
 

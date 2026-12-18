@@ -97,8 +97,8 @@ turns it off. A session can't change it. With it on:
     confirm, ignore and undo;
   - `issue.py` refuses every command for a repo that is no longer on the host the session was started for, or no
     longer watched;
-  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `test`, `push`, `pr` and `lowrisk` refuse any repo
-    but the session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `test`,
+  - `thread`, `status`, `ask`, `result`, `escalate`, `commit`, `diff`, `test`, `push`, `pr` and `lowrisk` refuse
+    any repo but the session's own, before calling GitHub, and `thread`, `status`, `ask`, `result`, `escalate`, `test`,
     `push` and `pr` refuse an issue that is not in its batch (`ISSUE_IT_NUMBERS`: the batch's numbers, plus the issue behind a pull request this skill
     opened); `lowrisk` judges only a pull request this skill opened for one of those issues; `problem list` shows
     its own repo only;
@@ -109,6 +109,15 @@ turns it off. A session can't change it. With it on:
   `status <owner/repo> <n> needs-answer` with the question as its note. A question on the pull request this skill
   opened for that issue counts as one on the issue, in either order. If this Mac's record of those pull requests
   (`prs.json`) can't be read in a repo with a member's issue, the question is refused rather than guessed.
+
+  Also only when `ISSUE_IT_SESSION` is set: every `issue.py` command that reads stdin (`ask`, `result`, `escalate`,
+  `commit`, `pr`, `review` and `check-text`) and `lessons.py add` refuse stdin redirected from a file outside the
+  session's copy (`issue.py result <repo> <n> < ~/.claude/issue-it/config.json` would have posted that file), before
+  reading it: a regular file none of whose folders, links resolved, is the copy's top folder (the work folder, when
+  the command runs outside a copy). A pipe (`printf %s "..." | issue.py commit <repo>`) and a file inside the copy
+  (`< pr.issue-it.tmp`) are read as before. The file's path is asked of the system: macOS's `F_GETPATH`, or Linux's
+  `/proc/self/fd/0`. On a system with neither, stdin is read as before, from any file; sessions are woken on macOS.
+  Where one exists but can't tell the path, the file is refused. Your own shell reads stdin as before.
 
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
   commands (last section).
@@ -179,7 +188,10 @@ turns it off. A session can't change it. With it on:
   commit or added line that holds the address as written (any case), or its path and query on their own when
   those are 20 characters or longer. That is a net, not a wall: an address split, encoded or retyped gets
   through. A session that can run code (full permission, or a test command) could still read `config.json`, like
-  everything else in your home folder.
+  everything else in your home folder. Until 0.17.0 a restricted session with no test command could read it too:
+  through git (`git diff --no-index`, `git diff /dev/null <file>`, `git add --pathspec-from-file=<file>`), or by
+  redirecting it into an `issue.py` command that posts its stdin. 0.17.0 refuses both (the restricted allow list,
+  below, and the stdin rule above).
 - **Time.** The next poll stops a session that has run longer than `session_minutes` (default 60). It checks the
   process id and that process's start time, so it never stops another program that reuses the id. The copy is
   kept. Copies older than 7 days with no unsaved changes and no unpublished commits are removed.
@@ -203,20 +215,31 @@ prompts set to `none`, anything not on the allow list is refused without asking,
 Allowed:
 
 - the tools Read, Edit, Write, Glob, Grep and Agent;
-- git: `status`, `diff`, `log`, `show`, `rev-parse` and `add` (with any arguments), `git branch` and
+- git: `status`, `log`, `show`, `rev-parse` and `add` (with any arguments), `git branch` and
   `git branch --show-current`, `git switch -c issue-it/...`, `git checkout -b issue-it/...`, and exactly
   `git fetch origin`;
 - `issue.py`, by its full path and with this repo written in: `thread <repo> ...`, `status <repo> ...`,
   `ask <repo> ...`, `result <repo> ...`, `escalate <repo> ...`, `commit <repo>`, `test <repo> ...`,
-  `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`, and `check-text` and `problem list` (`test` runs
-  only the test commands below, and is refused with none set);
+  `push <repo> ...`, `pr <repo> ...`, `lowrisk <repo> ...`, `diff <repo>` and `diff <repo> ...`, and `check-text`
+  and `problem list` (`test` runs only the test commands below, and is refused with none set);
 - `lessons.py search ...` and `lessons.py add`;
 - the test commands you set with `issue.py set <owner/repo> test_commands "<cmd>" ...`, with any arguments (none
   for a member's issue).
 
+A diff goes through `issue.py diff <repo> [<git diff arguments>]`, not git itself: raw `git diff` printed any file
+you can read (`git diff --no-index /dev/null <file>`, or `git diff /dev/null <file>` with no flag at all, since git
+turns to that by itself when one of exactly two paths is outside the copy). `issue.py diff` runs only from the copy's
+top folder, and runs `git diff --no-ext-diff --no-textconv` with the arguments it is given, its stdin closed. Before
+git starts, it refuses `--no-index`, `--output`, `-O` and `--orderfile` (they read or write a file), `--ext-diff`
+and `--textconv` (they start a program), and any argument, or option value, that is an absolute path, starts with
+`~`, or is a path outside the copy, links followed: `/dev/null`, `../x`, a link in the copy pointing outside. A
+revision (`origin/<default branch>...<commit>`, `HEAD~1`) and a path inside the copy are passed to git.
+
 Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git remote`, every `git push` and
-`git commit`, `git branch -d/-D/--delete`, and any git command with `--output`, `--upload-pack`, `--receive-pack`
-or `--exec`. It can't merge: nothing on the list merges.
+`git commit`, `git branch -d/-D/--delete`, `git diff` itself, and any git command with `--output`, `--upload-pack`,
+`--receive-pack`, `--exec`, `--no-index`, `--pathspec-from-file` (`git add` prints the file's lines in its errors)
+or `--stdin` (`git log` reads revisions from it, and a redirect would print a file's first line). It can't merge:
+nothing on the list merges.
 
 Its file tools (Edit and Write) can't write inside `.git`, in any letter case, the copy's own or one in any folder
 below it: a Mac's disk usually ignores case, so `.GIT/config` is the same file as `.git/config`. It starts with
@@ -231,17 +254,18 @@ only with one named by `--git-dir` or `GIT_DIR`, so a folder the session makes l
 files, can't start a command. git still opens a bare repo nobody named in a folder named exactly `.git`, or under
 `.git/worktrees/` or `.git/modules/`, but a restricted session's file tools can't write there (the `.git` rules
 above). The side effect: a test command that runs git inside a bare repo without naming it (`--git-dir` or
-`GIT_DIR`) fails in a restricted session. In every permission, `issue.py`'s `commit`, `test`, `push` and `pr` run
-only from the copy's top folder, never from a folder below it (the refusal names the folder to `cd` to), and every
-git command `issue.py` runs itself carries the same setting, except the one that reads your checkout's remote URL.
+`GIT_DIR`) fails in a restricted session. In every permission, `issue.py`'s `commit`, `diff`, `test`, `push` and
+`pr` run only from the copy's top folder, never from a folder below it (the refusal names the folder to `cd` to), and
+every git command `issue.py` runs itself carries the same setting, except the one that reads your checkout's remote URL.
 Older git (before 2.38) ignores the setting; the top-folder rule for `issue.py` still holds there.
 
 ## review sessions
 
 A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
 repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
-`diff`, `log` and `show`; and `issue.py thread <repo> ...` and `issue.py review <repo> ...`. No Edit, Write, Agent,
-commit, push, test command or lessons. The same git deny list applies. Its git runs with `safe.bareRepository=explicit`
+`log` and `show`; and `issue.py thread <repo> ...`, `issue.py review <repo> ...` and `issue.py diff <repo> ...` (it
+reads the change with `issue.py diff`, as above, not raw `git diff`). No Edit, Write, Agent, commit, push, test
+command or lessons. The same git deny list applies. Its git runs with `safe.bareRepository=explicit`
 too, as in a restricted session, so a folder made to look like a bare repo can't start a command (outside a folder
 named `.git`, as above). `review` is
 refused unless the background check started that session as a review session (it checks the session id it

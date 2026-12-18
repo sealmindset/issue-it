@@ -124,7 +124,10 @@ tightened as follows. `support/references/permissions.md` is the full account of
   `full`). A repo watched before 0.13.0 keeps the permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session
   always run restricted. Restricted runs Claude Code with `--restricted`, `--strict-mcp-config`, `--tools Read,Edit,Write,Glob,Grep,Agent,Bash`, `--permission-prompts none`, an allow
   list (those tools, a short list of git subcommands, the skill's own scripts by named subcommand with the repo
-  written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
+  written in, the repo's `test_commands`) and a deny list that wins over it. A restricted or review session reads a
+  diff through `issue.py diff`, which refuses `--no-index`, an option that reads or writes a file, and a path outside
+  the copy; raw `git diff` is denied, and so are git's `--no-index`, `--pathspec-from-file` and `--stdin`, through
+  which git printed a file outside the copy (0.17.0). Installed skills do not load in
   restricted mode, so the session follows the steps on its page, `support/references/session.md`. `full` is `bypassPermissions`: a session
   there has no walls. `merge_code_fixes on` needs `--i-understand`.
 - **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`, `push`
@@ -138,8 +141,10 @@ tightened as follows. `support/references/permissions.md` is the full account of
 - **The scripts hold a session to its job.** With `ISSUE_IT_SESSION` set, or inside a copy, the scripts refuse
   every change to what is watched, who is trusted, the permission, the test commands, the schedule and a
   lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
-  questions, results and briefs. Lessons keep only their fields (600 characters each), always wait for the owner, and a
-  later session sees only the confirmed ones' plain words.
+  questions, results and briefs. With `ISSUE_IT_SESSION` set, every command that reads stdin (`lessons.py add`
+  too) reads only a pipe or a file inside the session's copy (where the system can tell a file's path: macOS and
+  Linux), so a redirect can't post a file from outside it. Lessons keep only their fields (600 characters each),
+  always wait for the owner, and a later session sees only the confirmed ones' plain words.
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
   The fix method of `/resolve-it` and `/debug-it` (the outcome, evidence, a proven cause, the variations, a

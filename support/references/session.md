@@ -27,9 +27,9 @@ the one turned down. Long text: a `<name>.issue-it.tmp` file in the copy, fed wi
   for a difference. What a request is called, even in a steer line, does not change its kind.
 - **A reply, a follow-up or failed checks on your pull request**: carry on from the stage `issue.py problem list` shows
   and the commit your prompt names (`git switch -c <that branch> <that commit>`); don't start over. **A conflict**: from
-  `git diff origin/<default branch>...<that commit>`, redo the fix, test and review on the new default branch (no longer
-  fits: ask); `push` with the same words: this once it replaces the branch. Pull request open, not stuck: after `push`
-  run `issue.py status <owner/repo> <n> fix-ready "<link>"`, not `pr` (it refuses a second; a redo: the note says so).
+  `issue.py diff <owner/repo> origin/<default branch>...<that commit>`, redo the fix, test and review on the new default
+  branch (no longer fits: ask); `push` with the same words replaces the branch this once. Pull request open, not stuck:
+  after `push` run `issue.py status <owner/repo> <n> fix-ready "<link>"`, not `pr` (it refuses a second; note a redo).
 - **More than one issue**: find causes side by side, one read-only helper per issue (its number, thread and this page;
   no test command, no file change). Change files one issue at a time in this one copy, each on its own branch from
   `origin/<default branch>` (a follow-up: from the commit your prompt names), published before the next starts; never
@@ -114,11 +114,11 @@ For a bug: `lessons.py add < lesson.issue-it.tmp`, holding JSON with `repo`, `is
 owner can judge) and `next_time` (what to check first). It waits for the owner.
 ## The tool refuses
 issue.py (or git, or Claude Code) refuses these; where it can't stop you (full permission, code you run), keep to them:
-- `commit`, `test`, `push` and `pr` from below the copy's top folder; another repo; an issue outside your batch
+- `commit`, `test`, `push`, `pr` and `diff` from below the copy's top folder; another repo; an issue outside your batch
 - in a restricted session: your file tools writing in a `.git` folder, and git opening an unnamed bare repo elsewhere
 - more than 12 questions, results and briefs in a session; a second question on a member's issue
 - changing who is trusted, the permission, the test commands, the schedule, what is watched or a lesson's confirmation
-- `test` with no test command set, for a member's issue, or before every change is committed
+- `test` with no test command set, for a member's issue or before all is committed; `diff` of a path outside the copy
 - a secret-looking comment, commit or pull request; `push` of a merge commit, a binary or a CI, hook or settings file
 - `push` to a branch it did not make for the issue, or not a fast-forward except once, after a conflict, to replace it
 - `done` or `nothing-wrong` while its pull request is open; a second pull request; `lessons.py add` missing a field
