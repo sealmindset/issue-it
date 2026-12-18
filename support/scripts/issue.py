@@ -1281,7 +1281,7 @@ def git_subcommand(args):
 # the caller's arguments): git then refuses a bare repo it finds by looking around (a session can make one from plain
 # files, with a config that names a command git status or git commit starts), except one in a folder named exactly
 # `.git` or under `.git/worktrees/` or `.git/modules/` (a restricted session's file tools can't write there), and
-# works only with one named by --git-dir or GIT_DIR. git before 2.38 ignores it. Not on remote_url: see there.
+# otherwise works only with one named by --git-dir or GIT_DIR. git before 2.38 ignores it. Not on remote_url: see there.
 SAFE_GIT = ("-c", "safe.bareRepository=explicit")
 # The same for a restricted or review session's own git, through its environment (git 2.31+ reads these).
 SAFE_GIT_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
@@ -2690,7 +2690,10 @@ def cmd_status(repo, n, stage, note):
             if state == "open":
                 raise Refused(f"refused: #{n}'s pull request #{pr} is not merged yet; leave the issue at fix-ready "
                               "(GitHub closes it when the pull request is merged)")
-    set_status(repo, n, stage, status_body(STAGE_WORDS[stage], note))
+    body = status_body(STAGE_WORDS[stage], note)
+    if stage == "needs-answer" and note and note.strip():
+        one_question(repo, n)    # a question asked through status, held as ask's is, after the secret check
+    set_status(repo, n, stage, body)
     if not rehearsing():
         print(f"{repo}#{n}: {stage}")
     return 0
