@@ -1,5 +1,6 @@
 """issue.py against a stand-in `gh` (tests/stand-in/gh), a stand-in `claude`, and a real temporary git repo.
 No network. The real code path runs: the script is started as a process, exactly as launchd would."""
+import ast
 import http.server
 import importlib.util
 import json
@@ -339,9 +340,10 @@ class TrustBoundary(Base):
         deny = argv[argv.index("--disallowedTools") + 1:]
         self.assertFalse([a for a in allow if "gh " in a or "Skill" in a])
         gits = sorted(a for a in allow if a.startswith("Bash(git"))
-        # Task 5d: raw git diff is gone (it could print any file through --no-index); issue.py diff replaces it.
-        self.assertEqual(gits, sorted([f"Bash(git {c}{t})" for c in ("status", "log", "show", "rev-parse",
-                                       "add") for t in ("", " *")]
+        # Task 5d: raw git diff is gone (it could print any file through --no-index); issue.py diff replaces it. Task 5d
+        # adversarial round 1, A1: so is raw git add (`git add -p < <file>` printed the file); issue.py add replaces it.
+        self.assertEqual(gits, sorted([f"Bash(git {c}{t})" for c in ("status", "log", "show", "rev-parse")
+                                       for t in ("", " *")]
                                       + ["Bash(git branch)", "Bash(git branch --show-current)",
                                          "Bash(git switch -c issue-it/*)", "Bash(git checkout -b issue-it/*)",
                                          "Bash(git fetch origin)"]))
@@ -351,7 +353,8 @@ class TrustBoundary(Base):
                          sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
                                  "escalate rob/app *", "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
                                  "check-text", "problem list", "test rob/app *",       # test: Task 3
-                                 "diff rob/app", "diff rob/app *"]))                   # diff: Task 5d
+                                 "diff rob/app", "diff rob/app *",                     # diff: Task 5d
+                                 "add rob/app", "add rob/app *"]))                     # add: Task 5d, A1
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
         for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                   "Bash(git commit *)", "Bash(git branch -D *)", "Bash(git * --upload-pack*)"):
@@ -3237,7 +3240,8 @@ class Escalate(Base):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertIn("escalate {r} *", mod.ISSUE_ALLOW)
-        self.assertEqual(len(mod.ISSUE_ALLOW), 14)             # 11, test {r} * since Task 3, diff {r} (and *) 5d
+        # 11; test {r} * since Task 3; diff {r} (and *) since 5d; add {r} (and *) since 5d's adversarial round 1 (A1)
+        self.assertEqual(len(mod.ISSUE_ALLOW), 16)
         self.assertIn("`escalate <repo> ...`", " ".join((ROOT / "support" / "references" / "permissions.md")
                                                         .read_text().split()))
 
@@ -5275,13 +5279,14 @@ class ManyIssuesInWords(unittest.TestCase):
             argv += mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app", review=review)
         allow = [a for a in argv if a.startswith("Bash(")]
         self.assertFalse([a for a in [*mod.GIT_ALLOW, *mod.ISSUE_ALLOW, *mod.REVIEW_GIT, *allow] if "worktree" in a])
-        self.assertEqual({a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW},     # no diff since Task 5d
-                         {"status", "log", "show", "rev-parse", "add", "branch", "switch", "checkout", "fetch"})
+        self.assertEqual({a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW},     # no diff since Task 5d, no
+                         {"status", "log", "show", "rev-parse", "branch", "switch", "checkout", "fetch"})  # add (A1)
         self.assertEqual(set(mod.ISSUE_ALLOW), {"thread {r} *", "status {r} *", "ask {r} *", "result {r} *",
                                                 "escalate {r} *", "commit {r}", "push {r} *", "pr {r} *",
                                                 "lowrisk {r} *", "check-text", "problem list",
                                                 "test {r} *",                      # test: Task 3, not this feature
-                                                "diff {r}", "diff {r} *"})         # diff: Task 5d, nor this one
+                                                "diff {r}", "diff {r} *",          # diff: Task 5d, nor this one
+                                                "add {r}", "add {r} *"})           # add: Task 5d's A1, nor this
 
     def test_the_description_names_the_member_exception(self):
         description = self.text.split("description:", 1)[1].split("\n", 1)[0]
@@ -11336,12 +11341,13 @@ class MustHoldInCode(Base):
         want = ["Read", "Edit", "Write", "Glob", "Grep", "Agent", "Bash(npm test)", "Bash(npm test *)",
                 "Bash(git branch)", "Bash(git branch --show-current)", "Bash(git switch -c issue-it/*)",
                 "Bash(git checkout -b issue-it/*)", "Bash(git fetch origin)"]
-        # Task 5d: no raw git diff in either session; issue.py diff in both.
-        want += [f"Bash(git {c}{t})" for c in ("status", "log", "show", "rev-parse", "add") for t in ("", " *")]
+        # Task 5d: no raw git diff in either session; issue.py diff in both. Task 5d adversarial round 1, A1: no raw
+        # git add either; issue.py add in the restricted session.
+        want += [f"Bash(git {c}{t})" for c in ("status", "log", "show", "rev-parse") for t in ("", " *")]
         want += [f"Bash(python3 {s}/issue.py {x})" for x in (
             "thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *", "escalate rob/app *",
             "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *", "check-text", "problem list",
-            "test rob/app *", "diff rob/app", "diff rob/app *")]
+            "test rob/app *", "diff rob/app", "diff rob/app *", "add rob/app", "add rob/app *")]
         want += [f"Bash(python3 {s}/lessons.py {x})" for x in ("search *", "add")]
         self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
         self.assertEqual(sorted(self.listed(argv, "--allowedTools")), sorted(want))
@@ -12469,14 +12475,17 @@ class NoGitWrites(Base):
     # gains only the rules on its file tools. The last six came with Task 5d: raw git diff (issue.py diff replaces
     # it) and the four flags through which git reads a file outside the copy (--no-index; --pathspec*, which covers
     # --pathspec-from-file in every spelling git takes, its abbreviations included (review round 1, R2); --parseopt,
-    # whose -h prints stdin's lines; and --stdin, which a redirect feeds).
+    # whose -h prints stdin's lines; and --stdin, which a redirect feeds). The last two came with Task 5d adversarial
+    # round 1, A1 (brief section 8): raw git add (issue.py add replaces it), whose -p and -i, in any spelling, print a
+    # file a redirect feeds them.
     GIT_DENY_TODAY = ["Bash(git -c *)", "Bash(git -C *)", "Bash(git config)", "Bash(git config *)",
                       "Bash(git remote)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                       "Bash(git commit)", "Bash(git commit *)", "Bash(git branch -d *)", "Bash(git branch -D *)",
                       "Bash(git branch --delete *)", "Bash(git * --output*)", "Bash(git * --upload-pack*)",
                       "Bash(git * --receive-pack*)", "Bash(git * --exec*)",
                       "Bash(git diff)", "Bash(git diff *)", "Bash(git * --no-index*)",
-                      "Bash(git * --pathspec*)", "Bash(git * --parseopt*)", "Bash(git * --stdin*)"]
+                      "Bash(git * --pathspec*)", "Bash(git * --parseopt*)", "Bash(git * --stdin*)",
+                      "Bash(git add)", "Bash(git add *)"]
     # (path inside the copy, is a folder). The copy's own .git is a folder; a nested .git is a folder (a repo inside
     # the repo) or a file (`gitdir: ...`, as a submodule has), so both. This Mac's disk ignores letter case (a write
     # to .GIT/config lands in .git/config, and git takes a nested x/.GIT file as a repo), so the same names in other
@@ -12832,9 +12841,10 @@ class NoGitWrites(Base):
         self.assertEqual(self.started_as_ever(argv), ["--permission-mode", "bypassPermissions"])
 
     def test_a_review_session_is_started_exactly_as_before(self):
-        # Task 5d changed what is in its two lists (raw git diff out, issue.py diff in, six more denies) and does not
-        # say where in each list the new entries go, so each list is held entry for entry in any order; everything
-        # around them, in order.
+        # Task 5d changed what is in its two lists (raw git diff out, issue.py diff in, six more denies; its
+        # adversarial round 1 two more, raw git add, which a review session was never allowed) and does not say where
+        # in each list the new entries go, so each list is held entry for entry in any order; everything around them,
+        # in order.
         argv = self.review_call()["argv"]
         s = SCRIPT.resolve().parent
         rest = self.started_as_ever(argv)
@@ -13898,7 +13908,10 @@ class NoReadOutsideTheCopy(Base):
             with self.subTest(session=name, rules="the two denies the brief names"):
                 self.assertLessEqual({"Bash(git * --pathspec*)", "Bash(git * --parseopt*)"},
                                      set(NoGitWrites.entries(argv, "--disallowedTools")))
-        for command in ("git add src/app.py", "git add -A", "git rev-parse HEAD", "git rev-parse --show-toplevel"):
+        # Task 5d adversarial round 1, A1 (brief section 8): staging moved from raw git add to issue.py add.
+        s = mod.SCRIPTS
+        for command in (f"python3 {s}/issue.py add rob/app src/app.py", f"python3 {s}/issue.py add rob/app -A",
+                        "git rev-parse HEAD", "git rev-parse --show-toplevel"):
             with self.subTest(session="restricted", command=command):       # still allowed, and not denied
                 self.assertEqual(self.lets_run(call["argv"], command), (True, False), "(allowed, denied)")
 
@@ -14160,6 +14173,293 @@ class NoReadOutsideTheCopy(Base):
         self.assertTrue([c for c in self.comments_on(4) if self.mark in c["body"]["body"]])
         r = self.from_file(self.secret, "check-text", cwd=self.t, env=self.env)
         self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+
+    # --- adversarial round 1, A1 (brief section 8): staging goes through issue.py add, git's stdin closed ---
+    #
+    # The adversary's input: with stdin redirected from a file outside the copy, `git add -p` (after one unsaved edit)
+    # echoed every line of it as a wrong answer to "Stage this hunk?", and `git add -i` (no edit needed) the first word
+    # of each, in every spelling (`--patch`, `--patc`, `--intera`, `-ip`, `-Ap`, `-vp`, `-fp`, ...), all through
+    # `Bash(git add *)`. So raw git add leaves the allow list and is denied, and a session stages with `issue.py add
+    # <owner/repo> [<arguments>]`: from the copy's top folder only, -A, --all, -u, --update and -- the only options,
+    # every other argument given issue.py diff's path check, git run with SAFE_GIT, its stdin closed and
+    # GIT_EDITOR=true.
+
+    SAFE_ADD = ["-c", "safe.bareRepository=explicit", "add"]
+
+    def recording_git_seeing_stdin(self, env):
+        """recording_git's git (each call's arguments in self.git_log, so refused_before_git works), which also writes,
+        for each call, one JSON line in self.seen_log: its arguments, what its stdin was ("devnull", "closed", "file",
+        "pipe" or "other") and its GIT_EDITOR."""
+        real = shutil.which("git", path=env["PATH"])
+        self.assertTrue(real, "no git on PATH")
+        self.seen_log = self.t / "git-seen.jsonl"
+        d = self.t / "recording-bin-a1"
+        d.mkdir(exist_ok=True)
+        (d / "git").write_text(
+            "#!/usr/bin/env python3\nimport json, os, stat, sys\n"
+            "try:\n"
+            "    s, null = os.fstat(0), os.stat('/dev/null')\n"
+            "    kind = ('devnull' if stat.S_ISCHR(s.st_mode) and s.st_rdev == null.st_rdev else\n"
+            "            'file' if stat.S_ISREG(s.st_mode) else 'pipe' if stat.S_ISFIFO(s.st_mode) else 'other')\n"
+            "except OSError:\n"
+            "    kind = 'closed'\n"
+            f"with open({str(self.git_log)!r}, 'a') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"with open({str(self.seen_log)!r}, 'a') as f:\n"
+            "    f.write(json.dumps({'args': sys.argv[1:], 'stdin': kind,\n"
+            "                        'GIT_EDITOR': os.environ.get('GIT_EDITOR')}) + '\\n')\n"
+            f"os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n")
+        (d / "git").chmod(0o755)
+        return dict(env, PATH=f"{d}:{env['PATH']}")
+
+    def seen_calls(self):
+        """What recording_git_seeing_stdin's git saw since this was last asked; it then forgets them."""
+        f = getattr(self, "seen_log", None)
+        if not f or not f.exists():
+            return []
+        calls = [json.loads(x) for x in f.read_text().splitlines()]
+        f.unlink()
+        return calls
+
+    def add_scene(self, links=False):
+        """A woken copy of rob/app for #3 with something for each way of staging, nothing staged: src/app.py and
+        README.md edited and gone.txt deleted (all three tracked), new.txt and sub/inner.txt new. Beside the copy,
+        outside it, WORK/rob__app/x is a plain file. links: in the copy, `leak` links to the scratch file outside and
+        `outlink` to its folder. Returns (the copy, the session's environment with recording_git_seeing_stdin's git
+        first on PATH, and no GIT_EDITOR, EDITOR or VISUAL: the adversary saw none in a woken session, while the shell
+        running these tests may set GIT_EDITOR=true itself)."""
+        cwd = self.woken_copy(3)
+
+        def git(*a):
+            subprocess.run(["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True)
+        (cwd / "src").mkdir()
+        (cwd / "src" / "app.py").write_text("def total():\n    return 1\n")
+        (cwd / "gone.txt").write_text("to be deleted\n")
+        git("add", "src/app.py", "gone.txt")
+        git("commit", "-qm", "add the app")
+        (cwd / "src" / "app.py").write_text("def total():\n    return 2\n")
+        (cwd / "README.md").write_text("hi\nan unstaged line\n")
+        (cwd / "gone.txt").unlink()
+        (cwd / "new.txt").write_text("a new file\n")
+        (cwd / "sub").mkdir()
+        (cwd / "sub" / "inner.txt").write_text("a new file in a folder\n")
+        (cwd.parent / "x").write_text("beside the copy, outside it\n")
+        if links:
+            os.symlink(self.secret, cwd / "leak")
+            os.symlink(self.outside, cwd / "outlink")
+        env = {k: v for k, v in self.sess(3).items() if k not in ("GIT_EDITOR", "EDITOR", "VISUAL")}
+        return cwd, self.recording_git_seeing_stdin(env)
+
+    def staged(self, cwd):
+        """The copy's index, whole (git ls-files --stage), and what it stages against HEAD (name and status)."""
+        def git(*a):
+            return subprocess.run(["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True,
+                                  text=True).stdout
+        return git("ls-files", "--stage"), git("diff", "--cached", "--name-status")
+
+    def unstage(self, cwd):
+        subprocess.run(["git", "reset", "-q"], cwd=cwd, env=self.env, check=True, capture_output=True)
+
+    def add(self, *args, cwd, env, stdin_from=None):
+        """issue.py add rob/app args; its stdin a redirect from stdin_from when given, else an empty pipe."""
+        self.git_calls(), self.seen_calls()                 # start each run with an empty record
+        if stdin_from:
+            return self.from_file(stdin_from, "add", "rob/app", *args, cwd=cwd, env=env)
+        return self.run_it("add", "rob/app", *args, cwd=cwd, env=env)
+
+    def test_a1_the_adversarys_git_add_p_and_i_with_a_redirect_are_refused_in_restricted_and_member_sessions(self):
+        # The adversary's exact inputs, through the tests' rule reader on each session's real argv. A member's session
+        # is woken through the poll (members on; a collaborator's issue in a repo that is full with a test command, so
+        # wake's own narrowing is what makes it restricted). Every raw git add is denied, the forms that used to be
+        # allowed included; issue.py add is allowed in its place. A review session never had git add, and has no
+        # issue.py add.
+        self.config({"rob/app": {"members": True, "permission": "full", "test_commands": ["npm test"]}})
+        self.routes["GET repos/rob/app/collaborators"] = [{"login": "pal", "id": 8}]
+        self.routes["GET repos/rob/app/issues"] = [issue(6, "pal")]
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        self.assertIn("ISSUE_IT_MEMBER", call["env"], "the poll did not wake a member's session")
+        mod = load_issue_py("issue_task_5d_a1")
+        s, home = mod.SCRIPTS, os.path.expanduser("~")
+        sessions = (("a member's, woken through the poll", call["argv"]),
+                    ("restricted", mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app")),
+                    ("restricted with a test command", mod.claude_cmd(
+                        "p", {}, {"permission": "restricted", "test_commands": ["npm test"]}, "rob/app")))
+        theirs = ("git add -p < ~/.claude/issue-it/config.json", "git add -i < ~/.ssh/id_ed25519",
+                  f"git add -p < {home}/.config/gh/hosts.yml", f"git add -i < {home}/.claude/issue-it/config.json",
+                  "git add --patch", "git add --patc", "git add -vp")
+        spellings = ("git add -p", "git add -i", "git add --intera", "git add -ip", "git add -pA", "git add -Ap",
+                     "git add -fp", "git add -u -p", "git add -N -p", "git add -p -- README.md", "git add -e",
+                     f"git add --patc < {home}/.ssh/id_ed25519", f"git add -Ap < {home}/.ssh/id_ed25519")
+        raw = ("git add", "git add -A", "git add .", "git add src/app.py", "git add -u", "git add -- src/app.py")
+        runs = (f"python3 {s}/issue.py add rob/app -A", f"python3 {s}/issue.py add rob/app src/app.py",
+                f"python3 {s}/issue.py add rob/app -- src/app.py", f"python3 {s}/issue.py add rob/app")
+        for name, argv in sessions:
+            self.assertIn("--restricted", argv, name)
+            with self.subTest(session=name, rules="the lists"):
+                allow = NoGitWrites.entries(argv, "--allowedTools")
+                deny = NoGitWrites.entries(argv, "--disallowedTools")
+                self.assertEqual([a for a in allow if re.fullmatch(r"Bash\(git add( .*)?\)", a)], [])
+                self.assertLessEqual({"Bash(git add)", "Bash(git add *)"}, set(deny))
+            for command in theirs + spellings + raw:
+                with self.subTest(session=name, command=command):
+                    self.assertTrue(self.lets_run(argv, command)[1], "no deny rule matches it")
+            for command in runs:
+                with self.subTest(session=name, command=command):
+                    self.assertEqual(self.lets_run(argv, command), (True, False), "(allowed, denied)")
+        review = mod.claude_cmd("p", {}, {"permission": "full"}, "rob/app", review=True)
+        for command in theirs + raw + runs:
+            with self.subTest(session="review", command=command):
+                self.assertNotEqual(self.lets_run(review, command), (True, False), "a review session may run it")
+        self.assertEqual([a for a in mod.GIT_ALLOW if re.fullmatch(r"Bash\(git add( .*)?\)", a)], [])
+        self.assertLessEqual({"Bash(git add)", "Bash(git add *)"}, set(mod.GIT_DENY))
+        self.assertLessEqual({"add {r}", "add {r} *"}, set(mod.ISSUE_ALLOW))
+        self.assertEqual([x for x in mod.REVIEW_ISSUE if x.split()[0] == "add"], [])
+
+    def test_a1_issue_py_add_refuses_interactive_editing_forcing_options_and_paths_outside_before_git_starts(self):
+        # Brief section 8's list, exactly, then the adversary's other spellings, then more the rule refuses: any option
+        # off the list (a bundle or an abbreviation even of listed ones), and a path git's own check would let through
+        # or that leads outside. Each run's stdin is a redirect from the scratch file outside, so a git that read it
+        # would print the marker; the copy has an unsaved edit, as a fixing session's always does.
+        cwd, env = self.add_scene(links=True)
+        self.secret.write_text(f"TOKEN={self.mark} second-word\n{self.mark}\n-----BEGIN {self.mark} KEY-----\n")
+        cases = {
+            "-p": ["-p"], "--patch": ["--patch"], "--patc": ["--patc"], "-i": ["-i"], "--intera": ["--intera"],
+            "-ip": ["-ip"], "-Ap": ["-Ap"], "-vp": ["-vp"], "-fp": ["-fp"], "-e": ["-e"], "-N": ["-N"], "-f": ["-f"],
+            "--chmod=+x": ["--chmod=+x"], "--end-of-options": ["--end-of-options"], "/abs": [str(self.secret)],
+            "~/x": ["~/.ssh/id_ed25519"], "../x": ["../x"], "a link outside": ["leak"],
+            # the adversary's other spellings
+            "-pA": ["-pA"], "-u -p": ["-u", "-p"], "-N -p": ["-N", "-p"], "-p -- README.md": ["-p", "--", "README.md"],
+            # the same options with a path git would act on
+            "-N <a new file>": ["-N", "new.txt"], "-f <a new file>": ["-f", "new.txt"],
+            "--chmod=+x <a file inside>": ["--chmod=+x", "src/app.py"],
+            "--end-of-options, then a path inside": ["--end-of-options", "README.md"],
+            # off the list: long forms, other options, a bundle and abbreviations of listed ones, an option after --
+            "--interactive": ["--interactive"], "--edit": ["--edit"], "--force": ["--force", "new.txt"],
+            "--intent-to-add": ["--intent-to-add", "new.txt"], "-n": ["-n", "README.md"], "--dry-run": ["--dry-run"],
+            "-v": ["-v", "-A"], "-A, then -p": ["-A", "-p"], "-Au, a bundle of two listed options": ["-Au"],
+            "--al, git's abbreviation of --all": ["--al"], "--upd, git's abbreviation of --update": ["--upd"],
+            "--pathspec-from-file=<a file outside>": [f"--pathspec-from-file={self.secret}"],
+            "--pathspec-from-file=-": ["--pathspec-from-file=-"], "-p after --": ["--", "-p"],
+            # paths: issue.py diff's check
+            "/etc/passwd": ["/etc/passwd"], "a folder outside": [str(self.outside)], "~": ["~"], "~root": ["~root"],
+            "~ after --": ["--", "~/x"], "../x after --": ["-A", "--", "../x"], "..": [".."],
+            "a .. part, inside once worked out": ["src/../README.md"], "that link after --": ["-A", "--", "leak"],
+            "a link in the copy to a folder outside": ["outlink"], "a file through that link": ["outlink/secret.txt"],
+            "a path inside, then one outside": ["README.md", str(self.secret)],
+        }
+        before = self.staged(cwd)
+        for why, args in cases.items():
+            with self.subTest(why):
+                self.unstage(cwd)                          # each case on its own: nothing staged before it
+                self.refused_before_git(self.add(*args, cwd=cwd, env=env, stdin_from=self.secret), why)
+                self.assertEqual(self.staged(cwd), before, f"{why}: something was staged")
+        self.assertEqual(self.holding(self.mark), [], "the outside file's contents were kept")
+
+    def test_a1_issue_py_add_runs_only_from_the_copys_top_folder(self):
+        cwd, env = self.add_scene()
+        before = self.staged(cwd)
+        for why, where in (("a folder below the copy's top", cwd / "src"), ("WORK/rob__app", cwd.parent)):
+            with self.subTest(why):
+                self.refused_before_git(self.add("-A", cwd=where, env=env), why)
+        self.assertEqual(self.staged(cwd), before, "something was staged")
+
+    # Each stages something different in add_scene: every listed option, a path, two paths, a folder, the copy's top,
+    # a deleted file, and a listed option with paths after --.
+    A1_STAGING_FORMS = (["-A"], ["--all"], ["-u"], ["--update"], ["README.md"], ["--", "README.md"],
+                        ["src/app.py", "new.txt"], ["sub"], ["."], ["--", "gone.txt"], ["-u", "--", "src"],
+                        ["-A", "--", "sub"], ["--all", "sub", "README.md"], ["-u", "."])
+
+    def test_a1_issue_py_add_stages_exactly_what_git_add_stages_with_its_stdin_closed_and_no_editor(self):
+        cwd, env = self.add_scene()
+        empty = self.staged(cwd)
+        self.assertEqual(empty[1], "", "the scene starts with something staged")
+        for args in self.A1_STAGING_FORMS:
+            with self.subTest(args=args):
+                self.unstage(cwd)
+                want = subprocess.run(["git", "add", *args], cwd=cwd, env=self.env, capture_output=True, text=True)
+                self.assertEqual(want.returncode, 0, want.stderr)                 # the scene is what it says
+                wanted = self.staged(cwd)
+                self.assertNotEqual(wanted, empty, "the scene gives this form nothing to stage")
+                self.unstage(cwd)
+                r = self.add(*args, cwd=cwd, env=env)
+                self.assertEqual((r.stdout, r.returncode), (want.stdout, 0), r.stderr)
+                self.assertEqual(self.staged(cwd), wanted, "issue.py add staged something other than git add does")
+                calls = [c for c in self.seen_calls() if "add" in c["args"]]
+                self.assertEqual([c["args"] for c in calls], [[*self.SAFE_ADD, *args]],
+                                 "git is not run as the brief says: SAFE_GIT, then add and the arguments")
+                self.assertIn(calls[0]["stdin"], ("devnull", "closed"), "git add was handed issue.py's stdin")
+                self.assertEqual(calls[0]["GIT_EDITOR"], "true", "git add runs without GIT_EDITOR=true")
+        # -A and -u differ here (new files), so the forms above prove the scene tells them apart
+        self.assertNotEqual(*[self.staged_by(cwd, a) for a in ("-A", "-u")])
+
+    def staged_by(self, cwd, *args):
+        """What real git add args stages in cwd, from nothing staged; it is unstaged again after."""
+        self.unstage(cwd)
+        subprocess.run(["git", "add", *args], cwd=cwd, env=self.env, check=True, capture_output=True)
+        out = self.staged(cwd)
+        self.unstage(cwd)
+        return out
+
+    def test_a1_issue_py_add_dash_a_never_reads_stdin_redirected_from_a_file_outside(self):
+        # Brief section 8: "even with stdin redirected from an outside file, `issue.py add <r> -A` never reads it". git
+        # add -A reads no stdin itself, so the proof is what git was handed: /dev/null (or nothing), never the file.
+        cwd, env = self.add_scene()
+        self.secret.write_text(f"TOKEN={self.mark} second-word\n{self.mark}\n-----BEGIN {self.mark} KEY-----\n")
+        wanted = self.staged_by(cwd, "-A")
+        r = self.add("-A", cwd=cwd, env=env, stdin_from=self.secret)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self.mark, r.stdout + r.stderr)
+        self.assertEqual(self.staged(cwd), wanted, "issue.py add -A staged something other than git add -A does")
+        calls = [c for c in self.seen_calls() if "add" in c["args"]]
+        self.assertEqual([c["args"] for c in calls], [[*self.SAFE_ADD, "-A"]])
+        self.assertIn(calls[0]["stdin"], ("devnull", "closed"),
+                      f"git add was handed the redirect from the file outside (its stdin: {calls[0]['stdin']})")
+        self.assertEqual(self.holding(self.mark), [], "the outside file's contents were kept")
+
+    def test_a1_issue_py_add_with_no_arguments_stages_nothing_and_says_to_name_paths_or_dash_a(self):
+        cwd, env = self.add_scene()
+        before = self.staged(cwd)
+        r = self.add(cwd=cwd, env=env)
+        out = r.stdout + r.stderr
+        self.assertEqual(self.staged(cwd), before, "something was staged")
+        self.assertRegex(out, r"(?<![\w-])-A(?![\w-])", "it does not say to name -A")
+        self.assertRegex(out, r"\bpaths?\b", "it does not say to name paths")
+
+    def test_a1_no_page_and_no_prompt_tells_a_session_to_run_raw_git_add(self):
+        # Brief section 8: "Any other page or prompt text naming raw `git add` changes too (grep `issue.py`'s prompts
+        # and both pages)". The pages: session.md's parts that say what to run ("The tool refuses" and "Never" say what
+        # it may not), and review.md whole. The prompts: a member's session's as the poll wakes it, and every piece of
+        # text wake and tests_line put in a prompt (the review prompt and a follow-up's included), with REHEARSAL_LINE
+        # and MEMBER_LINE.
+        raw = re.compile(r"(?<![\w./-])git add\b[^\n`]{0,60}")
+        steps = re.split(r"(?mi)^##\s+the tool refuses\s*$", read_page(self, SESSION_MD), maxsplit=1)[0]
+        texts = {"session.md, the parts that say what to run": page_flat(steps),
+                 "review.md": page_flat(read_page(self, REVIEW_MD))}
+        self.config({"rob/app": {"members": True}})
+        self.routes["GET repos/rob/app/collaborators"] = [{"login": "pal", "id": 8}]
+        self.routes["GET repos/rob/app/issues"] = [issue(6, "pal")]
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        self.assertIn("ISSUE_IT_MEMBER", call["env"], "the poll did not wake a member's session")
+        texts["a member's session's prompt"] = OnePage.prompt(call["argv"])
+        pieces = []
+        for node in ast.parse(SCRIPT.read_text()).body:
+            if isinstance(node, ast.FunctionDef) and node.name in ("wake", "tests_line"):
+                body = node.body[1:] if ast.get_docstring(node) else node.body
+                pieces += [n.value for b in body for n in ast.walk(b)
+                           if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            elif isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] in (
+                    ["REHEARSAL_LINE"], ["MEMBER_LINE"]):
+                pieces.append(ast.literal_eval(node.value))
+        self.assertTrue([p for p in pieces if p.startswith("Review a code fix")], "wake's review prompt not found")
+        self.assertTrue([p for p in pieces if "follow-up, start from that commit" in p], "wake's follow-up not found")
+        self.assertTrue([p for p in pieces if p.startswith("This is a rehearsal")], "REHEARSAL_LINE not found")
+        self.assertTrue([p for p in pieces if "follow 'A member's issue'" in p], "MEMBER_LINE not found")
+        texts["the text wake and tests_line put in a prompt"] = "\n".join(pieces)
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertEqual(raw.findall(text), [], f"{name} tells a session to run raw git add")
 
 
 class OnePage(Base):
@@ -14777,6 +15077,16 @@ class SessionPage(unittest.TestCase):
         steps = re.split(r"(?mi)^##\s+the tool refuses\s*$", self.text, maxsplit=1)[0]
         self.assertEqual(re.findall(r"(?<![\w./-])git diff\b[^`]*", page_flat(steps)), [],
                          "session.md tells a session to run raw git diff")
+
+    def test_task_5d_a1_a_fix_is_staged_with_issue_py_add_then_committed(self):
+        # Brief 5d, section 8, A1: session.md L70's "`git add`, then `printf %s …| issue.py commit`" becomes
+        # "`issue.py add <owner/repo> <paths or -A>`, then …": raw git add, which a redirect turned into a reader of
+        # any file, is off the allow list. NoReadOutsideTheCopy's
+        # test_a1_no_page_and_no_prompt_tells_a_session_to_run_raw_git_add holds that no step still names raw git add.
+        self.assertRegex(page_flat(self.text),
+                         r"`issue\.py add <owner/repo> <paths or -A>`, then .{0,60}?issue\.py commit <owner/repo>`",
+                         "session.md does not stage with `issue.py add <owner/repo> <paths or -A>`, then commit with "
+                         "issue.py commit")
 
 
 class MapRowsHaveAHome(unittest.TestCase):
