@@ -260,7 +260,7 @@ people, and are checked against the code.
   `commands/issue-it.md` (keeps only the owner's routes and help); `issue.py` (`claude_cmd` appends `session.md`,
   or `review.md` for a review session); `tests/test_issue.py`; `README.md`, `docs/DESIGN.md`, `permissions.md`
 - Do: write the page, judgement first, in the order: sort, ask before guessing, find the cause, fix test-first,
-  PR, gates, report, lesson. Target 100-120 lines (text-brian's playbook is 123). Every "Page" row of the map is
+  PR, gates, report, lesson. At most 140 lines (text-brian's playbook is 123). Every "Page" row of the map is
   on it; "the tool refuses X" replaces each explained rule. The 26 wording tests are replaced: code rows by Task
   5's tests, page rows by tests on `session.md`, and a test that the page is 140 lines at most (Rob's decision,
   2026-12-17; it was under 130) and that every map row has a home.
