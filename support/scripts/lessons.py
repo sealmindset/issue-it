@@ -3,7 +3,7 @@
 
   lessons.py search <words...>          the 6 closest confirmed lessons, from every repo: id, repo, plain, next_time
   lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner (in a
-                                        session, stdin is a pipe or a file inside the copy)
+                                        session, stdin is a pipe, a here-document or a file inside the copy)
   lessons.py list [waiting]             every lesson in full, or only those waiting for the owner
   lessons.py confirm|ignore|undo <id>   the owner's call on a lesson (never from a woken session)
   lessons.py stats                      counts by repo, fault and status
@@ -96,10 +96,13 @@ def stdin_outside():
     """issue.py's stdin_outside, the same rule, for `add` in a session: True when stdin is a regular file outside the
     copy this runs in (no folder of its path, links resolved, is the copy's top folder WORK/<owner>__<repo>/<copy>,
     or WORK when the working folder is not in a copy; folders compared, not names). False for a pipe, a terminal or
-    /dev/null, and where the system can't tell a file's path (neither mechanism exists; sessions are woken on macOS).
-    A file whose path or folders can't be read counts as outside."""
+    /dev/null; for a regular file with no name left on disk (link count 0: a shell's here-document or here-string,
+    the session's own text, as a pipe's is); and where the system can't tell a file's path (neither mechanism exists;
+    sessions are woken on macOS). A file whose path or folders can't be read counts as outside. A test holds this
+    copy and issue.py's to the same decisions."""
     try:
-        if not stat.S_ISREG(os.fstat(0).st_mode):
+        st = os.fstat(0)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink == 0:
             return False
     except OSError:     # no stdin at all: nothing to read
         return False
@@ -194,8 +197,8 @@ def main(a):
         print(json.dumps(search(" ".join(a[1:])), ensure_ascii=False, indent=1))
     elif a == ["add"]:
         if os.environ.get("ISSUE_IT_SESSION") and stdin_outside():     # before anything is read
-            print("refused: lessons.py add reads stdin only from a pipe or a file inside the copy, and this is a file "
-                  "outside it; nothing was read", file=sys.stderr)
+            print("refused: lessons.py add reads stdin only from a pipe, a here-document or a file inside the copy, "
+                  "and this is a named file outside it; nothing was read", file=sys.stderr)
             return 1
         try:
             data = json.load(sys.stdin)
