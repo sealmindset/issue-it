@@ -13833,6 +13833,33 @@ class SessionPage(unittest.TestCase):
                       "neither Sort's follow-up/conflict text nor Publish and open the pull request names "
                       "issue.py status <owner/repo> <n> fix-ready")
 
+    def test_adversarial_2_fix_ready_only_with_its_pull_request_open(self):
+        # Task 6 adversarial round 2 fix (reports/task-6-review-4.md Important 1; reports/task-6-adversarial-2.md
+        # finding 2): the fix-ready line applies only with the issue's pull request already open; with none yet,
+        # Publish's `pr` step holds instead (it sets fix-ready). Same accepted sections as the round 1 fix test.
+        sort = self.part(r"^sort\b", "Sort") or ""
+        publish = self.part(r"^publish\b.*\bpull request", "Publish and open the pull request") or ""
+        accepted = sort + "\n" + publish
+        hit = [s for s in page_block_sentences(accepted)
+               if "issue.py status <owner/repo> <n> fix-ready" in s
+               and re.search(r"pull request open|open pull request", s)
+               and re.search(r"\bnot pr\b", s)]
+        self.assertTrue(hit, "no sentence in Sort or Publish ties issue.py status <owner/repo> <n> fix-ready to "
+                             "an already open pull request and says not pr")
+
+    def test_adversarial_2_a_stuck_issue_gets_neither_looking_nor_fix_ready(self):
+        # Task 6 adversarial round 2 fix (reports/task-6-review-4.md Important 2; reports/task-6-adversarial-2.md
+        # finding 1): fix-ready while stuck clears needs-human and the queued Teams message, and lets the pull
+        # request be rebased and merged while the admin part still waits. The stuck rule must name both looking
+        # and fix-ready (the old file: "not looking and not fix-ready").
+        hit = [s for s in page_block_sentences(self.text)
+               if re.search(r"\bno (other )?status\b|\bset no\b", s)
+               and re.search(r"\b(not even|not|nor|including|even)\b[^.]{0,30}\blooking\b", s)
+               and re.search(r"\b(not even|not|nor|including|even)\b[^.]{0,30}\bfix-ready\b", s)
+               and re.search(r"\bstuck\b|\bdecide", s)]
+        self.assertTrue(hit, "no sentence says: while a person must still decide, set no status, not even looking "
+                             "or fix-ready")
+
 
 class MapRowsHaveAHome(unittest.TestCase):
     """Task 6: SessionPage's lists give every row of the map (docs/plans/close-the-gaps.md, "Rule by rule") exactly one
