@@ -11098,6 +11098,82 @@ class MustHoldInCode(Base):
             self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
         self.assertEqual((len(self.posted(5)), len(self.posted(6))), (2, 1))
 
+    # --- rule 13 through status (PR2 final fixes, A-M1): `status <owner/repo> <n> needs-answer "<question>"` posts a
+    # question too ("Waiting for an answer to the question below.", then the note). On a member's issue in a session it
+    # is held by the same one-question check ask runs, before anything is written. With no note it asks nothing.
+
+    WAITING = "Waiting for an answer to the question below."
+
+    def status_q(self, n, text, env):
+        """status needs-answer with text as its note: a question, asked through status."""
+        return self.run_it("status", "acme/app", str(n), "needs-answer", text, env=env)
+
+    def test_a_second_question_through_status_needs_answer_on_a_members_issue_is_refused_and_nothing_is_written(self):
+        self.members_repo(5)
+        env = self.member_sess("s1", 5)
+        r = self.ask(5, "Which page shows the error?", env)           # the one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_it("status", "acme/app", "5", "looking", env=env)  # the session carries on
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:looking"])
+        before = self.writes()
+        r = self.status_q(5, "And which browser?", env)                # a second question, through status
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual(self.writes(), before)                         # nothing posted or edited, no label made
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:looking"])
+        self.assertEqual(self.stage_of(5, "acme/app"), "looking")
+        self.assertNotIn("which browser", json.dumps(self.calls()).lower())
+        # the stage alone, with no note, asks nothing: not counted, not refused
+        r = self.run_it("status", "acme/app", "5", "needs-answer", env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:needs-answer"])
+
+    def test_the_first_question_through_status_needs_answer_on_a_members_issue_is_allowed(self):
+        self.members_repo(5)
+        env = self.member_sess("s1", 5)
+        r = self.status_q(5, f"Is it this one? {self.TOKEN}", env)     # refused before anything: not counted
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("secret", r.stderr)
+        self.assertEqual(self.writes(), [])
+        r = self.status_q(5, "Which page shows the error?", env)        # the one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("acme/app#5: needs-answer", r.stdout)
+        [body] = self.posted(5)
+        self.assertIn(self.WAITING, body)
+        self.assertIn("Which page shows the error?", body)
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:needs-answer"])
+        self.assertEqual(self.stage_of(5, "acme/app"), "needs-answer")
+
+    def test_ask_after_a_question_through_status_needs_answer_on_a_members_issue_is_refused(self):
+        self.members_repo(5)
+        env = self.member_sess("s1", 5)
+        r = self.status_q(5, "Which page shows the error?", env)        # the one question, through status
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        before = self.writes()
+        r = self.ask(5, "And which browser?", env)                      # a second one, through ask
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr.strip(), self.ONE_QUESTION)
+        self.assertEqual(self.writes(), before)
+        self.assertNotIn("which browser", json.dumps(self.calls()).lower())
+        self.assertEqual(self.issue_labels(5, "acme/app"), ["issue-it:needs-answer"])
+
+    def test_status_needs_answer_on_a_trusted_persons_issue_or_outside_a_session_is_not_counted(self):
+        self.members_repo(5)
+        env = self.member_sess("s1", 5, 8)            # one session: a member's #5 and a trusted person's #8
+        for text in ("Which page?", "Which browser?"):
+            r = self.status_q(8, text, env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.ask(8, "Which phone?", env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for text in ("Owner asks once.", "Owner asks twice."):
+            r = self.status_q(5, text, self.env)      # the owner's own shell: no session, no count
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.status_q(5, "Which page shows the error?", env)       # #8's questions left #5's one question
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [body] = self.status_comments(5, "acme/app")                    # the one status comment, edited
+        self.assertIn("Which page shows the error?", body)
+
     # --- rule 32: pr sets fix-ready itself
 
     def pr_scene(self, *extra):
@@ -12144,6 +12220,42 @@ class MustHoldInCode(Base):
                 self.assertEqual(self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"), net)  # not in the net
                 self.assertNotIn("ghp_", self.patch_seen(cwd))
                 self.refused_here(cwd, n, "fix-export", name, self.BINARY)
+
+    def test_the_binary_check_reads_the_sessions_own_commits_not_a_binary_the_default_branch_gained_since(self):
+        # PR2 final fixes, B-M4: the binary check reads origin/<default branch>..HEAD, the session's own commits, not
+        # the net change between the two. A binary file the default branch gained after the session's branch began is
+        # not the session's, so push publishes the session's work. A binary file in one of the session's own commits
+        # is refused, kept or removed by a later commit, and the refusal names it, never the default branch's file.
+        cwd = self.woken_copy(3)
+        self.range_with(cwd, "fix.txt", "fixed\n", self.sess(90))      # the session's own work, from origin/main
+        mine = self.head(cwd)
+        (self.checkout / "logo.png").write_bytes(b"\x89PNG\x00\x00\x01binary")   # then the default branch gains one
+        sh("git", "add", "logo.png", cwd=self.checkout)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "logo", cwd=self.checkout)
+        sh("git", "push", "-q", str(self.t / "origin.git"), "HEAD:main", cwd=self.checkout)
+        self.git_in(cwd, "fetch", "-q", "origin")
+        self.assertIn("logo.png", self.git_in(cwd, "ls-tree", "--name-only", "origin/main").split())
+        self.assertIn("-\t-\tlogo.png\n", self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"))   # net view
+        self.assertEqual(self.names_seen_from(cwd), ["fix.txt"])        # the session's own commits
+        r = self.run_it("push", "rob/app", "90", "fix", cwd=cwd, env=self.sess(90))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "issue-it/90-fix")
+        tip = subprocess.run(["git", "-C", str(self.t / "origin.git"), "rev-parse", "refs/heads/issue-it/90-fix"],
+                             capture_output=True, text=True).stdout.strip()
+        self.assertEqual(tip, mine)
+        for n, (case, removed) in enumerate((("kept", False), ("removed by a later commit", True)), start=91):
+            with self.subTest(case):
+                self.unpublish()
+                self.git_in(cwd, "switch", "-q", "--detach", mine)      # on the session's branch, main still ahead
+                (cwd / "blob.bin").write_bytes(b"\x00\x01\x02binary\n")
+                self.git_in(cwd, "add", "blob.bin")
+                self.commit_staged(cwd, n, "Add blob.bin")
+                if removed:
+                    self.git_in(cwd, "rm", "-q", "blob.bin")
+                    self.commit_staged(cwd, n, "Take blob.bin out again")
+                    self.assertNotIn("blob.bin", self.git_in(cwd, "diff", "--numstat", "origin/main", "HEAD"))
+                r = self.refused_here(cwd, n, "fix", "blob.bin", self.BINARY)
+                self.assertNotIn("logo.png", r.stderr)
 
     def test_push_refuses_a_file_whose_name_looks_like_a_secret_and_does_not_print_the_name_in_full(self):
         # item 4: an empty file has no line for the secret check to read, and a file header is skipped; the name
@@ -13755,9 +13867,13 @@ class SessionPage(unittest.TestCase):
         self.assertTrue([s for s in sents if re.search(r"\bassign", s)
                          and re.search(r"status comment (names|named)|named in your status comment", s)],
                         "no sentence says an assigned person is one your status comment names")
-        self.assertTrue(re.search(r"admin request\b[^.]{0,30}\bdone\b.{0,80}?\bdecided\b.{0,80}?\bchange nothing\b",
-                                  self.p),
-                        "no line says an admin request ends at done, saying what was decided, still changing nothing")
+        # PR2 final fixes, A4: "ends at `done` (you still change nothing), saying what was decided", so the two may
+        # come in either order, in the one sentence that ends an admin request at done
+        self.assertTrue([s for s in sents if re.search(r"admin request\b[^.]{0,30}\bdone\b", s)
+                         and re.search(r"\b(say|says|saying|tell|tells|telling)\b[^.]{0,30}\bdecided\b", s)
+                         and re.search(r"\bchange nothing\b", s)],
+                        "no sentence says an admin request ends at done, saying what was decided, still changing "
+                        "nothing")
 
     def test_item_09_a_stuck_issue_woken_while_a_person_must_still_decide_gets_no_status_not_even_looking(self):
         # B 7 (W14, MC2): `status looking` is not refused, and it takes needs-human and the queued Teams message away.
@@ -13891,6 +14007,50 @@ class SessionPage(unittest.TestCase):
                and "not even" not in s]
         self.assertTrue(hit, "no sentence says: once a person decides, set looking first (or carry on with "
                              "looking)")
+        # PR2 final fixes, A4: looking is set first, then the session carries on; never carry on, then looking
+        self.assertTrue([s for s in hit if "carry on" in s and s.index("looking") < s.index("carry on")],
+                        f"no such sentence names looking before carry on: {hit}")
+
+    # --- (k) PR2 final fixes, B-I2: rules of the old command file (commands/issue-it.md before Task 6) that no page
+    # kept, put back. Each check is a few short phrases in page_plain form, so the meaning is held without pinning the
+    # wording. MapRowsHaveAHome.RESTORED names each one's map row.
+
+    NO_RESULT = r"\b(no|never|not|nor|neither|without)\b[^.;:]{0,25}\bresults?\b"
+    NO_LESSON = r"\b(no|never|not|nor|neither|without)\b[^.;:]{0,40}\blessons?\b"
+    BRIEF_ONLY = (r"\bbrief is (the )?only\b|\bonly (the|your|its|a) brief\b"
+                  r"|\bbrief\b[^.;]{0,25}\bthe only (word|thing|comment|post|message)\b"
+                  r"|\bthe only (word|thing|comment|post|message)\b[^.;]{0,30}\bbrief\b")
+
+    def test_restored_an_admin_request_gets_no_result_and_no_lesson_the_brief_is_the_only_word(self):
+        # Old command file, "An admin request", step 4: "Promise nothing. The brief is the only word to the person:
+        # it says a person will decide, not that it will be done. No result comment, no lesson." The page's admin
+        # bullet ends "Promise nothing." while Report back tells every issue to run issue.py result.
+        sort = self.part(r"^sort\b", "Sort")
+        admin = [page_plain(i) for i in page_items(sort) if page_plain(i).startswith("- an admin request")]
+        self.assertEqual(len(admin), 1, "Sort has no one bullet that starts: An admin request")
+        for what, p in (("no result", self.NO_RESULT), ("no lesson", self.NO_LESSON),
+                        ("the brief is the only word", self.BRIEF_ONLY)):
+            with self.subTest(what):
+                self.assertRegex(admin[0], p, f"the admin bullet does not say: {what}")
+        # Report back does not tell an admin request to post a result: every sentence there that names issue.py
+        # result names the admin exception, or Report back itself says an admin request gets no result
+        report = page_block_sentences(self.part(r"^report\b", "Report back"))
+        unqualified = [s for s in report if "issue.py result" in s and "admin" not in s]
+        excepted = [s for s in report if "admin" in s and re.search(self.NO_RESULT, s)]
+        self.assertTrue(excepted or not unqualified,
+                        f"Report back tells every issue to run issue.py result, an admin request too: {unqualified}")
+
+    def test_restored_a_members_issue_result_says_a_trusted_person_reads_and_merges_it(self):
+        # Old command file, "A member's issue": "Stop at the open pull request. `issue.py ready` is refused for a
+        # member's issue: a trusted person reads and merges it. Say so in the result." (map row 11 kept only the
+        # refusal, in code). Said in the member part, in one sentence or that sentence and the next.
+        member = page_plain(self.part(r"^a member's issue$", "A member's issue"))
+        sents = re.split(r"(?<=[.!?])\s+", member)
+        merges = [i for i, s in enumerate(sents) if re.search(r"\btrusted (person|people)\b", s)
+                  and re.search(r"\bmerg", s) and re.search(r"\b(reads?|reviews?|checks?)\b", s)]
+        self.assertTrue(merges, "the member part does not say a trusted person reads and merges the pull request")
+        self.assertTrue([i for i in merges if any(re.search(r"\bresults?\b", x) for x in sents[i:i + 2])],
+                        "the member part does not say to tell them so in the result")
 
 
 class MapRowsHaveAHome(unittest.TestCase):
@@ -13928,6 +14088,29 @@ class MapRowsHaveAHome(unittest.TestCase):
         self.assertEqual({n for n, k in kind.items() if k == "review"}, S.REVIEW_ROWS)
         self.assertEqual({n for n, k in kind.items() if k == "same as"}, set(S.SAME_AS))
 
+    # PR2 final fixes, B-I2: three rules of the old command file that a map row holds only in part were on no page;
+    # each is put back, with a test. (map row, words its "Today's rule" holds, the class and test that hold the rule)
+    RESTORED = (
+        (46, "admin request", "SessionPage",
+         "test_restored_an_admin_request_gets_no_result_and_no_lesson_the_brief_is_the_only_word"),
+        (11, "`ready` refused", "SessionPage", "test_restored_a_members_issue_result_says_a_trusted_person_reads_and_"
+                                               "merges_it"),
+        (59, "log contents", "ReviewPage", "test_restored_the_review_never_posts_a_secret_a_token_a_password_or_log_"
+                                           "contents"))
+
+    def test_the_rules_put_back_after_the_final_review_name_their_map_row_and_their_test(self):
+        plan = (ROOT / "docs" / "plans" / "close-the-gaps.md").read_text()
+        table = plan.split("## Rule by rule", 1)[1].split("\n## ", 1)[0]
+        rules = {}
+        for line in table.splitlines():
+            if re.match(r"\|\s*\d+\s*\|", line):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                rules[int(cells[0])] = cells[1]
+        for row, words, cls, test in self.RESTORED:
+            with self.subTest(row=row):
+                self.assertIn(words.lower(), rules[row].lower(), f"map row {row} is not the rule {words!r}")
+                self.assertTrue(callable(getattr(globals()[cls], test, None)), f"{cls}.{test} does not exist")
+
 
 class ReviewPage(unittest.TestCase):
     """Task 6: support/references/review.md, all a review session gets: the review criteria (map row 15), how to
@@ -13964,6 +14147,16 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual([s for s in page_sentences(self.text) if re.search(r"(?<![\w./-])gh(?![\w-])", s)
                           and not re.search(r"\b(never|no|not)\b", s)], [])
         self.assertNotIn("playbook", self.p)
+
+    def test_restored_the_review_never_posts_a_secret_a_token_a_password_or_log_contents(self):
+        # PR2 final fixes, B-I2. The old command file, which a review session got whole, said in Never: "Never post a
+        # secret, a token, a password, or log contents in a comment, a pull request or a commit message." (map row
+        # 59). session.md keeps it; review.md, all a review session gets now, had lost it. One sentence holds it.
+        what = (r"\bsecrets?\b", r"\btokens?\b", r"\bpasswords?\b", r"\blog contents\b")
+        said = [s for s in page_sentences(self.text) if re.search(r"\b(never|no|not|nor)\b", s)
+                and all(re.search(p, s) for p in what)]
+        self.assertTrue(said, "review.md has no sentence saying the review never posts a secret, a token, a password "
+                              "or log contents")
 
 
 class CommandFile(unittest.TestCase):
