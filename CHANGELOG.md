@@ -31,8 +31,9 @@ must keep are held in code, not only in its instructions.
   binary file that the default branch itself added or removed after the session started is no longer refused by
   mistake. Every commit the session made is still checked.
 - New `issue.py diff <owner/repo> [<git diff arguments>]`: git's diff of the session's copy, run from its top folder,
-  printing git's output and exiting with git's code. A restricted or review session reads a change with it in place of
-  raw `git diff` (below); `session.md`'s conflict step and `review.md`'s first step name it.
+  with the options on a short list (below), printing git's output and exiting with git's code. A restricted or review
+  session reads a change with it in place of raw `git diff` (below); `session.md`'s conflict step, `review.md`'s first
+  step and the review session's prompt name it.
 - git 2.28 or newer is needed to publish: the push checks use an option older git does not know, so with an older
   git `push` prints FAILED and publishes nothing. git 2.38 or newer is needed for the bare-repo refusal below: older
   git ignores that setting, and the rule that `issue.py`'s `commit`, `test`, `push` and `pr` run only from the
@@ -73,18 +74,30 @@ today's behaviour:
   `git diff --no-index /dev/null <file>`, or `git diff /dev/null <file>` with no flag at all (git turns to that by
   itself when one of exactly two paths is outside the copy), such a session could print any file you can read: your
   SSH keys, `gh`'s sign-in, `~/.claude/issue-it/config.json`.
-- git's `--no-index`, `--pathspec-from-file` and `--stdin` in a restricted or review session, on any git command:
-  `git add --pathspec-from-file=<file>` printed the file's lines in its errors, and `git log --stdin` fed by a
-  redirect printed its first line.
-- `issue.py diff` with `--no-index`, an option that reads or writes a file (`--output`, `-O`, `--orderfile`) or
-  starts a program (`--ext-diff`, `--textconv`), or any argument or option value that is an absolute path, starts
-  with `~`, or is a path outside the copy, links followed. The side effect: a session can no longer diff against
-  `/dev/null` or a file outside its copy.
+- git's `--no-index`, `--pathspec-from-file` in any spelling (every option starting `--pathspec`, so git's own
+  abbreviations such as `--pathspec-from=` and `--pathspec-fr=` too), `--parseopt` and `--stdin` in a restricted or
+  review session, on any git command: `git add --pathspec-from-file=<file>` printed the file's lines in its errors,
+  `git rev-parse --parseopt -- -h` fed by a redirect printed its lines up to one that is exactly `--`, and
+  `git log --stdin` fed by a redirect printed its first line.
+- `issue.py diff` with any option off its list. It takes only `--cached`, `--staged`, `--stat`, `--numstat`,
+  `--shortstat`, `--name-only`, `--name-status`, `--summary`, `-p`, `--patch`, `-u`, `-U<digits>`,
+  `--unified=<digits>`, `-w`, `--ignore-all-space`, `-b`, `--ignore-space-change`, `--ignore-blank-lines`,
+  `--word-diff` (alone, or `=plain`, `=color`, `=porcelain` or `=none`), `--color=never`, `=always` or `=auto`,
+  `--no-color`, `-R`, `-a`, `--text`, `--check`, `-M`, `--find-renames`, `--diff-filter=<letters>`, `--merge-base`,
+  `--minimal`, `--patience`, `--histogram`, `-W`, `--function-context`, `--exit-code` and `--`, each written exactly
+  so. Anything else that starts with `-` is refused: `--no-index`, an option that reads or writes a file (`--output`,
+  `-O`, `--orderfile`) or starts a program (`--ext-diff`, `--textconv`), git's abbreviation of a long option
+  (`--no-ind`), a bundle of short options (`-Rw`), and `--end-of-options`. Also refused: any other argument, before
+  or after `--`, that is absolute, starts with `~`, has a `..` part (`src/../x`; `main...HEAD` has none), or leads
+  outside the copy, links followed. The side effect: a session can no longer diff against `/dev/null` or a file
+  outside its copy, nor use an option off the list (`--relative`, `-S`, `--color-words`, `--stat=<width>`).
 - In a session (`ISSUE_IT_SESSION` set), `issue.py` (`ask`, `result`, `escalate`, `commit`, `pr`, `review`,
   `check-text`) and `lessons.py add` reading stdin from a file outside the copy:
-  `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json` would have posted that file. A pipe and a file
-  inside the copy are read as before, and so is anything in your own shell. Where the system can't tell a file's
-  path (neither macOS's `F_GETPATH` nor Linux's `/proc/self/fd/0`), stdin is read as before.
+  `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json` would have posted that file. A pipe, a
+  here-document or here-string (`<<EOF`, `<<<`: the shell hands it over as a file with no name left on disk, which
+  counts as a pipe) and a file inside the copy are read as before, and so is anything in your own shell. Where the
+  system can't tell a file's path (neither macOS's `F_GETPATH` nor Linux's `/proc/self/fd/0`), stdin is read as
+  before.
 
 ## 0.16.0 -- 2026-12-16
 
