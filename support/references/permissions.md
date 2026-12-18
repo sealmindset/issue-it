@@ -104,45 +104,46 @@ turns it off. A session can't change it. With it on:
     its own repo only;
   - `lessons.py add` stores the session's repo, whatever the lesson says.
 
-  Only when `ISSUE_IT_SESSION` is set (a command merely run inside a copy has no such limit), `ask` refuses a second
-  question from that session on a member's issue (one `members.json` records). A question on the pull request this
-  skill opened for that issue counts as one on the issue, in either order. If this Mac's record of those pull
-  requests (`prs.json`) can't be read in a repo with a member's issue, `ask` refuses rather than guess.
+  Only when `ISSUE_IT_SESSION` is set (a command merely run inside a copy has no such limit), a second question from
+  that session on a member's issue (one `members.json` records) is refused, asked through `ask` or through
+  `status <owner/repo> <n> needs-answer` with the question as its note. A question on the pull request this skill
+  opened for that issue counts as one on the issue, in either order. If this Mac's record of those pull requests
+  (`prs.json`) can't be read in a repo with a member's issue, the question is refused rather than guessed.
 
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
   commands (last section).
 - **Commit, push and pull request** go through `issue.py commit`, `push` and `pr`:
-  - `commit` runs only inside a copy, takes the message on stdin, refuses a message that looks like a secret, and
-    turns git hooks off (`core.hooksPath=/dev/null`, `--no-verify`).
-  - `push` runs only inside a copy and publishes `HEAD` as `issue-it/<n>-<words>`, never forced, hooks off. The
-    branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this Mac, with
-    the commit it pushed), and then only a fast-forward. One exception: after the poll finds that pull request in
-    conflict with the default branch, the next `push` may replace the branch, once, with `--force-with-lease` set
-    to the commit this skill recorded. If anyone else has pushed to it since, GitHub refuses. It refuses a range from the default branch that has a merge commit or a binary file,
-    and refuses when its secret check fires, naming the file (never the secret). It also refuses any change to a
-    file named `CODEOWNERS` (anywhere, in any case) or to a CI, hook or git settings file (`.github/`, `.husky/`,
-    `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`, `.gitattributes`, `.gitmodules`, `.devcontainer/`,
-    `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`, `.mcp.json` and the like), in any commit of the range,
-    renaming one away included: you make that change by hand.
-  - `pr` runs only inside a copy, opens one pull request per issue on the watched repo, from that issue's
-    `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and adds
-    "Fixes #n" itself. Then it sets the issue's stage to `fix-ready` itself, with the link as the note, as `status`
+  - `commit` runs only inside a copy, from its top folder, takes the message on stdin, refuses a message that looks like
+    a secret, and turns git hooks off (`core.hooksPath=/dev/null`, `--no-verify`).
+  - `push` runs only inside a copy, from its top folder, and publishes `HEAD` as `issue-it/<n>-<words>`, never forced,
+    hooks off. The branch must be new on GitHub, or the one this skill already pushed for that issue (recorded on this
+    Mac, with the commit it pushed), and then only a fast-forward. One exception: after the poll finds that pull request
+    in conflict with the default branch, the next `push` may replace the branch, once, with `--force-with-lease` set to
+    the commit this skill recorded. If anyone else has pushed to it since, GitHub refuses. It refuses a range from the
+    default branch that has a merge commit or a binary file, and refuses when its secret check fires, naming the file
+    (never the secret). It also refuses any change to a file named `CODEOWNERS` (anywhere, in any case) or to a CI, hook
+    or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
+    `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`,
+    `.mcp.json` and the like), in any commit of the range, renaming one away included: you make that change by hand.
+  - `pr` runs only inside a copy, from its top folder, opens one pull request per issue on the watched repo, from that
+    issue's `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and
+    adds "Fixes #n" itself. Then it sets the issue's stage to `fix-ready` itself, with the link as the note, as `status`
     would, unless the issue is stuck (then the stage is left as it is).
-  - `test` runs only inside a copy, and runs only the test commands you set for the repo, exactly as you set them,
-    one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is stopped
-    and counts as failed. When a command ends, or is stopped, everything still in its process group is stopped
-    too (a test server it left running, say), before its result is printed. Out of reach: a process that leaves
-    the group (`setsid`, or a tool that moves to a group of its own, such as GNU `timeout` without `--foreground`
-    or a shell with `set -m`), and whatever is left by a command that kills the small process running it
-    (`kill -9`, say). It is refused when no test command is set, for a member's issue, and while the copy has a
-    change not committed (a file git does not ignore counts). It records each run for that issue on this Mac (the
-    commit, passed or not, the commands, the time; the newest 20 are kept), and a passing run names the newest
-    failing run at an earlier commit. A later failing run at the pushed head withdraws the pass; a later passing run
-    there does not. A pass at an older head of the line does not count once a run has failed at a newer one. A run
-    during which a file of the copy changed, even one put back before it ended, records nothing; so does a run whose
-    test command itself changes, touches or leaves a file git does not ignore. `ready` and the merge of a code fix
-    read those records (`low-risk.md`). It adds nothing a session could not already run: the same commands are on
-    its allow list. The check for a change during a run does not look at files inside a submodule.
+  - `test` runs only inside a copy, from its top folder, and runs only the test commands you set for the repo, exactly
+    as you set them, one after another with the shell, at the top of the copy. Each may run 30 minutes; past that it is
+    stopped and counts as failed. When a command ends, or is stopped, everything still in its process group is stopped
+    too (a test server it left running, say), before its result is printed. Out of reach: a process that leaves the
+    group (`setsid`, or a tool that moves to a group of its own, such as GNU `timeout` without `--foreground` or a shell
+    with `set -m`), and whatever is left by a command that kills the small process running it (`kill -9`, say). It is
+    refused when no test command is set, for a member's issue, and while the copy has a change not committed (a file git
+    does not ignore counts). It records each run for that issue on this Mac (the commit, passed or not, the commands,
+    the time; the newest 20 are kept), and a passing run names the newest failing run at an earlier commit. A later
+    failing run at the pushed head withdraws the pass; a later passing run there does not. A pass at an older head of
+    the line does not count once a run has failed at a newer one. A run during which a file of the copy changed, even
+    one put back before it ended, records nothing; so does a run whose test command itself changes, touches or leaves a
+    file git does not ignore. `ready` and the merge of a code fix read those records (`low-risk.md`). It adds nothing a
+    session could not already run: the same commands are on its allow list. The check for a change during a run does not
+    look at files inside a submodule.
 - **The poll keeps its pull requests current.** At each poll, for each open pull request this skill opened whose
   branch is still at the commit it pushed: when the default branch has moved, the poll asks GitHub to rebase it
   (GitHub does the rebase and refuses if the branch moved in the meantime), and records the new commit. With more

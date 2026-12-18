@@ -127,16 +127,18 @@ tightened as follows. `support/references/permissions.md` is the full account of
   written in, the repo's `test_commands`) and a deny list that wins over it. Installed skills do not load in
   restricted mode, so the session follows the steps on its page, `support/references/session.md`. `full` is `bypassPermissions`: a session
   there has no walls. `merge_code_fixes on` needs `--i-understand`.
-- **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`,
-  `push` and `pr`, inside a copy, with git hooks off. A branch is `issue-it/<n>-<words>`, never forced: new, or the
-  one this skill already pushed for that issue, as a fast-forward. `push` refuses merge commits, binary files and
-  anything its secret check catches. The secret check is a net for known token shapes, not a proof: it misses
-  unknown formats, split or encoded secrets. One pull request per issue; `@mentions` and closing keywords in
-  anything the skill posts are put in backticks.
+- **Publishing.** Committing, publishing a branch and opening the pull request go only through `issue.py commit`, `push`
+  and `pr`, run from a copy's top folder (never a folder below it), with git hooks off. A branch is
+  `issue-it/<n>-<words>`, never forced: new, or the one this skill already pushed for that issue, as a fast-forward.
+  `push` refuses merge commits, a binary file in any commit of the range, an added line holding a NUL byte (UTF-16 text
+  has one between its letters), a change to a file named `CODEOWNERS` anywhere or to a CI, hook or settings file, a file
+  name that looks like a secret, and anything its secret check catches. The secret check is a net for known token
+  shapes, not a proof: it misses unknown formats, split or encoded secrets. One pull request per issue; `@mentions` and
+  closing keywords in anything the skill posts are put in backticks.
 - **The scripts hold a session to its job.** With `ISSUE_IT_SESSION` set, or inside a copy, the scripts refuse
   every change to what is watched, who is trusted, the permission, the test commands, the schedule and a
   lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
-  questions and results. Lessons keep only their fields (600 characters each), always wait for the owner, and a
+  questions, results and briefs. Lessons keep only their fields (600 characters each), always wait for the owner, and a
   later session sees only the confirmed ones' plain words.
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.

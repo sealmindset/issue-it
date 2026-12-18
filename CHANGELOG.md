@@ -5,9 +5,8 @@
 Every woken session now follows one short page instead of the whole command file, and more of the rules a session
 must keep are held in code, not only in its instructions.
 
-- A woken session is given one page as its system prompt: `support/references/session.md`, 141 lines at most (the
-  cap was 130; Rob raised it to 140 and then to 141 so no rule is lost). A review session gets
-  `support/references/review.md` instead. Neither session is given the command file. The prompt names the running
+- A woken session is given one page as its system prompt: `support/references/session.md`, 141 lines at most. A
+  review session gets `support/references/review.md` instead. Neither session is given the command file. The prompt names the running
   version (`Version line: /issue-it X.Y.Z`) and says "Follow the page in your system prompt". The command file,
   `commands/issue-it.md`, keeps the owner's routes, help, update steps and set dialogues; its "An issue link" route
   works the issue in that session from the installed `session.md`.
@@ -20,9 +19,9 @@ must keep are held in code, not only in its instructions.
   is added by `issue.py`; `ready` needs the recorded test runs, and `done` is refused while the pull request is
   open (both since 0.16.0). New in code in this version: one question on a member's issue, `pr` setting
   `fix-ready`, and `push` refusing `CODEOWNERS` (below).
-- The page also says what to do in two places the old file left open: after a follow-up or a redo, with the pull
-  request still open and the issue not stuck, set `fix-ready` again with `status`, not `pr` (it refuses a second
-  pull request); and once a person decides a stuck issue, set `looking` first, then carry on.
+- The page keeps two steps of the old file and spells them out: after a follow-up or a redo, with the pull request
+  still open and the issue not stuck, set `fix-ready` again with `status`, not `pr` (it refuses a second pull
+  request); and once a person decides a stuck issue, set `looking` first, then carry on.
 - `pr` now sets the issue's stage to `fix-ready` itself, with the link as the note, exactly as
   `status <owner/repo> <n> fix-ready "<link>"` would, unless the issue is stuck (then the stage is left as it is).
   If it can't (the label can't be set, or `problems.json` can't be read), the pull request stays opened and
@@ -39,10 +38,11 @@ must keep are held in code, not only in its instructions.
 Now refused. Each is new in this version, and each is an exception to the rule that a new behaviour's default keeps
 today's behaviour:
 
-- A second `ask` from one session on a member's issue (one `members.json` records). A question on the pull request
-  this skill opened for that issue counts as one on the issue, in either order. `ask` also refuses, in one line,
-  when it can't read what it counts with: this Mac's record of the pull requests (`prs.json`) in a repo with a
-  member's issue, or the session's own question record. The owner's own shell has no such limit.
+- A second question from one session on a member's issue (one `members.json` records), asked through `ask` or
+  through `status <owner/repo> <n> needs-answer` with the question as its note. A question on the pull request this
+  skill opened for that issue counts as one on the issue, in either order. Either also refuses, in one line, when it
+  can't read what it counts with: this Mac's record of the pull requests (`prs.json`) in a repo with a member's
+  issue, or the session's own question record. The owner's own shell has no such limit.
 - `push` of a range that touches a file named `CODEOWNERS`, anywhere, in any case, renaming one away included: the
   owner makes that change by hand.
 - `push` of a range with a binary file in any of its commits (before, only the range's net change was read), a
