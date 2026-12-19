@@ -10,7 +10,7 @@ stakes: critical
 parent: E02
 files: [support/scripts/issue.py, tests/test_issue.py, tests/stand-in/gh, docs/DESIGN.md, support/references/permissions.md, commands/issue-it.md, README.md]
 created: 2026-12-13
-updated: 2026-12-13
+updated: 2026-12-19
 ---
 
 ## Goal -- the outcome we want
@@ -46,3 +46,6 @@ The owner, in his words (2026-12-13): "on my personal account I tend to have 3 o
 - 2026-12-13: How far -- "Fix it, then merge by the repo's rules".
 - 2026-12-13: How to build -- "Add alongside, rehearse on issue-it": a new, separate path (its own event, its own publish command that can only add a normal commit to that one pull request's branch, its own merge check); today's issue flow and its publishing wall stay untouched. Rehearsed on the stand-in tests, then on one throwaway docs-only pull request in sealmindset/issue-it with the switch on only there.
 - 2026-12-13: Assumptions shown to the owner with that question and not corrected (the assistant's, not his words): "recently" is a commit or file change in the last 4 hours; unsaved changes in the worktree always count as his, however old; a bot's dependency update is fixed but never merged by a session; a per-repo switch, off by default; the two older cards (E02-S5, E02-S6) stay open until this ships; it is built on top of 0.15.0.
+
+## Notes
+- 2026-12-19, parked by the owner's pick ("Follow the plan; park S12"): this card is done as Task 13 of the approved plan `docs/plans/close-the-gaps.md` (PR 1 of 5 is #29), not on its own. A first build exists on the branch `feat/work-pulls` (commit `a25b08f`, version 0.16.0 there, 323 unit tests passing, never independently reviewed, never merged). Task 13 can reuse its code and tests, but it was built on the old bot rule ("fixed but never merged"); the owner's 2026-12-14 decision lets listed bots merge after the gates. The branch also holds the card "A session settles a conflict that needs a merge" (E02-S16), not filed on main.
