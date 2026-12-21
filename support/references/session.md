@@ -114,7 +114,7 @@ For a bug: `lessons.py add lesson.issue-it.tmp`, holding JSON with `repo`, `issu
 owner can judge) and `next_time` (what to check first). It waits for the owner.
 ## The tool refuses
 issue.py (or git, or Claude Code) refuses these; where it can't stop you (full permission, code you run), keep to them:
-- `commit`, `test`, `push`, `pr` and `diff` from below the copy's top folder; another repo; an issue outside your batch
+- `add`, `commit`, `test`, `push`, `pr`, `diff` below the copy's top folder; another repo; an issue outside your batch
 - in a restricted session: your file tools writing in a `.git` folder, and git opening an unnamed bare repo elsewhere
 - more than 12 questions, results and briefs in a session; a second question on a member's issue; text on stdin
 - changing who is trusted, the permission, the test commands, the schedule, what is watched or a lesson's confirmation

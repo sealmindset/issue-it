@@ -333,8 +333,10 @@ back.
 **With a test command set, a session can run any code it writes. Restricted is only as safe as the text it
 reads.** The session can change the tests before it runs them, and they run as you. That code can read your home
 folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change this
-skill's own settings, lessons and records (a recorded test run too) in `~/.claude/issue-it/`. So "a session can't widen its own powers" and "a session
-acts on its own repo and issues only" hold only for a restricted repo with no test command set.
+skill's own settings, lessons and records (a recorded test run too) in `~/.claude/issue-it/`. So "a session can't
+widen its own powers" and "a session acts on its own repo and issues only" hold only for a restricted repo with no
+test command set, and only while Claude Code refuses an environment prefix such as `ISSUE_IT_HOME=` on an allowed
+command, which would point the scripts at settings the session wrote, test command and all (to be checked live).
 
 **In full mode every never-rule is prose.** The session can run anything, so the scripts' refusals are speed
 bumps, not walls. That includes everything that lets a code fix merge: a full session could forge a review

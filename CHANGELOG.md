@@ -30,6 +30,8 @@ must keep are held in code, not only in its instructions.
 - `push`'s binary check now reads the session's own commits (`origin/<default branch>..HEAD`) one by one, so a
   binary file that the default branch itself added or removed after the session started is no longer refused by
   mistake. Every commit the session made is still checked.
+- `push` no longer fails on a commit holding text that is not UTF-8: the checks read such a line as Latin-1 too, and
+  publish it when no secret is found (it used to be refused by accident).
 - New `issue.py diff <owner/repo> [<git diff arguments>]`: git's diff of the session's copy, run from its top folder,
   with the options on a short list (below), printing git's output and exiting with git's code. A restricted or review
   session reads a change with it in place of raw `git diff` (below); `session.md`'s conflict step, `review.md`'s first

@@ -2275,7 +2275,8 @@ def poll_repo(repo, cfg, login, dry, slots=None, guarded=False):
         issue_of = pr_issues(repo)
         held = [e for e in to_wake if issue_of.get(e.get("number"), e.get("number")) in member_ns]
         to_wake = [e for e in to_wake if e not in held]
-        # A review session only reads: it runs alone, when nothing else is waiting (the rest may change the fix).
+        # A review session changes no code (it writes only its review file): it runs alone, when nothing else is
+        # waiting (the rest may change the fix).
         reviews = [e for e in to_wake if e["kind"] == "review"]
         to_wake = [e for e in to_wake if e["kind"] != "review"] or held or reviews
         review = to_wake is reviews and bool(reviews)
