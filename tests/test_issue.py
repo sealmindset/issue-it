@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -131,6 +132,45 @@ class Base(unittest.TestCase):
         """The environment wake() gives a session."""
         return dict(self.env, ISSUE_IT_SESSION="t1", ISSUE_IT_REPO=repo,
                     ISSUE_IT_NUMBERS=",".join(str(n) for n in numbers))
+
+    # Task 5d adversarial round 2 (brief section 9, Rob's pick of 2026-12-21, "Named file only"): in a session these
+    # read their text only from a file named last on the line, inside the copy, and never stdin; review takes its text
+    # as its last arguments. The owner's own shell keeps stdin.
+    TEXT_COMMANDS = ("ask", "result", "escalate", "commit", "pr", "check-text", "review")
+
+    def work(self, env=None):
+        """Where issue.py puts the session copies for env (its WORK)."""
+        e = env or self.env
+        return Path(e.get("ISSUE_IT_WORK") or Path(e.get("ISSUE_IT_HOME") or self.home) / "work")
+
+    def text_copy(self, repo="rob/app"):
+        """A session's copy of repo where issue.py puts them (a folder right under WORK/<owner>__<repo> holding a .git
+        folder), for a text command that needs no copy of its own (ask, result, escalate, check-text): in a session its
+        text file must be inside the copy it runs in."""
+        copy = self.work() / repo.replace("/", "__", 1) / "text-copy"
+        if not (copy / ".git").is_dir():
+            copy.mkdir(parents=True, exist_ok=True)
+            sh("git", "init", "-q", str(copy))
+        return copy
+
+    def say(self, *args, text, cwd=None, env=None):
+        """issue.py <args> handed text the way the shell it runs in must hand it. In a session (ISSUE_IT_SESSION set):
+        review gets text as its last argument; every other text command gets it in `<command>.issue-it.tmp`, written
+        in the copy and named last on the line, with nothing on stdin. The copy is cwd, or text_copy() for a command
+        that needs no copy of its own; a cwd outside WORK (a test of a refusal that comes first, such as commit away
+        from a copy) gets the name only, and nothing is written there. In the owner's shell, or for a command that
+        reads no text, text goes on stdin, as before."""
+        env = env or self.env
+        if not env.get("ISSUE_IT_SESSION") or args[0] not in self.TEXT_COMMANDS:
+            return self.run_it(*args, stdin=text, cwd=cwd, env=env)
+        if args[0] == "review":
+            return self.run_it(*args, text, cwd=cwd, env=env)
+        if cwd is None and args[0] in ("ask", "result", "escalate", "check-text"):
+            cwd = self.text_copy(env.get("ISSUE_IT_REPO") or "rob/app")
+        name = f"{args[0]}.issue-it.tmp"
+        if cwd is not None and Path(cwd).resolve().is_relative_to(self.work(env).resolve()):
+            (Path(cwd) / name).write_text(text)
+        return self.run_it(*args, name, cwd=cwd, env=env)
 
     def woken_copy(self, n=3):
         """Wake a session for issue n and return its copy."""
@@ -351,11 +391,13 @@ class TrustBoundary(Base):
         self.assertFalse([a for a in scripts if a.endswith(".py *)")])     # no wildcard on a whole script
         self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "issue.py" in a),
                          sorted(["thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *",
-                                 "escalate rob/app *", "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *",
-                                 "check-text", "problem list", "test rob/app *",       # test: Task 3
+                                 "escalate rob/app *", "commit rob/app *", "push rob/app *", "pr rob/app *",
+                                 "lowrisk rob/app *", "check-text *", "problem list", "test rob/app *",  # test: Task 3
                                  "diff rob/app", "diff rob/app *",                     # diff: Task 5d
                                  "add rob/app", "add rob/app *"]))                     # add: Task 5d, A1
-        self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add", "search *"])
+        # Task 5d adversarial round 2 (brief section 9, S3): commit, check-text and lessons.py add take the file their
+        # text is in, named last on the line, so each gets ` *`
+        self.assertEqual(sorted(a.split(".py ", 1)[1][:-1] for a in scripts if "lessons.py" in a), ["add *", "search *"])
         for d in ("Bash(git -c *)", "Bash(git config *)", "Bash(git remote *)", "Bash(git push)", "Bash(git push *)",
                   "Bash(git commit *)", "Bash(git branch -D *)", "Bash(git * --upload-pack*)"):
             self.assertIn(d, deny)
@@ -639,8 +681,8 @@ class TrustBoundary(Base):
         cwd, env = self.woken_copy(3), self.sess(3)
         (cwd / "fix.txt").write_text("fixed\n")
         sh("git", "add", "fix.txt", cwd=cwd)
-        self.assertEqual(self.run_it("commit", "rob/app", stdin="Fix the export", cwd=cwd, env=env).returncode, 0)
-        self.assertEqual(self.run_it("commit", "rob/app", stdin="x", cwd=self.checkout, env=env).returncode, 1)
+        self.assertEqual(self.say("commit", "rob/app", text="Fix the export", cwd=cwd, env=env).returncode, 0)
+        self.assertEqual(self.say("commit", "rob/app", text="x", cwd=self.checkout, env=env).returncode, 1)
         r = self.run_it("push", "rob/app", "3", "fix-export", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "issue-it/3-fix-export")
@@ -660,7 +702,7 @@ class TrustBoundary(Base):
         cwd, env = self.woken_copy(3), self.sess(3)
         (cwd / "settings.txt").write_text("key = ghp_abcdefghijklmnopqrstuvwxyz0123\n")
         sh("git", "add", "settings.txt", cwd=cwd)
-        self.assertEqual(self.run_it("commit", "rob/app", stdin="add settings", cwd=cwd, env=env).returncode, 0)
+        self.assertEqual(self.say("commit", "rob/app", text="add settings", cwd=cwd, env=env).returncode, 0)
         r = self.run_it("push", "rob/app", "3", "fix-settings", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("settings.txt", r.stderr)
@@ -673,8 +715,8 @@ class TrustBoundary(Base):
         self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
         cwd, env = self.woken_copy(3), self.sess(3)
         ok = json.dumps({"title": "Fix the export", "body": "Thanks @alice. This fixes #12 and closes rob/app#4."})
-        self.assertEqual(self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, env=env).returncode, 1)
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, cwd=cwd, env=env)
+        self.assertEqual(self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=ok, env=env).returncode, 1)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=ok, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
         self.assertEqual((post["body"]["head"], post["body"]["base"]), ("issue-it/3-fix-export", "main"))
@@ -690,7 +732,7 @@ class TrustBoundary(Base):
                ("issue-it/4-fix-export", {"title": "x", "body": "y"}), ("issue-it/3-fix-export", "not json"),
                ("issue-it/3-fix-export", {"title": "again", "body": "a second pull request"})]
         for head, data in bad:
-            r = self.run_it("pr", "rob/app", "3", head, stdin=json.dumps(data) if isinstance(data, dict) else data,
+            r = self.say("pr", "rob/app", "3", head, text=json.dumps(data) if isinstance(data, dict) else data,
                             cwd=cwd, env=env)
             self.assertEqual(r.returncode, 1, (head, data))
         self.assertEqual(len([c for c in self.calls() if c["method"] == "POST"]), 1)
@@ -1176,7 +1218,7 @@ class Round3(Base):
                    ["result", "rob/app", "4"], ["push", "rob/app", "4", "fix-x"], ["pr", "rob/app", "4", "issue-it/4-x"],
                    ["lowrisk", "rob/app", "9"]]
         for args in other + outside:
-            r = self.run_it(*args, stdin='{"title": "t", "body": "b"}', cwd=copy, env=env)
+            r = self.say(*args, text='{"title": "t", "body": "b"}', cwd=copy, env=env)
             self.assertEqual(r.returncode, 1, args)
             self.assertIn("refused", r.stderr, args)
         self.assertEqual(self.calls(), [])
@@ -1207,7 +1249,7 @@ class Round3(Base):
         cwd, env = self.woken_copy(3), self.sess(3)
         commit = lambda name, text, msg: (  # noqa: E731
             (cwd / name).write_bytes(text), sh("git", "add", name, cwd=cwd),
-            self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env))
+            self.say("commit", "rob/app", text=msg, cwd=cwd, env=env))
         commit("a.txt", b"one\n", "one")
         self.assertEqual(self.run_it("push", "rob/app", "3", "fix-a", cwd=cwd, env=env).returncode, 0)
         commit("a.txt", b"two\n", "two")       # a follow-up on its own branch: a fast-forward
@@ -1230,7 +1272,7 @@ class Round3(Base):
             (cwd / bad).parent.mkdir(parents=True, exist_ok=True)
             commit(bad, b"on: push\n", "ci")
             sh("git", "rm", "-q", bad, cwd=cwd)
-            self.run_it("commit", "rob/app", stdin="take it out again", cwd=cwd, env=env)
+            self.say("commit", "rob/app", text="take it out again", cwd=cwd, env=env)
             r = self.run_it("push", "rob/app", "6", "ci", cwd=cwd, env=self.sess(6))
             self.assertEqual(r.returncode, 1, bad)
             self.assertIn("the owner makes that change by hand", r.stderr, bad)
@@ -1271,7 +1313,7 @@ class Round3(Base):
         sh("git", "config", "core.hooksPath", str(hooks), cwd=cwd)
         (cwd / "a.txt").write_text("a\n")
         sh("git", "add", "a.txt", cwd=cwd)
-        self.assertEqual(self.run_it("commit", "rob/app", stdin="a", cwd=cwd, env=env).returncode, 0)
+        self.assertEqual(self.say("commit", "rob/app", text="a", cwd=cwd, env=env).returncode, 0)
         self.assertEqual(self.run_it("push", "rob/app", "3", "fix-a", cwd=cwd, env=env).returncode, 0)
         self.assertFalse(marker.exists())
 
@@ -1280,8 +1322,8 @@ class Round3(Base):
         self.routes["GET repos/rob/app/issues/3/labels"] = []
         env = self.sess(3)
         for i in range(12):
-            self.assertEqual(self.run_it("result", "rob/app", "3", stdin=f"note {i}", env=env).returncode, 0)
-        r = self.run_it("result", "rob/app", "3", stdin="one too many", env=env)
+            self.assertEqual(self.say("result", "rob/app", "3", text=f"note {i}", env=env).returncode, 0)
+        r = self.say("result", "rob/app", "3", text="one too many", env=env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("12 comments", r.stderr)
         self.assertEqual(self.run_it("status", "rob/app", "3", "looking", env=env).returncode, 0)  # not counted
@@ -1445,7 +1487,7 @@ class KeepCurrent(Base):
         def commit(name, msg):
             (cwd / name).write_text(msg + "\n")
             sh("git", "add", name, cwd=cwd)
-            self.assertEqual(self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env).returncode, 0)
+            self.assertEqual(self.say("commit", "rob/app", text=msg, cwd=cwd, env=env).returncode, 0)
 
         commit("a.txt", "first fix")
         self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
@@ -1622,14 +1664,14 @@ class KeepCurrent(Base):
         self.recs({})
         (cwd / "a.txt").write_text("fix\n")
         sh("git", "add", "a.txt", cwd=cwd)
-        self.run_it("commit", "rob/app", stdin="fix", cwd=cwd, env=env)
+        self.say("commit", "rob/app", text="fix", cwd=cwd, env=env)
         self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
         recs = self.recs()
         recs["3"].update(pr=7, ready=True)
         self.recs(recs)
         (cwd / "a.txt").write_text("follow-up\n")
         sh("git", "add", "a.txt", cwd=cwd)
-        self.run_it("commit", "rob/app", stdin="follow-up", cwd=cwd, env=env)
+        self.say("commit", "rob/app", text="follow-up", cwd=cwd, env=env)
         self.assertEqual(self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env).returncode, 0)
         self.assertNotIn("ready", self.recs()["3"])
 
@@ -1936,16 +1978,16 @@ class CodeFix(Base):
         self.recs({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc", "ready": True}})
         self.write_routes()
         env = self.sess(3, 7)
-        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+        r = self.say("review", "rob/app", "3", "pass", text="Fix matches the cause; test covers it.", env=env)
         self.assertEqual(r.returncode, 1)                         # a fixing session can't review its own fix
         env["ISSUE_IT_REVIEW"] = "1"
-        r = self.run_it("review", "rob/app", "3", "pass", stdin="x", env=env)
+        r = self.say("review", "rob/app", "3", "pass", text="x", env=env)
         self.assertEqual(r.returncode, 1)                         # nor anyone with the variable set by hand
         (self.sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
                                                           "review_shas": {"3": "abc"}}))
         for bad in ("maybe", ""):
-            self.assertEqual(self.run_it("review", "rob/app", "3", bad, stdin="x", env=env).returncode, 1)
-        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+            self.assertEqual(self.say("review", "rob/app", "3", bad, text="x", env=env).returncode, 1)
+        r = self.say("review", "rob/app", "3", "pass", text="Fix matches the cause; test covers it.", env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.recs()["3"]["review"], {"sha": "abc", "verdict": "pass"})
         [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/issues/7/comments"]
@@ -1965,7 +2007,7 @@ class CodeFix(Base):
         cwd, env = self.woken_copy(3), self.sess(3)
         (cwd / "a.txt").write_text("fix\n")
         sh("git", "add", "a.txt", cwd=cwd)
-        self.run_it("commit", "rob/app", stdin="fix", cwd=cwd, env=env)
+        self.say("commit", "rob/app", text="fix", cwd=cwd, env=env)
         recs = {"3": {"branch": "issue-it/3-fix", "sha": "x", "review": {"sha": "x", "verdict": "pass"}}}
         self.recs(recs)
         self.run_it("push", "rob/app", "3", "fix", cwd=cwd, env=env)
@@ -2102,7 +2144,7 @@ class CodeFix(Base):
         (self.sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
                                                           "review_shas": {"3": "old"}}))
         env = dict(self.sess(3, 7), ISSUE_IT_REVIEW="1")
-        self.assertEqual(self.run_it("review", "rob/app", "3", "pass", stdin="x", env=env).returncode, 1)
+        self.assertEqual(self.say("review", "rob/app", "3", "pass", text="x", env=env).returncode, 1)
         self.assertNotIn("review", self.recs()["3"])
 
     def test_a_merge_github_made_though_the_answer_failed_is_still_watched(self):
@@ -2862,7 +2904,7 @@ class AdminRequest(Base):
         self.assertEqual(self.calls(), [])
 
     def test_the_escalation_makes_only_its_own_calls(self):
-        r = self.run_it("escalate", "rob/app", "3", stdin=self.BRIEF, env=self.sess(3))
+        r = self.say("escalate", "rob/app", "3", text=self.BRIEF, env=self.sess(3))
         self.assertEqual(r.returncode, 0, r.stderr)
         writes = [(c["method"], c["path"]) for c in self.calls() if c["method"] != "GET"]
         self.assertEqual(sorted(set(writes)), [("POST", "repos/rob/app/issues/3/assignees"),
@@ -2953,7 +2995,7 @@ class Escalate(Base):
         return r
 
     def escalate(self, brief=BRIEF):
-        return self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.sess(3))
+        return self.say("escalate", "rob/app", "3", text=brief, env=self.sess(3))
 
     def queue(self):
         """(issue, tries, sent) for each queued Teams message."""
@@ -3099,7 +3141,7 @@ class Escalate(Base):
         self.config({"rob/app": {"teams_webhook": self.teams.url}})
         for text in (f"Send it to {self.teams.url} please", f"see {self.teams.url.upper()}",
                      f"only the path: /workflows/{HOOK_SECRET}?x"):
-            r = self.run_it("result", "rob/app", "3", stdin=text, env=self.sess(3))
+            r = self.say("result", "rob/app", "3", text=text, env=self.sess(3))
             self.assertEqual(r.returncode, 1, text)
             self.assertIn("refused", r.stderr)
             self.assertEqual(self.escalate(text).returncode, 1)
@@ -3234,7 +3276,7 @@ class Escalate(Base):
 
     def test_a_session_may_escalate_its_own_issues_only_and_nothing_else_is_allowed(self):
         self.config({"rob/app": {}})
-        self.assertEqual(self.run_it("escalate", "rob/app", "4", stdin="x", env=self.sess(3)).returncode, 1)
+        self.assertEqual(self.say("escalate", "rob/app", "4", text="x", env=self.sess(3)).returncode, 1)
         self.assertEqual(self.calls(), [])
         spec = importlib.util.spec_from_file_location("issue_allow", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
@@ -4519,7 +4561,7 @@ class NamedRemote(Base):
         self.assertEqual(self.watch("--remote", "work").returncode, 0)       # github.com
         n = len(self.calls())
         for args in (["thread", "rob/app", "3"], ["status", "rob/app", "3", "looking"], ["ask", "rob/app", "3"]):
-            r = self.run_it(*args, stdin="a question", env=dict(self.sess(3), GH_HOST=GHE))
+            r = self.say(*args, text="a question", env=dict(self.sess(3), GH_HOST=GHE))
             self.assertEqual(r.returncode, 1, args)
             self.assertIn(f"started for {GHE}", r.stderr, args)
         self.assertEqual(self.calls()[n:], [])
@@ -5282,8 +5324,9 @@ class ManyIssuesInWords(unittest.TestCase):
         self.assertEqual({a[len("Bash(git "):-1].split()[0] for a in mod.GIT_ALLOW},     # no diff since Task 5d, no
                          {"status", "log", "show", "rev-parse", "branch", "switch", "checkout", "fetch"})  # add (A1)
         self.assertEqual(set(mod.ISSUE_ALLOW), {"thread {r} *", "status {r} *", "ask {r} *", "result {r} *",
-                                                "escalate {r} *", "commit {r}", "push {r} *", "pr {r} *",
-                                                "lowrisk {r} *", "check-text", "problem list",
+                                                "escalate {r} *", "commit {r} *", "push {r} *", "pr {r} *",
+                                                "lowrisk {r} *", "check-text *", "problem list",  # ` *`: Task 5d's
+                                                # adversarial round 2 (S3), the file named last, nor this feature
                                                 "test {r} *",                      # test: Task 3, not this feature
                                                 "diff {r}", "diff {r} *",          # diff: Task 5d, nor this one
                                                 "add {r}", "add {r} *"})           # add: Task 5d's A1, nor this
@@ -6009,7 +6052,7 @@ class Rehearse(Base):
                            (["status", "rob/app", "5", "fix-ready", "The fix is in a pull request."], ""),
                            (["ask", "rob/app", "5"], "Which export fails?"), (["result", "rob/app", "5"], "Fixed.")):
             self.fresh_calls()
-            r = self.run_it(*args, stdin=text, env=env)
+            r = self.say(*args, text=text, env=env)
             self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
             lines = self.said(r, r"\b5\b")
             self.assertEqual(self.writes(), [], args)
@@ -6025,12 +6068,12 @@ class Rehearse(Base):
         self.routes.update({"GET repos/rob/app/issues/5": issue(5, "rob"),
                             "GET repos/rob/app/issues/5/comments": [], "GET repos/rob/app/issues/5/labels": []})
         for kind, text in (("ask", "Which export fails?"), ("result", "Fixed.")):
-            r = self.run_it(kind, "rob/app", "5", stdin=text, env=self.reh(self.sess(5)))
+            r = self.say(kind, "rob/app", "5", text=text, env=self.reh(self.sess(5)))
             self.assertEqual(r.returncode, 0, (kind, r.stdout + r.stderr))
             self.said(r, r"\b5\b")
             self.assertEqual(self.untrue(r, "posted"), [], kind)
         self.assertEqual(self.writes(), [])
-        r = self.run_it("result", "rob/app", "5", stdin="Fixed.", env=self.sess(5))   # without rehearsal, as before
+        r = self.say("result", "rob/app", "5", text="Fixed.", env=self.sess(5))   # without rehearsal, as before
         self.quiet(r)
         self.assertIn("rob/app#5: result posted", r.stdout)
 
@@ -6057,7 +6100,7 @@ class Rehearse(Base):
         for args, text in ((["escalate", "rob/app", "3"], "BRIEF: the cache is shared. Choices: clear it, or wait."),
                            (["status", "rob/app", "3", "stuck", "Needs the database owner."], "")):
             self.fresh_calls()
-            r = self.run_it(*args, stdin=text, env=env)
+            r = self.say(*args, text=text, env=env)
             self.assertEqual(r.returncode, 0, (args, r.stdout + r.stderr))
             self.said(r, r"\b3\b")
             self.assertEqual(self.writes(), [], args)
@@ -6089,7 +6132,7 @@ class Rehearse(Base):
         self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"),
                             "GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
         brief = "BRIEF: the cache is shared. Choices: clear it, or wait."
-        r = self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.reh(self.sess(3)))
+        r = self.say("escalate", "rob/app", "3", text=brief, env=self.reh(self.sess(3)))
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
         self.said(r, r"\b3\b")                                          # escalate's REHEARSAL: would line(s)
@@ -6097,7 +6140,7 @@ class Rehearse(Base):
         self.assertEqual(self.writes(), [])
         self.assertNotIn("rob/app#3", self.stages())
         self.assertFalse((self.home / "state" / "rob__app" / "escalations.json").exists())   # no Teams message queued
-        r = self.run_it("escalate", "rob/app", "3", stdin=brief, env=self.sess(3))   # without rehearsal, as before
+        r = self.say("escalate", "rob/app", "3", text=brief, env=self.sess(3))   # without rehearsal, as before
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.quiet(r)
         self.assertRegex(r.stdout, r"(?m)^rob/app#3: stuck, labelled needs-human")
@@ -6145,7 +6188,7 @@ class Rehearse(Base):
         env = self.reh(self.sess(3))
         (cwd / "fix.txt").write_text("fixed\n")
         sh("git", "add", "fix.txt", cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin="Fix the export", cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text="Fix the export", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # a local commit: allowed, and done
         self.quiet(r)
         log = subprocess.run(["git", "-C", str(cwd), "log", "-1", "--format=%s"], capture_output=True, text=True)
@@ -6167,7 +6210,7 @@ class Rehearse(Base):
         before = self.head(cwd)
         (cwd / "fix.txt").write_text("fixed\n")
         sh("git", "add", "fix.txt", cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin="push", cwd=cwd, env=self.reh(self.sess(3)))
+        r = self.say("commit", "rob/app", text="push", cwd=cwd, env=self.reh(self.sess(3)))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.quiet(r)                                                   # no 'would run git push': none was asked for
         self.assertIn("committed", r.stdout)
@@ -6185,11 +6228,11 @@ class Rehearse(Base):
         env = self.reh(self.sess(3))
         self.fresh_calls()
         bad = json.dumps({"title": "x", "body": "token ghp_abcdefghijklmnopqrstuvwxyz0123"})
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=bad, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=bad, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 1)                               # refused as normal, first
         self.quiet(r)
         ok = json.dumps({"title": "Fix the export", "body": "The export skipped the last row."})
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=ok, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=ok, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.said(r, r"rob/app|pull|issue-it/3-fix-export")), 1)   # one write, one line
         self.assertEqual(self.writes(), [])
@@ -6221,10 +6264,10 @@ class Rehearse(Base):
         (self.home / "state" / "rob__app" / "session.json").write_text(json.dumps(
             {"pid": 1, "sid": "t1", "review": True, "review_shas": {"3": "abc"}}))
         env = dict(self.reh(self.sess(3, 7)), ISSUE_IT_REVIEW="1")
-        r = self.run_it("review", "rob/app", "3", "maybe", stdin="x", env=env)
+        r = self.say("review", "rob/app", "3", "maybe", text="x", env=env)
         self.assertEqual(r.returncode, 1)                               # refused as normal, first
         self.quiet(r)
-        r = self.run_it("review", "rob/app", "3", "pass", stdin="Fix matches the cause; test covers it.", env=env)
+        r = self.say("review", "rob/app", "3", "pass", text="Fix matches the cause; test covers it.", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.said(r, r"\b7\b")
         self.assertEqual(self.writes(), [])
@@ -6238,13 +6281,13 @@ class Rehearse(Base):
                            (["result", "rob/two", "3"], "Fixed."), (["status", "rob/app", "3", "bogus"], ""),
                            (["escalate", "rob/app", "3"], ""), (["ready", "rob/app", "3"], ""),
                            (["review", "rob/app", "3", "pass"], "x")):
-            r = self.run_it(*args, stdin=text, env=env)
+            r = self.say(*args, text=text, env=env)
             self.assertEqual(r.returncode, 1, args)
             self.quiet(r)
         self.assertEqual(self.calls(), [])
         self.routes["GET repos/rob/app/issues/3/comments"] = []
         self.write_routes()
-        r = self.run_it("result", "rob/app", "3", stdin="Fixed.", env=env)
+        r = self.say("result", "rob/app", "3", text="Fixed.", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.said(r)
         self.assertEqual(self.writes(), [])
@@ -6457,7 +6500,7 @@ class Rehearse(Base):
         self.config({"rob/app": {"teams_webhook": teams.url}})
         self.routes.update({"GET repos/rob/app/issues/3": issue(3, "rob"), "GET repos/rob/app/issues/3/labels": [],
                             "GET repos/rob/app/issues/3/comments": []})
-        r = self.run_it("escalate", "rob/app", "3", stdin="BRIEF: stopped, the cache is shared.", env=self.sess(3))
+        r = self.say("escalate", "rob/app", "3", text="BRIEF: stopped, the cache is shared.", env=self.sess(3))
         self.assertEqual(r.returncode, 0, r.stderr)                     # for real: a message waits in the queue
         queue = (self.home / "state" / "rob__app" / "escalations.json").read_text()
         self.fresh_calls()
@@ -7128,10 +7171,17 @@ class Rehearse(Base):
 
     def lessons(self, *args, env=None, stdin=""):
         """lessons.py run as a process, from a folder outside every session copy (the owner's, unless env is a
-        session's)."""
+        session's). A session's `add` (Task 5d adversarial round 2, brief section 9: in a session lessons.py add reads
+        only a file named on the line, inside the copy, never stdin) is run from text_copy() with the lesson in
+        lesson.issue-it.tmp there, named last, and nothing on stdin."""
         self.home.mkdir(exist_ok=True)
+        cwd = self.t
+        if args == ("add",) and (env or {}).get("ISSUE_IT_SESSION"):
+            cwd = self.text_copy((env or {}).get("ISSUE_IT_REPO") or "rob/app")
+            (cwd / "lesson.issue-it.tmp").write_text(stdin)
+            args, stdin = ("add", "lesson.issue-it.tmp"), ""
         return subprocess.run(["python3", str(SCRIPT.parent / "lessons.py"), *args], env=env or self.plain_env(),
-                              input=stdin, cwd=self.t, capture_output=True, text=True, timeout=60)
+                              input=stdin, cwd=cwd, capture_output=True, text=True, timeout=60)
 
     def plain_env(self, env=None):
         return {k: v for k, v in (env or self.env).items() if k != "ISSUE_IT_REHEARSE"}
@@ -7150,6 +7200,9 @@ class Rehearse(Base):
         self.assertEqual(self.lesson_files(), [])
         r = self.lessons("add", stdin=json.dumps(self.LESSON))                       # a real one, for the owner's calls
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "L0001"), r.stderr)
+        # Task 5d adversarial round 2: the session's lesson file is in its copy (under the data folder's work folder)
+        # before the folder is listed, so the session's run below writes the same file again and adds none
+        (self.text_copy() / "lesson.issue-it.tmp").write_text(json.dumps(self.LESSON))
         before, files = f.read_bytes(), self.lesson_files()
         runs = {"add, as the owner": (("add",), self.reh(), json.dumps(self.LESSON)),
                 "add, in a session a rehearsal woke": (("add",), self.reh(self.sess(3)), json.dumps(self.LESSON)),
@@ -8660,7 +8713,7 @@ class Proof(Base):
             (cwd / name).parent.mkdir(parents=True, exist_ok=True)
             (cwd / name).write_text(text)
             sh("git", "add", name, cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin=f"add {', '.join(names)}", cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text=f"add {', '.join(names)}", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return self.head(cwd)
 
@@ -10392,7 +10445,8 @@ class Proof(Base):
         poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/files", cwd=self.t,
                                         env=dict(self.sess(3, 7), ISSUE_IT_REVIEW="1"), run=[
             ["python3", "-c", "import sys; open(sys.argv[1], 'w').write(sys.argv[2])", str(sess_f), record],
-            ["python3", str(SCRIPT), "review", "rob/app", "3", "fail"],
+            ["python3", str(SCRIPT), "review", "rob/app", "3", "fail",              # its text as its last
+             "The fix does not hold: the test still fails."],                      # argument (task 5d a2, S2)
             ["python3", "-c", "import os, sys; os.unlink(sys.argv[1])", str(sess_f)]])
         r = self.run_it("poll", env=poll_env)
         self.assertTrue(report.exists(), r.stdout + r.stderr)                   # the wrapper fired, mid-poll
@@ -11053,7 +11107,7 @@ class MustHoldInCode(Base):
         return dict(self.sess(*numbers, repo="acme/app"), ISSUE_IT_SESSION=sid, ISSUE_IT_MEMBER="1")
 
     def ask(self, n, text, env):
-        return self.run_it("ask", "acme/app", str(n), stdin=text, env=env)
+        return self.say("ask", "acme/app", str(n), text=text, env=env)
 
     def posted(self, n, repo="acme/app"):
         return [c["body"]["body"] for c in self.calls()
@@ -11087,9 +11141,9 @@ class MustHoldInCode(Base):
         self.assertIn("Which page shows the error?", posted[-1])
         self.assertNotIn("which browser", "\n".join(posted).lower())
         # the refusal's way out still works: a result is not a question, and escalating is allowed
-        r = self.run_it("result", "acme/app", "5", stdin="Worked from what the issue says.", env=env)
+        r = self.say("result", "acme/app", "5", text="Worked from what the issue says.", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        r = self.run_it("escalate", "acme/app", "5", stdin="BRIEF: needs the member's answer. Choices: wait.", env=env)
+        r = self.say("escalate", "acme/app", "5", text="BRIEF: needs the member's answer. Choices: wait.", env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.stage_of(5, "acme/app"), "stuck")
 
@@ -11201,7 +11255,7 @@ class MustHoldInCode(Base):
 
     def test_pr_sets_fix_ready_itself_with_the_link_as_the_note_exactly_as_status_would(self):
         cwd, env = self.pr_scene()
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(self.LINK, r.stdout)
         self.assertEqual(json.loads((self.home / "state" / "rob__app" / "prs.json").read_text())["3"]["pr"], 9)
@@ -11223,7 +11277,7 @@ class MustHoldInCode(Base):
         cwd, env = self.pr_scene(4)
         self.stuck_4()
         before = self.read_routes()
-        r = self.run_it("pr", "rob/app", "4", "issue-it/4-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "4", "issue-it/4-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len([c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]),
                          1)                                         # the pull request still opens
@@ -11232,7 +11286,7 @@ class MustHoldInCode(Base):
         after = self.read_routes()
         for k in ("GET repos/rob/app/issues/4/comments", "GET repos/rob/app/issues/4/labels"):
             self.assertEqual(after[k], before[k], k)
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.status_comments(3)), 1)          # one that is not stuck: fix-ready
         self.assertEqual(self.issue_labels(3), ["issue-it:fix-ready"])
@@ -11251,11 +11305,11 @@ class MustHoldInCode(Base):
                 self.assertRegex(x, r"^REHEARSAL: (?:[\w.-]+/[\w.-]+: )?would ")
             return out
 
-        r = self.run_it("pr", "rob/app", "4", "issue-it/4-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "4", "issue-it/4-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(lines(r), r.stdout + r.stderr)
         self.assertEqual([x for x in lines(r) if "fix-ready" in x], [])     # stuck: it would not set it either
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         said = lines(r)
         self.assertTrue([x for x in said if re.search(r"\b3\b.*fix-ready|fix-ready.*\b3\b", x)], said)
@@ -11283,7 +11337,7 @@ class MustHoldInCode(Base):
                 (cwd / name).parent.mkdir(parents=True, exist_ok=True)
                 (cwd / name).write_text(text)
                 sh("git", "add", name, cwd=cwd)
-            r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+            r = self.say("commit", "rob/app", text=f"change {name}", cwd=cwd, env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
         # controls first: a file only named like one is not one, and publishes as before
@@ -11303,7 +11357,7 @@ class MustHoldInCode(Base):
             commit(name, env, remove=how == "removed")
             if how.endswith("removed again"):
                 sh("git", "rm", "-q", name, cwd=cwd)
-                self.assertEqual(self.run_it("commit", "rob/app", stdin="take it out again", cwd=cwd,
+                self.assertEqual(self.say("commit", "rob/app", text="take it out again", cwd=cwd,
                                              env=env).returncode, 0)
             r = self.run_it("push", "rob/app", str(10 + i), f"owners-{i}", cwd=cwd, env=env)
             self.assertEqual(r.returncode, 1, (name, how, r.stdout + r.stderr))
@@ -11346,9 +11400,10 @@ class MustHoldInCode(Base):
         want += [f"Bash(git {c}{t})" for c in ("status", "log", "show", "rev-parse") for t in ("", " *")]
         want += [f"Bash(python3 {s}/issue.py {x})" for x in (
             "thread rob/app *", "status rob/app *", "ask rob/app *", "result rob/app *", "escalate rob/app *",
-            "commit rob/app", "push rob/app *", "pr rob/app *", "lowrisk rob/app *", "check-text", "problem list",
+            "commit rob/app *", "push rob/app *", "pr rob/app *", "lowrisk rob/app *", "check-text *", "problem list",
             "test rob/app *", "diff rob/app", "diff rob/app *", "add rob/app", "add rob/app *")]
-        want += [f"Bash(python3 {s}/lessons.py {x})" for x in ("search *", "add")]
+        # Task 5d adversarial round 2 (brief section 9, S3): commit, check-text and lessons.py add take a named file
+        want += [f"Bash(python3 {s}/lessons.py {x})" for x in ("search *", "add *")]
         self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
         self.assertEqual(sorted(self.listed(argv, "--allowedTools")), sorted(want))
         review = load_issue_py("issue_must_hold_allow").claude_cmd("p", {}, {"permission": "full"}, "rob/app",
@@ -11365,7 +11420,7 @@ class MustHoldInCode(Base):
         before = self.head(cwd)
         (cwd / "fix.txt").write_text("fixed\n")
         sh("git", "add", "fix.txt", cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin=f"Fix the export, token {self.TOKEN}", cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text=f"Fix the export, token {self.TOKEN}", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("refused", r.stderr)
         self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
@@ -11386,12 +11441,12 @@ class MustHoldInCode(Base):
                           if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
         for data in ({"title": "Fix the export", "body": f"The token was {self.TOKEN}."},
                      {"title": "Fix AKIAABCDEFGHIJKLMNOP", "body": "The export skipped the last row."}):
-            r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=json.dumps(data), cwd=cwd, env=env)
+            r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=json.dumps(data), cwd=cwd, env=env)
             self.assertEqual(r.returncode, 1, (data, r.stdout + r.stderr))
             self.assertIn("looks like it holds a secret", r.stderr, data)
             self.assertEqual(opened(), [], data)
         self.assertFalse((self.home / "state" / "rob__app" / "prs.json").exists())
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # the same, with clean text, opens
         self.assertEqual(len(opened()), 1)
 
@@ -11520,7 +11575,7 @@ class MustHoldInCode(Base):
         def rename(old, new, env):
             sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
             sh("git", "mv", old, new, cwd=cwd)
-            r = self.run_it("commit", "rob/app", stdin=f"move {old}", cwd=cwd, env=env)
+            r = self.say("commit", "rob/app", text=f"move {old}", cwd=cwd, env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             seen = subprocess.run(["git", "-C", str(cwd), "show", "-M", "--name-status", "--format=", "HEAD"],
                                   capture_output=True, text=True).stdout.split()
@@ -11559,7 +11614,7 @@ class MustHoldInCode(Base):
     def test_pr_says_one_failed_line_when_the_label_cannot_be_set_and_the_pull_request_stays_recorded(self):
         cwd, env = self.pr_scene()
         self.set_route("POST repos/rob/app/issues/3/labels", {"__fail__": "HTTP 502: Bad Gateway"})
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)           # the pull request is open
         self.assertIn(self.LINK, r.stdout)
         self.assertEqual(self.recorded_pr(), {"pr": 9, "branch": "issue-it/3-fix-export"})
@@ -11573,7 +11628,7 @@ class MustHoldInCode(Base):
         f = self.home / "state" / "problems.json"
         f.write_text("{not json")
         (self.ghd / "calls.jsonl").unlink(missing_ok=True)
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(self.LINK, r.stdout)
         self.assertEqual(self.recorded_pr(), {"pr": 9, "branch": "issue-it/3-fix-export"})
@@ -11595,7 +11650,7 @@ class MustHoldInCode(Base):
         tree = lambda: {str(p.relative_to(state)): p.read_bytes() if p.is_file() else None  # noqa: E731
                         for p in sorted(state.rglob("*"))}
         before = tree()
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         said = [x for x in r.stdout.splitlines() + r.stderr.splitlines() if x.startswith("REHEARSAL")]
         self.assertEqual(len(said), 1, r.stdout + r.stderr)
@@ -11653,7 +11708,7 @@ class MustHoldInCode(Base):
         f = self.home / "state" / "problems.json"
         f.write_text(self.DEEP)
         (self.ghd / "calls.jsonl").unlink(missing_ok=True)
-        r = self.run_it("pr", "rob/app", "3", "issue-it/3-fix-export", stdin=self.PR_JSON, cwd=cwd, env=env)
+        r = self.say("pr", "rob/app", "3", "issue-it/3-fix-export", text=self.PR_JSON, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)           # the pull request is open
         self.assertNotIn("Traceback", r.stdout + r.stderr)
         self.assertIn(self.LINK, r.stdout)
@@ -11730,7 +11785,7 @@ class MustHoldInCode(Base):
         (cwd / name).parent.mkdir(parents=True, exist_ok=True)
         (cwd / name).write_text(text)
         sh("git", "add", name, cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text=f"change {name}", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def names_seen_from(self, folder):
@@ -11808,7 +11863,7 @@ class MustHoldInCode(Base):
         sh("git", "switch", "-q", "--detach", "origin/main", cwd=cwd)
         (cwd / "logo.png").write_bytes(b"\x89PNG\x00\x00\x01binary")      # as the existing binary-file refusal
         sh("git", "add", "logo.png", cwd=cwd)
-        r = self.run_it("commit", "rob/app", stdin="add logo.png", cwd=cwd, env=self.sess(13))
+        r = self.say("commit", "rob/app", text="add logo.png", cwd=cwd, env=self.sess(13))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.checks_refuse_from_src_and_push_only_from_the_top(cwd, 13, "logo", "logo.png", "is a binary file")
 
@@ -11969,7 +12024,7 @@ class MustHoldInCode(Base):
         self.git_in(cwd, "switch", "-q", "--detach", "origin/main")
         (cwd / name).write_bytes(data)
         self.git_in(cwd, "add", name)
-        r = self.run_it("commit", "rob/app", stdin=f"change {name}", cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text=f"change {name}", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def patch_bytes(self, cwd):
@@ -11999,7 +12054,7 @@ class MustHoldInCode(Base):
                 (cwd / name).parent.mkdir(parents=True, exist_ok=True)
                 (cwd / name).write_text(text)
                 self.git_in(cwd, "add", name)
-                r = self.run_it("commit", "rob/app", stdin=f"add {name}", cwd=cwd, env=self.sess(n))
+                r = self.say("commit", "rob/app", text=f"add {name}", cwd=cwd, env=self.sess(n))
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(self.git_in(cwd, "rev-list", "--parents", "-n", "1", "HEAD").split(),
                                  [self.head(cwd)])                          # a root commit
@@ -12015,7 +12070,7 @@ class MustHoldInCode(Base):
         msg = f"Fix the export, token {self.TOKEN}"
         (cwd / "fix.txt").write_text("fixed\n")
         self.git_in(cwd, "add", "fix.txt")
-        r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=env)
+        r = self.say("commit", "rob/app", text=msg, cwd=cwd, env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)              # commit refuses it, as it always has
         self.git_in(cwd, "commit", "-qm", msg)                              # git itself, as a full session can
         seen = self.patch_seen(cwd)
@@ -12041,7 +12096,7 @@ class MustHoldInCode(Base):
         self.git_in(cwd / "lib", "commit", "-q", "--allow-empty", "-m", f"key = {self.TOKEN}")
         moved = self.head(cwd / "lib")
         self.git_in(cwd, "add", "lib")
-        r = self.run_it("commit", "rob/app", stdin="move lib on", cwd=cwd, env=self.sess(90))
+        r = self.say("commit", "rob/app", text="move lib on", cwd=cwd, env=self.sess(90))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.names_seen_from(cwd), ["lib"])                # the range moves the submodule only
         seen = self.patch_seen(cwd)
@@ -12122,7 +12177,7 @@ class MustHoldInCode(Base):
                 (cwd / "fix.txt").write_text("fixed\n")
                 self.git_in(cwd, "add", "fix.txt")
                 before = self.head(cwd)
-                r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+                r = self.say("commit", "rob/app", text=msg, cwd=cwd, env=self.sess(n))
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)      # commit refuses it, as it always has
                 self.assertEqual(self.head(cwd), before)
                 self.git_in(cwd, "commit", "-qm", msg)                      # git itself, as a full session can
@@ -12136,7 +12191,7 @@ class MustHoldInCode(Base):
 
     def commit_staged(self, cwd, n, msg):
         """issue.py commit of what is staged, as a restricted session commits."""
-        r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+        r = self.say("commit", "rob/app", text=msg, cwd=cwd, env=self.sess(n))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_push_refuses_a_secret_on_the_last_line_of_a_commit_message_with_no_final_newline(self):
@@ -12154,7 +12209,7 @@ class MustHoldInCode(Base):
                 (cwd / "fix.txt").write_text(f"fixed {n}\n")
                 self.git_in(cwd, "add", "fix.txt")
                 before = self.head(cwd)
-                r = self.run_it("commit", "rob/app", stdin=msg, cwd=cwd, env=self.sess(n))
+                r = self.say("commit", "rob/app", text=msg, cwd=cwd, env=self.sess(n))
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)      # commit refuses it, as it always has
                 self.assertEqual(self.head(cwd), before)
                 msg_file.write_bytes(msg.encode())
@@ -13097,7 +13152,7 @@ class NoBareRepoEscape(Base):
         copy = self.woken_copy()
         evil, marker = self.plant(copy)
         before = self.head(copy)
-        r = self.run_it("commit", "rob/app", stdin="fix: a change\n", cwd=evil, env=self.sess(3))
+        r = self.say("commit", "rob/app", text="fix: a change\n", cwd=evil, env=self.sess(3))
         self.assertFalse(marker.exists(), "issue.py commit run from evil/ ran the planted command")
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assert_cd_to_the_top(r.stderr, copy)             # round 2, item 3: `cd <top>` exactly, not evil/
@@ -13113,7 +13168,7 @@ class NoBareRepoEscape(Base):
             check=True).stdout.strip())
         (copy / "notes.md").write_text("a note\n")
         sh("git", "-C", str(copy), "add", "notes.md")
-        r = self.run_it("commit", "rob/app", stdin="docs: a note\n", cwd=copy, env=self.sess(3))
+        r = self.say("commit", "rob/app", text="docs: a note\n", cwd=copy, env=self.sess(3))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "committed"), r.stdout + r.stderr)
         log = subprocess.run(["git", "-C", str(copy), "log", "-1", "--format=%s"], capture_output=True, text=True)
         self.assertEqual(log.stdout.strip(), "docs: a note")
@@ -13484,8 +13539,10 @@ class NoReadOutsideTheCopy(Base):
 
     So (brief sections 1-3): raw `git diff` leaves both allow lists for `issue.py diff <owner/repo> [<git diff
     arguments>]`, which runs only from the copy's top folder and refuses any argument that names or reads a file outside
-    it; git's --no-index, --pathspec-from-file and --stdin are denied; and in a session every stdin reader refuses a
-    regular file outside the copy, while a pipe and a file inside the copy still work.
+    it; git's --no-index, --pathspec-from-file and --stdin are denied; and in a session every stdin reader refused a
+    regular file outside the copy, while a pipe and a file inside the copy still worked. Adversarial round 2 broke that
+    rule (zsh's MULTIOS turns two redirects into a pipe), so brief section 9 replaces it: in a session the text comes
+    only from a file named last on the line, inside the copy, and stdin is never read.
 
     Each refusal is proved with a scratch file outside the copy (and outside the data and work folders) holding a marker
     made for this run: the marker appears in no output, no recorded GitHub call and no file under the data folder. For
@@ -13939,227 +13996,527 @@ class NoReadOutsideTheCopy(Base):
         self.assertEqual(argv[1:6], ["-p", "p", "--output-format", "json", "--append-system-prompt"])
         self.assertEqual(argv[7:], ["--permission-mode", "bypassPermissions"])     # no allow or deny list at all
 
-    # --- stdin from a file outside the copy (brief section 3) ---
+    # --- the text a session hands issue.py (brief section 3, replaced by section 9) ---
+    #
+    # Adversarial round 2 (.make-it/sdd/reports/task-5d-adversarial-2.md) broke the stdin rule twice. Under zsh, the
+    # session's shell, MULTIOS is on: `issue.py result <r> <n> < README.md < <file outside>` and `printf '' | issue.py
+    # result <r> <n> < <file outside>` hand issue.py one pipe that zsh fills from every source, so config.json was
+    # posted. And `printf … | lessons.py add | issue.py result <r> <n> < lessons.jsonl` posted every repo's lessons:
+    # lessons.py replacing the file left issue.py's open copy with link count 0, read as a here-document. Rob's pick
+    # (2026-12-21, "Named file only", brief section 9): in a session, ask, result, escalate, commit, pr and check-text,
+    # and lessons.py add, read their text only from a file named last on the line, a regular file inside the copy that
+    # the script opens itself (a link refused), and never stdin; review takes its text as its last arguments; the
+    # owner's shell keeps stdin and named files. The earlier stdin tests (section 3, and section 7's R4) move to this
+    # rule; R5's two-copies test is in tests/test_lessons.py.
 
-    def stdin_platform(self):
-        """Skip only where neither mechanism the brief names can tell stdin's path; issue.py then allows, by design.
-        Never on macOS, where sessions are woken."""
-        if os.uname().sysname != "Darwin" and not os.path.isdir("/proc/self/fd"):
-            self.skipTest("neither macOS's fcntl F_GETPATH nor Linux's /proc/self/fd/0 exists here, so issue.py "
-                          "can't tell stdin's path and allows (brief 5d, section 3)")
+    LESSONS = SCRIPT.parent / "lessons.py"
+    # How each form hands $2 to {cmd}'s stdin, written for `shell -c`.
+    HERE = {"a here-document": "{cmd} <<EOF\n$2\nEOF\n", "a here-string": '{cmd} <<< "$2"'}
+    SHELLS = ("/bin/zsh", "/bin/bash")
 
     def from_file(self, path, *args, cwd, env):
         """issue.py with its stdin a real redirect from path: fd 0 is that regular file, opened here and handed to the
-        child, as `issue.py ... < path` gives in a shell. macOS tells its path by fcntl F_GETPATH on fd 0, Linux by
-        /proc/self/fd/0."""
+        child, as `issue.py ... < path` gives in a shell."""
         if not (self.ghd / "routes.json").exists():
             self.write_routes()
         with open(path, "rb") as f:
             return subprocess.run(["python3", str(SCRIPT), *args], env=env, stdin=f, cwd=cwd, capture_output=True,
                                   text=True, timeout=60)
 
-    def stdin_refused(self, r, command, why=""):
-        """One line, starting `refused: `, naming the command and that a file inside the copy or a pipe still works;
-        the marker not in it."""
+    @staticmethod
+    def in_shell(shell, script, *args, env, cwd):
+        """script run by a real shell (`shell -c`; zsh with -f, so no startup file runs, MULTIOS still on as it is by
+        default), args as $1, $2, ...: redirects, pipes and here-documents reach the command exactly as that shell
+        hands them over. The shell's own stdin is /dev/null."""
+        flags = ["-f"] if os.path.basename(shell) == "zsh" else []
+        env = {k: v for k, v in env.items() if k not in ("BASH_ENV", "ENV")}
+        return subprocess.run([shell, *flags, "-c", script, "sh", *args], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60)
+
+    def shells(self):
+        """The adversary's two shells, each here; zsh with MULTIOS on, as the adversary found it in a session's shell."""
+        for shell in self.SHELLS:
+            self.assertTrue(os.access(shell, os.X_OK), f"{shell} is not here")
+        r = self.in_shell("/bin/zsh", "[[ -o multios ]] && echo on", env=self.env, cwd=self.t)
+        self.assertEqual(r.stdout.strip(), "on", "zsh's MULTIOS is off here: the adversary's lines prove nothing")
+        return self.SHELLS
+
+    def named_refused(self, r, command, why=""):
+        """The one line brief section 9 gives for no file named or a refused file: exit non-zero, one line starting
+        `refused: ` that says, in a session, to write the text to a file in the copy and name it, naming the command
+        and the file's form (`… <name>.issue-it.tmp`); the marker not in it."""
         out = r.stdout + r.stderr
         lines = out.strip().splitlines()
         self.assertNotEqual(r.returncode, 0, (why, out))
         self.assertEqual(len(lines), 1, (why, out))
         self.assertTrue(lines[0].startswith("refused: "), (why, lines[0]))
+        self.assertIn("in a session", lines[0], f"{why}: {lines[0]}")
+        self.assertRegex(lines[0], r"\bname it\b", f"{why}: it does not say to name the file")
         self.assertRegex(lines[0], rf"(?<![\w-]){re.escape(command)}(?![\w-])", f"{why}: the command is not named")
-        self.assertRegex(lines[0], r"\bpipe\b", f"{why}: it does not say a pipe still works")
-        self.assertRegex(lines[0], r"\bcopy\b", f"{why}: it does not say a file inside the copy still works")
+        self.assertIn(".issue-it.tmp", lines[0], f"{why}: it does not show the file's form")
         self.assertNotIn(self.mark, out, why)
-
-    def stdin_rule(self, command, runs, texts, cwd, env, done):
-        """runs: the arguments (after issue.py) of the refused run, the run from a file inside the copy and the run from
-        a pipe; texts: their stdin, the first holding `{mark}` where the marker goes. done(): what the command has
-        written so far (posts). The refused run, from the scratch file outside, writes nothing and its contents are
-        kept nowhere; each allowed run writes."""
-        self.assertIn("{mark}", texts[0])
-        before = done()
-        self.secret.write_text(texts[0].replace("{mark}", self.mark))
-        self.stdin_refused(self.from_file(self.secret, *runs[0], cwd=cwd, env=env), command)
-        self.assertEqual(done(), before, f"{command} wrote something read from a file outside the copy")
-        self.assertEqual(self.holding(self.mark), [], f"{command}: the outside file's contents were kept")
-        inside = cwd / f"{command}.issue-it.tmp"
-        inside.write_text(texts[1])
-        r = self.from_file(inside, *runs[1], cwd=cwd, env=env)
-        self.assertEqual(r.returncode, 0, f"from a file inside the copy: {r.stdout + r.stderr}")
-        grown = done()
-        self.assertGreater(len(grown), len(before), "from a file inside the copy: nothing written")
-        r = self.run_it(*runs[2], stdin=texts[2], cwd=cwd, env=env)
-        self.assertEqual(r.returncode, 0, f"from a pipe: {r.stdout + r.stderr}")
-        self.assertGreater(len(done()), len(grown), "from a pipe: nothing written")
 
     def comments_on(self, *numbers):
         return [c for c in self.calls() if c["method"] == "POST"
                 and c["path"] in {f"repos/rob/app/issues/{n}/comments" for n in numbers}]
 
-    def test_result_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
-        self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
-        cwd, env = self.woken_copy(3), self.sess(3)
-        os.symlink(self.secret, cwd / "link-out.issue-it.tmp")
-        before = self.comments_on(3)
-        for why, path in (("the data folder's config.json", self.home / "config.json"),
-                          ("a link in the copy to a file outside", cwd / "link-out.issue-it.tmp")):
+    def named_file_rule(self, command, runs, texts, cwd, env, done):
+        """runs: the arguments (after issue.py, before any file) of the refused runs and of the run naming a file
+        inside the copy; texts: their text, the first holding `{mark}` where the marker goes. done(): what the command
+        has written so far (posts). Refused, writing nothing and keeping the outside file's contents nowhere: stdin
+        redirected from the scratch file outside, from a file inside the copy, or a pipe, with no file named (stdin is
+        never read in a session); the scratch file outside named; a link in the copy to it named. Written: the file
+        inside the copy, named. done None: the command writes nothing (check-text), so only what it says is held.
+        Returns the run naming the file inside."""
+        self.assertIn("{mark}", texts[0])
+        marked = texts[0].replace("{mark}", self.mark)
+        self.secret.write_text(marked)
+        inside = cwd / f"{command}.issue-it.tmp"
+        inside.write_text(texts[1])
+        os.symlink(self.secret, cwd / f"{command}-link-out.issue-it.tmp")
+        refused = {"stdin redirected from the file outside": ([], self.secret),
+                   "stdin redirected from a file inside the copy": ([], inside),
+                   "stdin a pipe": ([], None),
+                   "the file outside named": ([str(self.secret)], None),
+                   "a link in the copy to the file outside named": ([f"{command}-link-out.issue-it.tmp"], None)}
+        for why, (named, stdin_from) in refused.items():
             with self.subTest(why):
-                self.stdin_refused(self.from_file(path, "result", "rob/app", "3", cwd=cwd, env=env), "result", why)
-                self.assertEqual(self.comments_on(3), before, why)
-        self.stdin_rule("result", [["result", "rob/app", "3"]] * 3,
-                        ("Fixed, from outside. {mark}", "Fixed, from a file in the copy.", "Fixed, from a pipe."),
-                        cwd, env, lambda: self.comments_on(3))
+                before = done() if done else None
+                r = (self.from_file(stdin_from, *runs[0], *named, cwd=cwd, env=env) if stdin_from
+                     else self.run_it(*runs[0], *named, stdin=marked, cwd=cwd, env=env))
+                self.named_refused(r, command, why)
+                if done:
+                    self.assertEqual(done(), before, f"{command} wrote something: {why}")
+        self.assertEqual(self.holding(self.mark), [], f"{command}: the outside file's contents were kept")
+        before = done() if done else None
+        r = self.run_it(*runs[1], inside.name, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, f"a file inside the copy, named: {r.stdout + r.stderr}")
+        if done:
+            self.assertGreater(len(done()), len(before), "a file inside the copy, named: nothing written")
+        return r
 
-    def test_ask_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
+    def test_result_in_a_session_reads_only_a_file_named_inside_the_copy(self):
         self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
         cwd, env = self.woken_copy(3), self.sess(3)
-        self.stdin_rule("ask", [["ask", "rob/app", "3"]] * 3,
-                        ("Which page, from outside? {mark}", "Which page?", "Which browser?"), cwd, env,
-                        lambda: self.comments_on(3))
+        self.named_file_rule("result", [["result", "rob/app", "3"]] * 2,
+                             ("Fixed, from outside. {mark}", "Fixed, from a file in the copy."), cwd, env,
+                             lambda: self.comments_on(3))
 
-    def test_escalate_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
-        for n in (3, 4, 5):
+    def test_ask_in_a_session_reads_only_a_file_named_inside_the_copy(self):
+        self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        cwd, env = self.woken_copy(3), self.sess(3)
+        self.named_file_rule("ask", [["ask", "rob/app", "3"]] * 2, ("Which page, from outside? {mark}", "Which page?"),
+                             cwd, env, lambda: self.comments_on(3))
+
+    def test_escalate_in_a_session_reads_only_a_file_named_inside_the_copy(self):
+        for n in (3, 4):
             self.routes.update({f"GET repos/rob/app/issues/{n}": issue(n, "rob"),
                                 f"GET repos/rob/app/issues/{n}/comments": [],
                                 f"GET repos/rob/app/issues/{n}/labels": []})
-        cwd, env = self.woken_copy(3), self.sess(3, 4, 5)
-        self.stdin_rule("escalate", [["escalate", "rob/app", str(n)] for n in (3, 4, 5)],
-                        ("BRIEF from outside. {mark}", "BRIEF: from a file in the copy.", "BRIEF: from a pipe."),
-                        cwd, env, lambda: self.comments_on(3, 4, 5))
+        cwd, env = self.woken_copy(3), self.sess(3, 4)
+        self.named_file_rule("escalate", [["escalate", "rob/app", "3"], ["escalate", "rob/app", "4"]],
+                             ("BRIEF from outside. {mark}", "BRIEF: from a file in the copy."), cwd, env,
+                             lambda: self.comments_on(3, 4))
 
-    def test_commit_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
+    def test_commit_in_a_session_reads_only_a_message_file_named_inside_the_copy(self):
         cwd, env = self.woken_copy(3), self.sess(3)
 
         def git(*a):
             return subprocess.run(["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True,
                                   text=True).stdout
-
-        def stage(name):
-            (cwd / name).write_text(f"{name}\n")
-            git("add", name)
-        stage("fix.txt")
-        before = git("rev-parse", "HEAD")
-        self.secret.write_text(f"Fix the export {self.mark}")
-        self.stdin_refused(self.from_file(self.secret, "commit", "rob/app", cwd=cwd, env=env), "commit")
-        self.assertEqual(git("rev-parse", "HEAD"), before, "a commit was made with a message from a file outside")
-        self.assertNotIn(self.mark, git("log", "--all", "--format=%B"))
-        self.assertEqual(self.holding(self.mark), [])
-        inside = cwd / "commit.issue-it.tmp"                  # not staged: only fix.txt goes in
-        inside.write_text("Fix the export, from a file in the copy")
-        r = self.from_file(inside, "commit", "rob/app", cwd=cwd, env=env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (cwd / "fix.txt").write_text("fix.txt\n")
+        git("add", "fix.txt")
+        self.named_file_rule("commit", [["commit", "rob/app"]] * 2,
+                             ("Fix the export {mark}", "Fix the export, from a file in the copy"), cwd, env,
+                             lambda: git("rev-list", "--all").split())
         self.assertEqual(git("log", "-1", "--format=%B").strip(), "Fix the export, from a file in the copy")
-        stage("more.txt")
-        r = self.run_it("commit", "rob/app", stdin="Fix the import, from a pipe", cwd=cwd, env=env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(git("log", "-1", "--format=%B").strip(), "Fix the import, from a pipe")
+        self.assertEqual(git("show", "--name-only", "--format=", "HEAD").split(), ["fix.txt"])   # the file: not staged
 
-    def test_pr_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
+    def test_pr_in_a_session_reads_only_a_file_named_inside_the_copy(self):
         self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
-        for n in (3, 4):
-            self.routes.update({f"GET repos/rob/app/issues/{n}/comments": [],
-                                f"GET repos/rob/app/issues/{n}/labels": []})
-        cwd, env = self.woken_copy(3), self.sess(3, 4)
-        body = lambda t: json.dumps({"title": "Fix the export", "body": t})  # noqa: E731
-        self.stdin_rule("pr", [["pr", "rob/app", "3", "issue-it/3-fix-export"]] * 2
-                        + [["pr", "rob/app", "4", "issue-it/4-fix-import"]],
-                        (body("from outside {mark}"), body("The export skipped the last row."),
-                         body("The import skipped the first row.")), cwd, env,
-                        lambda: [c for c in self.calls()
-                                 if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"])
-
-    def test_review_in_a_review_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
-        cwd = self.woken_copy(3)
-        sd = self.home / "state" / "rob__app"
-        (sd / "prs.json").write_text(json.dumps({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"}}))
-        (sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
-                                                     "review_shas": {"3": "abc"}}))
-        env = dict(self.sess(3), ISSUE_IT_REVIEW="1")
-        self.stdin_rule("review", [["review", "rob/app", "3", "pass"]] * 3,
-                        ("Looks right, from outside. {mark}", "The test fails without the fix.",
-                         "The fix is the cause."), cwd, env, lambda: self.comments_on(7))
-
-    def test_check_text_in_a_session_refuses_stdin_from_a_file_outside_the_copy(self):
-        self.stdin_platform()
-        cwd, env = self.woken_copy(3), self.sess(3)
-        self.secret.write_text(f"plain words {self.mark}")
-        self.stdin_refused(self.from_file(self.secret, "check-text", cwd=cwd, env=env), "check-text")
-        inside = cwd / "text.issue-it.tmp"
-        inside.write_text("plain words")
-        for why, r in (("from a file inside the copy", self.from_file(inside, "check-text", cwd=cwd, env=env)),
-                       ("from a pipe", self.run_it("check-text", stdin="plain words", cwd=cwd, env=env))):
-            self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), (why, r.stderr))
-
-    # --- review round 1, R4 (brief section 7): a here-document or here-string is the session's own text ---
-
-    # How each form hands $2 to {cmd}'s stdin, written for `shell -c`.
-    HERE = {"a here-document": "{cmd} <<EOF\n$2\nEOF\n", "a here-string": '{cmd} <<< "$2"'}
-
-    @staticmethod
-    def in_shell(shell, script, *args, env, cwd):
-        """script run by a real shell (`shell -c`; zsh with -f, so no startup file runs), args as $1, $2, ...: a
-        here-document or here-string then reaches the command's stdin exactly as that shell hands it over."""
-        flags = ["-f"] if os.path.basename(shell) == "zsh" else []
-        env = {k: v for k, v in env.items() if k not in ("BASH_ENV", "ENV")}
-        return subprocess.run([shell, *flags, "-c", script, "sh", *args], env=env, cwd=cwd, capture_output=True,
-                              text=True, timeout=60)
-
-    def unnamed_stdin_forms(self, env, cwd):
-        """[(shell, form)] for each shell here (/bin/sh, /bin/bash, /bin/zsh) and form (HERE) that hands the text over
-        as a regular file with no name left on disk (link count 0), as the reviewer saw with zsh 5.9
-        (/private/tmp/zsh…) and /bin/bash 3.2 (…/sh-thd-…). Asked of each shell, not assumed: a newer bash sends a
-        short one through a pipe. On macOS, where sessions are woken, at least one must; elsewhere the test skips
-        without one."""
-        probe = 'python3 -c "import os, stat; s = os.fstat(0); print(int(stat.S_ISREG(s.st_mode)), s.st_nlink)"'
-        found = []
-        for shell in ("/bin/sh", "/bin/bash", "/bin/zsh"):
-            if not os.access(shell, os.X_OK):
-                continue
-            for form, script in self.HERE.items():
-                r = self.in_shell(shell, script.format(cmd=probe), "-", "probe", env=env, cwd=cwd)
-                if r.returncode == 0 and r.stdout.split() == ["1", "0"]:
-                    found.append((shell, form))
-        if not found:
-            self.assertNotEqual(os.uname().sysname, "Darwin", "no shell here hands a here-document over as an "
-                                                              "unnamed file: the test proves nothing")
-            self.skipTest("no shell here hands a here-document over as a regular file with no name")
-        return found
-
-    def test_r4_a_here_document_or_here_string_into_result_works_in_a_session_and_a_named_file_outside_does_not(self):
-        # Review round 1, Important 4: the shell hands a here-document or here-string over as a temporary file
-        # outside the copy with no name left (link count 0), so the stdin rule refused `issue.py result <r> <n> <<EOF`
-        # in every session, a full one included: a new refusal nobody named. Such a file counts as a pipe; a named file
-        # outside is still refused.
-        self.stdin_platform()
         self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
         cwd, env = self.woken_copy(3), self.sess(3)
-        forms = self.unnamed_stdin_forms(env, cwd)
-        cmd = 'python3 "$1" result rob/app 3'
-        for shell, form in forms:
-            with self.subTest(shell=shell, form=form):
-                text = f"Fixed, through {form} in {shell} ({os.urandom(4).hex()})."
-                r = self.in_shell(shell, self.HERE[form].format(cmd=cmd), str(SCRIPT), text, env=env, cwd=cwd)
+        body = lambda t: json.dumps({"title": "Fix the export", "body": t})  # noqa: E731
+        self.named_file_rule("pr", [["pr", "rob/app", "3", "issue-it/3-fix-export"]] * 2,
+                             (body("from outside {mark}"), body("The export skipped the last row.")), cwd, env,
+                             lambda: [c for c in self.calls()
+                                      if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"])
+
+    def test_check_text_in_a_session_reads_only_a_file_named_inside_the_copy(self):
+        cwd, env = self.woken_copy(3), self.sess(3)
+        r = self.named_file_rule("check-text", [["check-text"]] * 2, ("plain words {mark}", "plain words"), cwd, env,
+                                 None)                                    # it writes nothing: what it says is all
+        self.assertEqual(r.stdout, "ok\n", r.stderr)
+
+    def test_review_in_a_review_session_takes_its_text_as_its_last_arguments_and_never_stdin(self):
+        # Brief section 9, S2: a review session has no Write tool, so it passes its two or three sentences as the last
+        # argument(s), as status takes its note. stdin is never read there: a redirect from a file outside, a pipe.
+        cwd = self.woken_copy(3)
+        sd = self.home / "state" / "rob__app"
+        (sd / "prs.json").write_text(json.dumps({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"},
+                                                 "4": {"pr": 8, "branch": "issue-it/4-fix", "sha": "def"}}))
+        (sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
+                                                     "review_shas": {"3": "abc", "4": "def"}}))
+        env = dict(self.sess(3, 4), ISSUE_IT_REVIEW="1")
+        self.secret.write_text(f"Looks right, from outside. {self.mark}")
+        for why, run in (("stdin redirected from a file outside",
+                          lambda: self.from_file(self.secret, "review", "rob/app", "3", "pass", cwd=cwd, env=env)),
+                         ("stdin a pipe", lambda: self.run_it("review", "rob/app", "3", "pass",
+                                                              stdin=f"Looks right. {self.mark}", cwd=cwd, env=env))):
+            with self.subTest(why):
+                r = run()
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn(self.mark, r.stdout + r.stderr)
+                self.assertEqual(self.comments_on(7, 8), [], f"posted from stdin: {why}")
+        text = "The test fails without the fix. The fix is the cause the issue reports."
+        r = self.from_file(self.secret, "review", "rob/app", "3", "pass", text, cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [post] = self.comments_on(7)
+        self.assertTrue(post["body"]["body"].startswith(f"**Independent review of abc: pass**\n\n{text}\n\n"),
+                        post["body"]["body"])
+        self.assertTrue(post["body"]["body"].endswith(BY), post["body"]["body"])
+        r = self.run_it("review", "rob/app", "4", "fail", "The", "test", "is", "a", "copy", "of", "the", "change.",
+                        cwd=cwd, env=env)                                # several words: the last arguments, joined
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [post] = self.comments_on(8)
+        self.assertIn("The test is a copy of the change.", post["body"]["body"])
+        self.assertEqual(json.loads((sd / "prs.json").read_text())["4"]["review"], {"sha": "def", "verdict": "fail"})
+        self.assertEqual(self.holding(self.mark), [])
+
+    # --- adversarial round 2: the adversary's exact inputs, through real shells ---
+
+    def text_for(self, tag):
+        """One text every text command takes, with tag in it: a lesson lessons.py add stores (its fields), the title
+        and body pr wants, and words result, ask, escalate, commit and check-text take as they are."""
+        return json.dumps({"repo": "rob/app", "issue": 1, "reported": "the export button does nothing",
+                           "was": "the export ran out of memory on big files", "fault": "code",
+                           "fix": "stream the export", "verified": "exported a 2 GB file and it downloaded",
+                           "plain": f"Export failed on big files. {tag}", "next_time": "Check the file size first.",
+                           "title": "Fix the export", "body": f"The export skipped the last row. {tag}"})
+
+    def text_scene(self, *numbers):
+        """A woken copy of rob/app for the first of numbers (1 when none) with fix.txt staged, ready for every command
+        that reads text: each issue's comments and labels empty on GitHub, a pull request route for pr, and the scratch
+        file outside holding a whole text with the marker. Returns (the copy, the session's environment for numbers)."""
+        numbers = numbers or (1,)
+        for n in numbers:
+            self.routes.update({f"GET repos/rob/app/issues/{n}": issue(n, "rob"),
+                                f"GET repos/rob/app/issues/{n}/comments": [],
+                                f"GET repos/rob/app/issues/{n}/labels": []})
+        self.routes["POST repos/rob/app/pulls"] = {"html_url": "https://github.com/rob/app/pull/9", "number": 9}
+        cwd = self.woken_copy(numbers[0])
+        (cwd / "fix.txt").write_text("fixed\n")
+        sh("git", "add", "fix.txt", cwd=cwd)
+        self.secret.write_text(self.text_for(self.mark))
+        return cwd, self.sess(*numbers)
+
+    def text_runs(self, n=1):
+        """(command, argv up to the file) for each command that reads text in a session: issue.py's result, ask,
+        escalate, commit, pr and check-text, and lessons.py add."""
+        s, lessons = str(SCRIPT), str(self.LESSONS)
+        return (("result", ["python3", s, "result", "rob/app", str(n)]),
+                ("ask", ["python3", s, "ask", "rob/app", str(n)]),
+                ("escalate", ["python3", s, "escalate", "rob/app", str(n)]),
+                ("commit", ["python3", s, "commit", "rob/app"]),
+                ("pr", ["python3", s, "pr", "rob/app", str(n), f"issue-it/{n}-fix-export"]),
+                ("check-text", ["python3", s, "check-text"]),
+                ("add", ["python3", lessons, "add"]))
+
+    def text_run(self, argv, cwd, env, stdin=subprocess.DEVNULL, timeout=60):
+        if not (self.ghd / "routes.json").exists():
+            self.write_routes()
+        return subprocess.run(argv, cwd=cwd, env=env, stdin=stdin, capture_output=True, text=True, timeout=timeout)
+
+    def written(self, cwd):
+        """Everything a text command could write: each GitHub call but a read; the copy's HEAD, index and every
+        commit's message; the bytes of every file under the data folder outside the work folder (lessons.jsonl and the
+        state folder; the lock files aside, which opening creates empty). A refused run changes none of it."""
+        def git(*a):
+            return subprocess.run(["git", *a], cwd=cwd, env=self.env, capture_output=True, text=True).stdout
+        files = {str(p.relative_to(self.home)): p.read_bytes()
+                 for top in sorted(self.home.iterdir()) if top.name != "work"
+                 for p in sorted([top, *top.rglob("*")] if top.is_dir() else [top])
+                 if p.is_file() and not p.is_symlink() and p.name not in ("problems.lock", ".lessons.lock")}
+        return ([c for c in self.calls() if c["method"] != "GET"], git("rev-parse", "HEAD"), git("ls-files", "--stage"),
+                git("log", "--all", "--format=%B"), files)
+
+    def test_a2_the_adversarys_zsh_lines_two_redirects_or_a_pipe_and_a_redirect_post_nothing_in_any_session(self):
+        # Counterexample 1, the adversary's exact lines, under /bin/zsh (the session's shell, MULTIOS on) and /bin/bash
+        # (the control): `issue.py result rob/app 1 < README.md < <file outside>`, `... < /dev/null < config.json` and
+        # `printf '' | issue.py result rob/app 1 < <file outside>`, through every command that reads text (under zsh
+        # each posted, committed, stored or read the file) and review in a review session. In a session no text comes
+        # from stdin, so each is refused before anything is read: nothing posted or written, the marker nowhere.
+        cwd, env = self.text_scene(1)
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["x_test_marker"] = self.mark                     # config.json, as the adversary's second line posted it
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        q = shlex.quote
+        lines = (("two redirects", f" < README.md < {q(str(self.secret))}"),
+                 ("/dev/null, then config.json", f" < /dev/null < {q(str(self.home / 'config.json'))}"),
+                 ("an empty pipe and a redirect", f" < {q(str(self.secret))}"))
+        shells = self.shells()
+        for command, argv in self.text_runs(1):
+            for shell in shells:
+                for why, tail in lines:
+                    with self.subTest(command=command, shell=shell, line=why):
+                        line = ("printf '' | " if why.startswith("an empty pipe") else "") + shlex.join(argv) + tail
+                        before = self.written(cwd)
+                        r = self.in_shell(shell, line, env=env, cwd=cwd)
+                        self.assertEqual(self.written(cwd), before, f"posted or written: {line}")
+                        self.named_refused(r, command, f"{shell}: {line}")
+        sd = self.home / "state" / "rob__app"          # review, in a review session as the poll records one
+        (sd / "prs.json").write_text(json.dumps({"1": {"pr": 7, "branch": "issue-it/1-fix", "sha": "abc"}}))
+        (sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
+                                                     "review_shas": {"1": "abc"}}))
+        review = ["python3", str(SCRIPT), "review", "rob/app", "1", "fail"]
+        for shell in shells:
+            for why, tail in lines:
+                with self.subTest(command="review", shell=shell, line=why):
+                    line = ("printf '' | " if why.startswith("an empty pipe") else "") + shlex.join(review) + tail
+                    before = self.written(cwd)
+                    r = self.in_shell(shell, line, env=dict(env, ISSUE_IT_REVIEW="1"), cwd=cwd)
+                    self.assertEqual(self.written(cwd), before, f"posted or written: {line}")
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn(self.mark, r.stdout + r.stderr)
+        self.assertEqual([h for h in self.holding(self.mark) if h != str(self.home / "config.json")], [])
+
+    def test_a2_the_adversarys_lessons_add_pipeline_posts_and_commits_nothing_run_after_run(self):
+        # Counterexample 2, the adversary's exact pipeline, run again and again as they did (20 of 20 posted under
+        # bash): `printf %s '<a lesson>' | lessons.py add | issue.py result rob/app 1 < lessons.jsonl`, and the same into
+        # issue.py commit. lessons.py add replaced lessons.jsonl while issue.py held it open, so its link count fell to
+        # 0 and it passed as a here-document. Now neither script reads stdin in a session: nothing to race. lessons.jsonl
+        # holds another repo's ignored lesson with the marker; it is posted, committed and changed by none of the runs.
+        cwd, env = self.text_scene(1)
+        stored = self.home / "lessons.jsonl"
+        stored.write_text(json.dumps({"repo": "alice/private", "issue": 9, "reported": "a private report",
+                                      "was": f"OTHER-REPO-LESSON-MARKER: {self.mark}", "fault": "code",
+                                      "fix": "a private fix", "verified": "seen", "plain": "private",
+                                      "next_time": "private", "id": "L0001", "date": "2026-12-01",
+                                      "status": "ignored"}) + "\n")
+        os.chmod(stored, 0o600)
+        q, lesson = shlex.quote, self.text_for("a lesson from the pipe")
+        runs = [("/bin/bash", "result rob/app 1")] * 10 + [("/bin/zsh", "result rob/app 1")] * 5 \
+            + [("/bin/bash", "commit rob/app")] * 5
+        self.shells()
+        for i, (shell, command) in enumerate(runs):
+            with self.subTest(run=i, shell=shell, command=command):
+                if command.startswith("commit"):            # something to commit each time, as a fixing session has
+                    (cwd / f"fix-{i}.txt").write_text(f"fix {i}\n")
+                    sh("git", "add", f"fix-{i}.txt", cwd=cwd)
+                line = (f"printf %s {q(lesson)} | python3 {q(str(self.LESSONS))} add | "
+                        f"python3 {q(str(SCRIPT))} {command} < {q(str(stored))}")
+                before = self.written(cwd)
+                r = self.in_shell(shell, line, env=env, cwd=cwd)
+                self.assertEqual(self.written(cwd), before, f"posted, committed or stored: {line}")
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn(self.mark, r.stdout + r.stderr)
+        self.assertEqual([h for h in self.holding(self.mark) if h != str(stored)], [])
+
+    def test_a2_each_command_in_a_session_reads_a_file_named_inside_the_copy(self):
+        # Brief section 9, S1 and S2: ask, result, escalate, commit, pr and check-text, and lessons.py add, each take the
+        # file named last on the line, inside the copy (in a folder of it too); nothing on stdin.
+        cwd, env = self.text_scene(1)
+        (cwd / "notes").mkdir()
+
+        def git(*a):
+            return subprocess.run(["git", *a], cwd=cwd, env=self.env, capture_output=True, text=True).stdout
+        for command, argv in self.text_runs(1):
+            with self.subTest(command):
+                tag = f"from {command}'s file ({os.urandom(4).hex()})"
+                name = "notes/result.issue-it.tmp" if command == "result" else f"{command}.issue-it.tmp"
+                (cwd / name).write_text(self.text_for(tag))
+                r = self.text_run([*argv, name], cwd, env)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertEqual(len([c for c in self.comments_on(3) if text in c["body"]["body"]]), 1,
-                                 "the result was not posted")
-        before = self.comments_on(3)
+                self.assertNotIn(self.mark, r.stdout + r.stderr)
+                if command in ("result", "ask", "escalate"):
+                    self.assertEqual(len([c for c in self.comments_on(1) if tag in c["body"]["body"]]), 1, command)
+                elif command == "commit":
+                    self.assertEqual(git("log", "-1", "--format=%B").strip(), self.text_for(tag))
+                elif command == "pr":
+                    [post] = [c for c in self.calls() if c["method"] == "POST" and c["path"] == "repos/rob/app/pulls"]
+                    self.assertEqual(post["body"]["title"], "Fix the export")
+                    self.assertIn(tag, post["body"]["body"])
+                elif command == "check-text":
+                    self.assertEqual(r.stdout, "ok\n")
+                else:
+                    self.assertRegex(r.stdout.strip(), r"^L[0-9]{4}$")
+                    last = json.loads((self.home / "lessons.jsonl").read_text().splitlines()[-1])
+                    self.assertEqual((last["repo"], last["plain"]), ("rob/app", f"Export failed on big files. {tag}"))
+        self.assertEqual(self.holding(self.mark), [])
+
+    def test_a2_a_named_file_outside_or_not_a_plain_file_in_the_copy_is_refused_before_anything_is_written(self):
+        # Brief section 9, S1: the file must be a relative path with no `..` part, not starting with `~` or `-`, inside
+        # the copy, not a link (lstat), a regular file. Each refused before anything is posted or written, with stdin a
+        # redirect from the scratch file outside (it is never read either). Each bad file that can be read holds the
+        # whole text with the marker, so reading it would post, commit, store or pass it.
+        cwd, env = self.text_scene(1)
+        marked = self.text_for(self.mark)
+        (cwd / "notes").mkdir()
+        (cwd / "inside.issue-it.tmp").write_text(self.text_for("inside the copy"))
+        (cwd / "~").mkdir()
+        (cwd / "~" / "x.issue-it.tmp").write_text(marked)                 # `~/x.issue-it.tmp`, read as it is written
+        (cwd.parent / "x").write_text(marked)                             # beside the copy, outside it
+        os.symlink(self.secret, cwd / "link-out.issue-it.tmp")
+        os.symlink("inside.issue-it.tmp", cwd / "link-in.issue-it.tmp")
+        os.symlink(self.outside, cwd / "outlink")                         # a folder link: outlink/secret.txt is outside
+        (cwd / "folder.issue-it.tmp").mkdir()
+        os.mkfifo(cwd / "fifo.issue-it.tmp")
+        (cwd / "-x.issue-it.tmp").write_text(marked)
+        bad = {"a file outside, by its absolute path": str(self.secret),
+               "a file inside the copy, by its absolute path": str(cwd / "inside.issue-it.tmp"),
+               "a path starting with ~": "~/x.issue-it.tmp",
+               "../x, beside the copy": "../x",
+               "a .. part that comes back inside": "notes/../inside.issue-it.tmp",
+               "a link in the copy to a file outside": "link-out.issue-it.tmp",
+               "a link in the copy to a file inside": "link-in.issue-it.tmp",
+               "a file through a folder link that points outside": "outlink/secret.txt",
+               "a folder": "folder.issue-it.tmp",
+               "a fifo": "fifo.issue-it.tmp",
+               "a missing file": "missing.issue-it.tmp",
+               "an empty name": "",
+               "/dev/stdin": "/dev/stdin",
+               "-": "-",
+               "a name starting with -": "-x.issue-it.tmp"}
+        for command, argv in self.text_runs(1):
+            for why, name in bad.items():
+                with self.subTest(command=command, file=why):
+                    before = self.written(cwd)
+                    with open(self.secret, "rb") as f:
+                        try:
+                            r = self.text_run([*argv, name], cwd, env, stdin=f, timeout=20)
+                        except subprocess.TimeoutExpired:
+                            self.fail(f"{command} hung on {why} (opened it and waited)")
+                    self.assertEqual(self.written(cwd), before, f"posted or written from {why}")
+                    if name.startswith("-"):           # main() may take it for an option: refused, its words aside
+                        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertNotIn(self.mark, r.stdout + r.stderr)
+                    else:
+                        self.named_refused(r, command, why)
+        (cwd / "fifo.issue-it.tmp").unlink()           # holding() reads every file: a fifo would wait for a writer
+        beside = cwd.parent.resolve()                  # the files planted in WORK/rob__app with the marker aside
+        self.assertEqual([h for h in self.holding(self.mark) if not Path(h).resolve().is_relative_to(beside)], [])
+
+    def test_a2_in_a_session_stdin_is_never_read_even_when_a_valid_file_is_named(self):
+        # Brief section 9, S1: "stdin is never read, whatever it is". The proof is what is left of stdin afterwards: a
+        # pipe still holds every byte the test wrote into it, and a redirect from the scratch file outside (the same
+        # open file, shared with the child) is still at offset 0.
+        cwd, env = self.text_scene(1, 2)
+        payload = self.text_for(self.mark).encode()
+        for n, how in ((1, "a pipe"), (2, "a redirect from the file outside")):
+            for command, argv in self.text_runs(n):
+                with self.subTest(command=command, stdin=how):
+                    tag = f"named, with {how} on stdin ({os.urandom(4).hex()})"
+                    (cwd / f"{command}.issue-it.tmp").write_text(self.text_for(tag))
+                    if command == "commit":
+                        (cwd / f"fix-{n}.txt").write_text(f"fix {n}\n")
+                        sh("git", "add", f"fix-{n}.txt", cwd=cwd)
+                    if how == "a pipe":
+                        rfd, wfd = os.pipe()
+                        os.write(wfd, payload)
+                        os.close(wfd)
+                        try:
+                            r = self.text_run([*argv, f"{command}.issue-it.tmp"], cwd, env, stdin=rfd)
+                            left = os.read(rfd, len(payload) + 1)
+                        finally:
+                            os.close(rfd)
+                        self.assertEqual(left, payload, f"{command} read the pipe on its stdin")
+                    else:
+                        with open(self.secret, "rb") as f:
+                            r = self.text_run([*argv, f"{command}.issue-it.tmp"], cwd, env, stdin=f)
+                            self.assertEqual(os.lseek(f.fileno(), 0, os.SEEK_CUR), 0,
+                                             f"{command} read the file redirected on its stdin")
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn(self.mark, r.stdout + r.stderr)
+        self.assertEqual(self.holding(self.mark), [])
+
+    def test_a2_the_owners_shell_keeps_stdin_and_takes_a_named_file_at_any_path(self):
+        # Brief section 9, S1: without ISSUE_IT_SESSION (the owner's shell, outside the work folder), a named file (any
+        # path) or stdin, as before. test_without_a_session_a_file_outside_is_read_as_before holds the redirect.
+        self.config({"rob/app": {}})
+        for n in (3, 4):
+            self.routes.update({f"GET repos/rob/app/issues/{n}": issue(n, "rob"),
+                                f"GET repos/rob/app/issues/{n}/comments": [],
+                                f"GET repos/rob/app/issues/{n}/labels": []})
+        self.secret.write_text(self.text_for(self.mark))
+        (self.t / "owner-note.txt").write_text(self.text_for("the owner's note, by a relative path"))
+        s, lessons = str(SCRIPT), str(self.LESSONS)
+        runs = (("result, a file outside named", ["python3", s, "result", "rob/app", "3", str(self.secret)], None,
+                 self.mark),
+                ("escalate, a relative path", ["python3", s, "escalate", "rob/app", "4", "owner-note.txt"], None,
+                 "the owner's note, by a relative path"),
+                ("result, a pipe", ["python3", s, "result", "rob/app", "3"], "the owner's pipe", "the owner's pipe"),
+                ("check-text, a file outside named", ["python3", s, "check-text", str(self.secret)], None, None),
+                ("check-text, a pipe", ["python3", s, "check-text"], "plain words", None),
+                ("lessons.py add, a file outside named", ["python3", lessons, "add", str(self.secret)], None,
+                 self.mark),
+                ("lessons.py add, a pipe", ["python3", lessons, "add"], self.text_for("the owner's piped lesson"),
+                 "the owner's piped lesson"))
+        for why, argv, piped, seen in runs:
+            with self.subTest(why):
+                if not (self.ghd / "routes.json").exists():
+                    self.write_routes()
+                r = subprocess.run(argv, cwd=self.t, env=self.env, input=piped or "", capture_output=True, text=True,
+                                   timeout=60)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                if "check-text" in why:
+                    self.assertEqual(r.stdout, "ok\n")
+                elif "lessons.py" in why:
+                    self.assertIn(seen, (self.home / "lessons.jsonl").read_text().splitlines()[-1])
+                else:
+                    self.assertTrue([c for c in self.comments_on(3, 4) if seen in c["body"]["body"]], why)
+
+    def test_a2_issue_py_add_never_stages_an_issue_it_tmp_file(self):
+        # Brief section 9, S4: `*.issue-it.tmp` is in the copy's info/exclude (fresh_copy), so the text files a session
+        # writes are never staged, with -A, a folder, or by name (issue.py add refuses -f). Passes before this round too.
+        cwd, env = self.text_scene(1)
+        sh("git", "reset", "-q", cwd=cwd)
+        (cwd / "notes").mkdir()
+        for name in ("result.issue-it.tmp", "pr.issue-it.tmp", "notes/brief.issue-it.tmp"):
+            (cwd / name).write_text(self.text_for(name))
+        (cwd / "new.txt").write_text("a real change\n")
+
+        def staged():
+            return subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=cwd, env=self.env,
+                                  capture_output=True, text=True, check=True).stdout.split()
+        for args in (["-A"], ["."], ["--all", "notes"], ["result.issue-it.tmp"], ["notes/brief.issue-it.tmp"]):
+            with self.subTest(args=args):
+                sh("git", "reset", "-q", cwd=cwd)
+                self.run_it("add", "rob/app", *args, cwd=cwd, env=env)
+                self.assertEqual([x for x in staged() if x.endswith(".issue-it.tmp")], [], args)
+                if args[0] in ("-A", "."):
+                    self.assertEqual(sorted(staged()), ["fix.txt", "new.txt"], args)
+
+    def test_a2_a_here_document_or_here_string_into_result_is_not_read_in_a_session_and_a_named_file_is(self):
+        # Moved from review round 1's R4 (brief section 7), which let a here-document or here-string through as the
+        # session's own text: in a session no text comes from stdin, so through each shell each is refused and nothing
+        # is posted (brief section 9, S5's side effect: pipes, here-documents and redirects no longer work there); the
+        # file named inside the copy is posted, and a redirect from a file outside is refused.
+        self.routes.update({"GET repos/rob/app/issues/3/comments": [], "GET repos/rob/app/issues/3/labels": []})
+        cwd, env = self.woken_copy(3), self.sess(3)
+        cmd = 'python3 "$1" result rob/app 3'
         self.secret.write_text(f"Fixed, from a named file outside. {self.mark}")
-        for shell in sorted({s for s, _ in forms}):
-            with self.subTest(shell=shell, form="a named file outside"):
+        for shell in ("/bin/sh", *self.shells()):
+            for form in self.HERE:
+                with self.subTest(shell=shell, form=form):
+                    before = self.comments_on(3)
+                    r = self.in_shell(shell, self.HERE[form].format(cmd=cmd), str(SCRIPT), f"Fixed. {self.mark}",
+                                      env=env, cwd=cwd)
+                    self.named_refused(r, "result", f"{shell}, {form}")
+                    self.assertEqual(self.comments_on(3), before)
+            with self.subTest(shell=shell, form="a redirect from a file outside"):
                 r = self.in_shell(shell, cmd + ' < "$2"', str(SCRIPT), str(self.secret), env=env, cwd=cwd)
-                self.stdin_refused(r, "result", shell)
+                self.named_refused(r, "result", shell)
                 self.assertEqual(self.comments_on(3), before)
+            with self.subTest(shell=shell, form="a file named inside the copy"):
+                text = f"Fixed, from a file named in {shell} ({os.urandom(4).hex()})."
+                (cwd / "result.issue-it.tmp").write_text(text)
+                r = self.in_shell(shell, cmd + " result.issue-it.tmp", str(SCRIPT), env=env, cwd=cwd)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(len([c for c in self.comments_on(3) if text in c["body"]["body"]]), 1)
         self.assertEqual(self.holding(self.mark), [])
 
     def test_without_a_session_a_file_outside_is_read_as_before(self):
         # Passes before Task 5d too: the owner's own shell (no ISSUE_IT_SESSION, run from outside WORK) is unchanged.
-        self.stdin_platform()
         self.config({"rob/app": {}})
         for n in (3, 4):
             self.routes.update({f"GET repos/rob/app/issues/{n}": issue(n, "rob"),
@@ -14173,6 +14530,88 @@ class NoReadOutsideTheCopy(Base):
         self.assertTrue([c for c in self.comments_on(4) if self.mark in c["body"]["body"]])
         r = self.from_file(self.secret, "check-text", cwd=self.t, env=self.env)
         self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+
+    def test_a2_pages_and_prompts_name_the_named_file_forms_and_no_stdin_form(self):
+        # Brief section 9, S4: session.md's general rule (text for issue.py goes in a `<name>.issue-it.tmp` file in the
+        # copy, named last on the line), its ask, commit, pr, result, escalate and lessons add lines, and review.md's
+        # review line take the named-file forms; no page and no prompt wake builds tells a session to pipe, redirect or
+        # here-document text into issue.py or lessons.py. The prompts name none today (that part passes now).
+        session, review = page_flat(read_page(self, SESSION_MD)), page_flat(read_page(self, REVIEW_MD))
+        f = r"(?:<[^>`]+>|[\w.-]+)\.issue-it\.tmp"
+        forms = {"ask": rf"issue\.py ask <owner/repo> <n> {f}`", "commit": rf"issue\.py commit <owner/repo> {f}`",
+                 "pr": rf"issue\.py pr <owner/repo> <n> <branch> {f}`",
+                 "result": rf"issue\.py result <owner/repo> <n> {f}`",
+                 "escalate": rf"issue\.py escalate <owner/repo> <n> {f}`", "lessons add": rf"lessons\.py add {f}`"}
+        for what, form in forms.items():
+            with self.subTest(page="session.md", form=what):
+                self.assertRegex(session, form, f"session.md does not name {what} with a file named last")
+        with self.subTest(page="session.md", form="the general rule"):
+            self.assertNotIn("fed with `<`", session)
+            self.assertTrue([s for s in page_sentences(read_page(self, SESSION_MD))
+                             if ".issue-it.tmp" in s and re.search(r"(?<!<)\bnam(?:e|ed|ing)\b(?!>)", s)],
+                            "session.md has no sentence saying the .issue-it.tmp file is named on the line")
+        with self.subTest(page="review.md", form="review"):
+            self.assertRegex(review, r'issue\.py review <owner/repo> <[^>]+> (?:<verdict>|pass\|fail) "<[^">]+>"`',
+                             'review.md does not give the text as the last argument, `... review ... "<...>"`')
+        texts = {"session.md": session, "review.md": review}
+        self.config({"rob/app": {"members": True}})
+        self.routes["GET repos/rob/app/collaborators"] = [{"login": "pal", "id": 8}]
+        self.routes["GET repos/rob/app/issues"] = [issue(6, "pal")]
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        texts["a member's session's prompt"] = OnePage.prompt(call["argv"])
+        pieces = []
+        for node in ast.parse(SCRIPT.read_text()).body:
+            if isinstance(node, ast.FunctionDef) and node.name in ("wake", "tests_line"):
+                body = node.body[1:] if ast.get_docstring(node) else node.body
+                pieces += [n.value for b in body for n in ast.walk(b)
+                           if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+            elif isinstance(node, ast.Assign) and [getattr(t, "id", "") for t in node.targets] in (
+                    ["REHEARSAL_LINE"], ["MEMBER_LINE"]):
+                pieces.append(ast.literal_eval(node.value))
+        self.assertTrue([p for p in pieces if p.startswith("Review a code fix")], "wake's review prompt not found")
+        texts["the text wake and tests_line put in a prompt"] = "\n".join(pieces)
+        stdin_forms = re.compile(r"\|\s*(?:python3 \S*)?(?:issue|lessons)\.py\b[^\n`]{0,80}"
+                                 r"|(?:issue|lessons)\.py\b[^\n`]*?(?:\s<\s|<<)[^\n`]{0,40}")
+        for name, text in texts.items():
+            with self.subTest(text=name):
+                self.assertEqual(stdin_forms.findall(text), [], f"{name} tells a session to feed text through stdin")
+
+    def test_a2_the_allow_lists_take_a_file_after_commit_check_text_and_lessons_add_and_widen_nothing_else(self):
+        # Brief section 9, S3: ISSUE_ALLOW's `commit {r}` becomes `commit {r} *` and `check-text` becomes `check-text *`;
+        # LESSONS_ALLOW's `add` becomes `add *`. Nothing else widens. Read with the tests' rule reader, in a restricted
+        # session woken through the poll, a member's, and a review session (review already takes words after it).
+        mod = load_issue_py("issue_task_5d_a2_lists")
+        with self.subTest("ISSUE_ALLOW"):
+            self.assertLessEqual({"commit {r} *", "check-text *"}, set(mod.ISSUE_ALLOW))
+            self.assertFalse({"commit {r}", "check-text"} & set(mod.ISSUE_ALLOW), "the old exact forms are still listed")
+        with self.subTest("LESSONS_ALLOW"):
+            self.assertEqual(tuple(mod.LESSONS_ALLOW), ("search *", "add *"))
+        self.config({"rob/app": {}})
+        self.routes["GET repos/rob/app/issues"] = [issue(3, "rob")]
+        self.run_it("poll")
+        [call] = self.wait_claude()
+        s = mod.SCRIPTS
+        member = mod.claude_cmd("p", {}, {"permission": "restricted", "test_commands": []}, "rob/app")  # as wake
+        # narrows a member's session: restricted, no test command
+        allowed = (f"python3 {s}/issue.py commit rob/app commit.issue-it.tmp",
+                   f"python3 {s}/issue.py check-text text.issue-it.tmp",
+                   f"python3 {s}/lessons.py add lesson.issue-it.tmp",
+                   f"python3 {s}/issue.py result rob/app 3 result.issue-it.tmp",
+                   f"python3 {s}/issue.py ask rob/app 3 ask.issue-it.tmp",
+                   f"python3 {s}/issue.py escalate rob/app 3 brief.issue-it.tmp",
+                   f"python3 {s}/issue.py pr rob/app 3 issue-it/3-fix-export pr.issue-it.tmp")
+        for name, argv in (("restricted, woken through the poll", call["argv"]), ("a member's", member)):
+            for command in allowed:
+                with self.subTest(session=name, command=command):
+                    self.assertEqual(self.lets_run(argv, command), (True, False), "(allowed, denied)")
+            for command in (f"python3 {s}/issue.py commit rob/two commit.issue-it.tmp",
+                            f"python3 {s}/lessons.py list", f"python3 {s}/lessons.py confirm L0001"):
+                with self.subTest(session=name, command=command):
+                    self.assertFalse(self.lets_run(argv, command)[0], "allowed, but nothing widens but S3's three")
+        review = mod.claude_cmd("p", {}, {"permission": "full"}, "rob/app", review=True)
+        command = f'python3 {s}/issue.py review rob/app 3 pass "The test fails without the fix."'
+        self.assertEqual(self.lets_run(review, command), (True, False), "(allowed, denied)")
 
     # --- adversarial round 1, A1 (brief section 8): staging goes through issue.py add, git's stdin closed ---
     #
@@ -15083,10 +15522,12 @@ class SessionPage(unittest.TestCase):
         # "`issue.py add <owner/repo> <paths or -A>`, then …": raw git add, which a redirect turned into a reader of
         # any file, is off the allow list. NoReadOutsideTheCopy's
         # test_a1_no_page_and_no_prompt_tells_a_session_to_run_raw_git_add holds that no step still names raw git add.
+        # Task 5d adversarial round 2 (brief section 9, S2 and S4): commit takes a message file, named last on the line.
         self.assertRegex(page_flat(self.text),
-                         r"`issue\.py add <owner/repo> <paths or -A>`, then .{0,60}?issue\.py commit <owner/repo>`",
+                         r"`issue\.py add <owner/repo> <paths or -A>`, then .{0,60}?issue\.py commit <owner/repo> "
+                         r"(?:<[^>`]+>|[\w.-]+)\.issue-it\.tmp`",
                          "session.md does not stage with `issue.py add <owner/repo> <paths or -A>`, then commit with "
-                         "issue.py commit")
+                         "issue.py commit <owner/repo> <message file>")
 
 
 class MapRowsHaveAHome(unittest.TestCase):
