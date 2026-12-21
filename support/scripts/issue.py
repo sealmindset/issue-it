@@ -3800,6 +3800,7 @@ def cmd_problems():
 # Deny wins. Keep in step with support/references/low-risk.md.
 DENY = [
     ("agent instructions", r"(^|/)(claude|agents|skill|gemini|copilot-instructions|conventions)\.md$"
+                           r"|(^|/)support/references/(session|review)\.md$"
                            r"|(^|/)(commands|skills|prompts|agents|\.claude|\.cursor|\.windsurf|\.clinerules)/"),
     ("workflows or hooks", r"(^|/)\.github/|(^|/)\.husky/|(^|/)\.githooks/|(^|/)hooks?/"),
     ("infrastructure", r"(^|/)(infra|terraform|k8s|kubernetes|helm|ansible|docker)(/|$)|\.tf$|\.tfvars$|dockerfile|docker-compose|compose\.ya?ml$"),

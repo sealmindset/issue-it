@@ -144,6 +144,9 @@ today's behaviour:
   Your own shell keeps stdin. The side effect: in a session, pipes, here-documents and redirects into these commands no
   longer work; the text goes in a `<name>.issue-it.tmp` file the session writes in its copy (`issue.py add` never stages
   one, and `push` refuses one), named last.
+- A change to `support/references/review.md`, the review session's instructions, in any folder, merging as low-risk:
+  the low-risk check now always stops for a person there, as it does for `support/references/session.md` and for
+  `commands/issue-it.md`, which held both pages' rules before. Without that it counted as a plain document.
 
 ## 0.16.0 -- 2026-12-16
 

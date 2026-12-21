@@ -20,7 +20,7 @@ If any file's path matches anything below, the answer is **stop**, whatever else
 
 | What | A path that matches |
 |---|---|
-| Agent instructions | a file named `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, `GEMINI.md`, `CONVENTIONS.md` or `copilot-instructions.md` anywhere; anything under a `commands/`, `skills/`, `prompts/`, `agents/`, `.claude/`, `.cursor/`, `.windsurf/` or `.clinerules/` folder |
+| Agent instructions | a file named `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, `GEMINI.md`, `CONVENTIONS.md` or `copilot-instructions.md` anywhere; anything under a `commands/`, `skills/`, `prompts/`, `agents/`, `.claude/`, `.cursor/`, `.windsurf/` or `.clinerules/` folder; `support/references/session.md` and `support/references/review.md` anywhere (this skill's session pages) |
 | Workflows and hooks | anything under `.github/`, `.husky/`, `.githooks/`, or a `hook/` or `hooks/` folder |
 | Infrastructure | a folder named `infra`, `terraform`, `k8s`, `kubernetes`, `helm`, `ansible` or `docker`; a `.tf` or `.tfvars` file; anything with `dockerfile` or `docker-compose` in it; a file ending `compose.yml` or `compose.yaml` |
 | Sign-in and access | anything with `auth`, `login`, `session`, `permission`, `rbac`, `oauth`, `oidc`, `jwt`, `security` or `crypt` in it |
