@@ -111,18 +111,19 @@ turns it off. A session can't change it. With it on:
   (`prs.json`) can't be read in a repo with a member's issue, the question is refused rather than guessed.
 
   Also only when `ISSUE_IT_SESSION` is set: the `issue.py` commands that take text (`ask`, `result`, `escalate`,
-  `commit`, `pr` and `check-text`) and `lessons.py add` read it only from the file named last on the line, never
-  from stdin, whatever stdin is (a pipe, a here-document or a redirect). The file must be a plain file inside the
-  session's copy (the command runs in a copy of the session's own repo), named by a relative path with no `..` part
-  and not starting with `~` or `-`. The script opens it itself, the file and each folder on the way without
-  following a link, and refuses a link (even to a file inside), a folder, a fifo, anything but a regular file, and a
-  file swapped between its check and its open. Anything else is refused in one line, before anything is read,
-  posted or written. Why stdin is not read at all: under zsh, the session's shell, `issue.py result <repo> <n> <
-  README.md < <file>` or `printf '' | issue.py result <repo> <n> < <file>` hands the command one pipe that zsh fills
-  from every source, so `~/.claude/issue-it/config.json` would have been posted, and nothing that reads stdin can
-  tell that pipe from the session's own text. `review` takes its reason as its last words instead (a review session
-  has no Write tool), and reads no stdin in a session either. Your own shell keeps stdin, and takes a named file at
-  any path.
+  `commit`, `pr`, `review` and `check-text`) and `lessons.py add` read it only from the file named last on the line,
+  never from stdin, whatever stdin is (a pipe, a here-document or a redirect). The file must be a plain file inside the
+  session's copy (the command runs in a copy of the session's own repo), named by a relative path with no `..` part and
+  not starting with `~` or `-`. The script opens it itself, the file and each folder on the way without following a
+  link, and refuses a link (even to a file inside), a file with a second name (a hard link: its other name may be
+  outside the copy), a folder, a fifo, anything but a regular file, and a file swapped between its check and its open.
+  Anything else is refused in one line, before anything is read, posted or written. Why stdin is not read at all: under
+  zsh, the session's shell, `issue.py result <repo> <n> < README.md < <file>` or `printf '' | issue.py result <repo> <n>
+  < <file>` hands the command one pipe that zsh fills from every source, so `~/.claude/issue-it/config.json` would have
+  been posted, and nothing that reads stdin can tell that pipe from the session's own text. A review session writes its
+  reason to `review.issue-it.tmp`, the one file it may write (below), and names it: a reason given as words let the
+  shell fill in `"$(< <file>)"` from a file outside the copy before `issue.py` ran. Your own shell keeps stdin, and
+  takes a named file at any path.
 
   These checks are in the scripts. Whether a session can get around them depends on the permission and on test
   commands (last section).
@@ -139,6 +140,9 @@ turns it off. A session can't change it. With it on:
     or git settings file (`.github/`, `.husky/`, `.gitlab-ci.yml`, `Jenkinsfile`, `.pre-commit-config.yaml`,
     `.gitattributes`, `.gitmodules`, `.devcontainer/`, `.vscode/`, `.claude/settings*.json`, `.claude/hooks/`,
     `.mcp.json` and the like), in any commit of the range, renaming one away included: you make that change by hand.
+    And it refuses a commit in the range that adds or changes a file whose name ends in `.issue-it.tmp`, in any
+    letter case and folder, naming it: a session's text files (a question, a message, a lesson) never reach GitHub,
+    whatever staged them.
   - `pr` runs only inside a copy, from its top folder, opens one pull request per issue on the watched repo, from that
     issue's `issue-it/` branch, against the default branch. It refuses a title or body that looks like a secret, and
     adds "Fixes #n" itself. Then it sets the issue's stage to `fix-ready` itself, with the link as the note, as `status`
@@ -150,7 +154,8 @@ turns it off. A session can't change it. With it on:
     group (`setsid`, or a tool that moves to a group of its own, such as GNU `timeout` without `--foreground` or a shell
     with `set -m`), and whatever is left by a command that kills the small process running it (`kill -9`, say). It is
     refused when no test command is set, for a member's issue, and while the copy has a change not committed (a file git
-    does not ignore counts). It records each run for that issue on this Mac (the commit, passed or not, the commands,
+    does not ignore counts; a `*.issue-it.tmp` file, in any letter case and folder, never does, before or after the
+    run). It records each run for that issue on this Mac (the commit, passed or not, the commands,
     the time; the newest 20 are kept), and a passing run names the newest failing run at an earlier commit. A later
     failing run at the pushed head withdraws the pass; a later passing run there does not. A pass at an older head of
     the line does not count once a run has failed at a newer one. A run during which a file of the copy changed, even
@@ -252,19 +257,23 @@ reader opens a path that starts with `-` as a file). It also refuses any other a
 is absolute, starts with `~`, has a `..` part (`src/../x`, `./..`; `main...HEAD` and `HEAD~1..` have none), or
 leads outside the copy, links followed: `/dev/null`, `../x`, a link in the copy pointing outside. With no `..` part
 and nothing absolute, no name reaches outside the copy, so git never turns to no-index by itself. A revision
-(`origin/<default branch>...<commit>`, `HEAD~1`) and a path inside the copy are passed to git.
+(`origin/<default branch>...<commit>`, `HEAD~1`) and a path inside the copy are passed to git. Write a path inside
+the copy that starts with `-` as `./<path>` (the refusal says so).
 
-Staging goes through `issue.py add <repo> <paths or -A>`, not git itself: raw `git add` reads its answers from stdin
-in its interactive modes, so `git add -p < <file>` printed each line longer than one character of a file you can
-read (given one unsaved edit in the copy) and `git add -i < <file>` the first word of each line (no edit needed), in
-every spelling: `--patch`, `--patc`, `--intera`, and bundles such as `-Ap`, `-vp` and `-fp`. `issue.py add` runs
-only from the copy's top folder, and runs `git add` with the arguments it is given, its stdin closed and
-`GIT_EDITOR=true`. It takes only `-A`, `--all`, `-u`, `--update` and the separator `--`, each written exactly so.
-Before git starts, it refuses anything else that starts with `-`, wherever it stands: `-p` and `-i` (they read
-stdin), `-e` (it opens an editor), `-f`, `-N`, `--chmod=...`, git's abbreviation of a long option (`--al`), a bundle
-of short options (`-Au`) and `--end-of-options`. It refuses any other argument, before or after `--`, by the same
-path check as `issue.py diff`: absolute, starting with `~`, with a `..` part, or leading outside the copy, links
-followed. With no arguments it stages nothing and says to name the paths, or `-A`. It reads no stdin itself.
+Staging goes through `issue.py add <repo> <paths or -A>`, not git itself: raw `git add` reads its answers from stdin in
+its interactive modes, so `git add -p < <file>` printed each line longer than one character of a file you can read
+(given one unsaved edit in the copy) and `git add -i < <file>` the first word of each line (no edit needed), in every
+spelling: `--patch`, `--patc`, `--intera`, and bundles such as `-Ap`, `-vp` and `-fp`. `issue.py add` runs only from the
+copy's top folder, and runs `git add` with the arguments it is given, its stdin closed and `GIT_EDITOR=true`. It takes
+only `-A`, `--all`, `-u`, `--update` and the separator `--`, each written exactly so. Before git starts, it refuses
+anything else that starts with `-`, wherever it stands: `-p` and `-i` (they read stdin), `-e` (it opens an editor),
+`-f`, `-N`, `--chmod=...`, git's abbreviation of a long option (`--al`), a bundle of short options (`-Au`) and
+`--end-of-options`. It refuses any other argument, before or after `--`, by the same path check as `issue.py diff`:
+absolute, starting with `~`, with a `..` part, or leading outside the copy, links followed. With no arguments (or only
+`--`) it stages nothing and says to name the paths, or `-A`. It never stages a `*.issue-it.tmp` file, in any letter case
+and folder: it gives git the pathspec `:(exclude,glob,icase)**/*.issue-it.tmp` after the arguments, and refuses one
+named. The copy's `info/exclude` alone is not enough: a repo's own `.gitignore` outranks it, and one that re-includes
+every name with a dot (`*`, `!*.*`, `!*/`) let `git add -A` stage them. It reads no stdin itself.
 
 Denied even where an allow would match: `git -c`, `git -C`, `git config`, `git remote`, every `git push` and
 `git commit`, `git branch -d/-D/--delete`, `git diff` and `git add` themselves, and any git command with `--output`,
@@ -294,17 +303,18 @@ remote URL. Older git (before 2.38) ignores the setting; the top-folder rule for
 
 ## review sessions
 
-A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the
-repo's permission, with `--tools Read,Glob,Grep,Bash` and only these allowed: Read, Glob and Grep; `git status`,
-`log` and `show`; and `issue.py thread <repo> ...`, `issue.py review <repo> ...` (its reason as its last words:
-it has no Write tool) and `issue.py diff <repo> ...` (it reads the change with `issue.py diff`, as above, not raw
-`git diff`). No Edit, Write, Agent, commit, push, test command or lessons. The same git deny list applies. Its git runs with `safe.bareRepository=explicit`
-too, as in a restricted session, so a folder made to look like a bare repo can't start a command (outside a folder
-named `.git`, as above). `review` is
-refused unless the background check started that session as a review session (it checks the session id it
-recorded), and only for the commit that session was given, so a fixing session can't record its own review by
-calling it. In a full-permission repo that is a rule, not a wall: a fixing session runs with no limits and could
-write the record itself (see below).
+A code fix that would otherwise merge is first read by a review session. It runs in restricted mode whatever the repo's
+permission, with `--tools Read,Glob,Grep,Write,Bash` and only these allowed: Read, Glob and Grep; Write to one file,
+`review.issue-it.tmp` at the copy's top (`Edit(/review.issue-it.tmp)`: no bare Edit or Write is allowed), where it
+writes its verdict's reason; `git status`, `log` and `show`; and `issue.py thread <repo> ...`, `issue.py review <repo>
+...` (its reason from `review.issue-it.tmp`, by the named-file rule above) and `issue.py diff <repo> ...` (it reads the
+change with `issue.py diff`, as above, not raw `git diff`). No other file written, no Agent, commit, push, test command
+or lessons. The same git deny list applies, and the same `.git` rules for its file tools. Its git runs with
+`safe.bareRepository=explicit` too, as in a restricted session, so a folder made to look like a bare repo can't start a
+command (outside a folder named `.git`, as above). `review` is refused unless the background check started that session
+as a review session (it checks the session id it recorded), and only for the commit that session was given, so a fixing
+session can't record its own review by calling it. In a full-permission repo that is a rule, not a wall: a fixing
+session runs with no limits and could write the record itself (see below).
 
 ## full
 

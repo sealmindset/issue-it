@@ -138,19 +138,22 @@ tightened as follows. `support/references/permissions.md` is the full account of
   `issue-it/<n>-<words>`, never forced: new, or the one this skill already pushed for that issue, as a fast-forward.
   `push` refuses merge commits, a binary file in any commit of the range, an added line holding a NUL byte (UTF-16 text
   has one between its letters), a change to a file named `CODEOWNERS` anywhere or to a CI, hook or settings file, a file
-  name that looks like a secret, and anything its secret check catches. The secret check is a net for known token
-  shapes, not a proof: it misses unknown formats, split or encoded secrets. One pull request per issue; `@mentions` and
-  closing keywords in anything the skill posts are put in backticks.
+  name that looks like a secret, a `*.issue-it.tmp` file added or changed (a session's text: `issue.py add` never stages
+  one, but git alone may, where the repo's own `.gitignore` re-includes it), and anything its secret check catches. The
+  secret check is a net for known token shapes, not a proof: it misses unknown formats, split or encoded secrets. One
+  pull request per issue; `@mentions` and closing keywords in anything the skill posts are put in backticks.
 - **The scripts hold a session to its job.** With `ISSUE_IT_SESSION` set, or inside a copy, the scripts refuse
   every change to what is watched, who is trusted, the permission, the test commands, the schedule and a
   lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
   questions, results and briefs. With `ISSUE_IT_SESSION` set, the commands that take text (`ask`, `result`,
-  `escalate`, `commit`, `pr`, `check-text`, `lessons.py add`) read it only from a file named last on the line, a
-  plain file inside the session's copy that the script opens itself, never a link, and never from stdin: under zsh,
-  the session's shell, two redirects or a pipe and a redirect reach a command as one pipe, so no check of stdin can
-  stop a redirect posting a file from outside the copy. `review` takes its reason as its last words. Lessons keep
-  only their fields (600 characters each), always wait for the owner, and a later session sees only the confirmed
-  ones' plain words.
+  `escalate`, `commit`, `pr`, `review`, `check-text`, `lessons.py add`) read it only from a file named last on the
+  line, a plain file inside the session's copy that the script opens itself, never a link or a file with a second
+  name, and never from stdin: under zsh, the session's shell, two redirects or a pipe and a redirect reach a command
+  as one pipe, so no check of stdin can stop a redirect posting a file from outside the copy. A review session writes
+  its reason to `review.issue-it.tmp`, the one file it may write (its allow list holds `Edit(/review.issue-it.tmp)`,
+  no bare Edit or Write, and it gets the restricted session's `.git` rules): a reason given as words let the shell
+  fill in a file from outside the copy. Lessons keep only their fields (600 characters each), always wait for the
+  owner, and a later session sees only the confirmed ones' plain words.
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
   The fix method of `/resolve-it` and `/debug-it` (the outcome, evidence, a proven cause, the variations, a

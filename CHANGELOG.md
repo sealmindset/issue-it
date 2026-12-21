@@ -34,16 +34,26 @@ must keep are held in code, not only in its instructions.
   with the options on a short list (below), printing git's output and exiting with git's code. A restricted or review
   session reads a change with it in place of raw `git diff` (below); `session.md`'s conflict step, `review.md`'s first
   step and the review session's prompt name it.
-- New `issue.py add <owner/repo> <paths or -A>`: git's staging in the session's copy, run from its top folder, with
-  only `-A`, `--all`, `-u`, `--update`, `--` and paths inside the copy, git's stdin closed and `GIT_EDITOR=true`,
-  printing git's output and exiting with git's code. With no arguments it stages nothing and says to name paths or
-  `-A`. A restricted session stages with it in place of raw `git add` (below); `session.md`'s fix step names it.
-- `issue.py`'s `ask`, `result`, `escalate`, `commit`, `pr` and `check-text`, and `lessons.py add`, take the file
-  their text is in as their last argument (`issue.py result <owner/repo> <n> result.issue-it.tmp`), and `review`
-  takes its reason as its last words (`issue.py review <owner/repo> <n> pass "<reason>"`). In a session that is the
-  only way (below). In your own shell the file is any path, or leave it out and give the text on stdin as before. A
-  restricted session's allow list takes words after `commit <repo>`, `check-text` and `lessons.py add` for it, and
-  nothing else widens. `session.md`'s and `review.md`'s steps give these forms.
+- New `issue.py add <owner/repo> <paths or -A>`: git's staging in the session's copy, run from its top folder, with only
+  `-A`, `--all`, `-u`, `--update`, `--` and paths inside the copy, git's stdin closed and `GIT_EDITOR=true`, printing
+  git's output and exiting with git's code. With no arguments (or only `--`) it stages nothing and says to name paths or
+  `-A`. It never stages a `*.issue-it.tmp` file, in any letter case and folder: it gives git the pathspec
+  `:(exclude,glob,icase)**/*.issue-it.tmp` after the arguments, since a repo's own `.gitignore` outranks the copy's
+  `info/exclude` (`*`, `!*.*`, `!*/` re-includes every name with a dot). A restricted session stages with it in place of
+  raw `git add` (below); `session.md`'s fix step names it.
+- `issue.py`'s `ask`, `result`, `escalate`, `commit`, `pr`, `review` and `check-text`, and `lessons.py add`, take the
+  file their text is in as their last argument (`issue.py result <owner/repo> <n> result.issue-it.tmp`, `issue.py review
+  <owner/repo> <n> pass review.issue-it.tmp`), and take no flags: a name starting with `-` is a file name. In a session
+  that is the only way (below). In your own shell the file is any path, or leave it out and give the text on stdin as
+  before. A restricted session's allow list takes words after `commit <repo>`, `check-text` and `lessons.py add` for it,
+  and nothing else widens. `session.md`'s and `review.md`'s steps give these forms.
+- A review session may write one file, `review.issue-it.tmp`, its verdict's reason: Write joins its tools, its allow
+  list holds `Edit(/review.issue-it.tmp)` and no bare Edit or Write, and its deny list gains the restricted session's
+  `.git` rules. `review.md`'s step says to write the reason there and name it.
+- `issue.py test` counts the copy as committed with `*.issue-it.tmp` files in it, in any letter case and folder, before
+  the run and after it, even where the repo's own `.gitignore` re-includes them: a session's text files are never
+  committed. Before, there, the run after the test-only commit was refused "commit first" (the message file looked
+  uncommitted).
 - git 2.28 or newer is needed to publish: the push checks use an option older git does not know, so with an older
   git `push` prints FAILED and publishes nothing. git 2.38 or newer is needed for the bare-repo refusal below: older
   git ignores that setting, and the rule that `issue.py`'s `commit`, `test`, `push` and `pr` run only from the
@@ -69,6 +79,11 @@ today's behaviour:
   `diff.relative`, `log.showSignature`, a textconv or external diff, colour, diff prefixes, `log.showRoot`,
   `i18n.logOutputEncoding`, `diff.submodule`, `diff.ignoreSubmodules` or `core.quotePath` say. A line that is not
   UTF-8 is also read as Latin-1, as an editor shows it.
+- `push` of a range in which any commit adds or changes a file whose name ends in `.issue-it.tmp`, in any letter case
+  and folder (`x/LESSON.ISSUE-IT.TMP` too); the refusal names it. A session's text files (a question, a commit message,
+  a lesson) never reach GitHub. Before, in a repo whose own `.gitignore` re-includes every name with a dot (`*`, `!*.*`,
+  `!*/`), which outranks the copy's `info/exclude`, raw `git add -A` or `issue.py add -A` staged them and `push`
+  published a lesson.
 - A restricted session's file tools (Edit and Write) writing inside `.git`, in any letter case, the copy's own or
   one in any folder below it. A command the session may run, a test command for example, can still write there.
 - A bare repo git finds by looking around. Restricted and review sessions run git with
@@ -90,40 +105,44 @@ today's behaviour:
   `git rev-parse --parseopt -- -h` fed by a redirect printed its lines up to one that is exactly `--`, and
   `git log --stdin` fed by a redirect printed its first line.
 - `issue.py diff` with any option off its list. It takes only `--cached`, `--staged`, `--stat`, `--numstat`,
-  `--shortstat`, `--name-only`, `--name-status`, `--summary`, `-p`, `--patch`, `-u`, `-U<digits>`,
-  `--unified=<digits>`, `-w`, `--ignore-all-space`, `-b`, `--ignore-space-change`, `--ignore-blank-lines`,
-  `--word-diff` (alone, or `=plain`, `=color`, `=porcelain` or `=none`), `--color=never`, `=always` or `=auto`,
-  `--no-color`, `-R`, `-a`, `--text`, `--check`, `-M`, `--find-renames`, `--diff-filter=<letters>`, `--merge-base`,
-  `--minimal`, `--patience`, `--histogram`, `-W`, `--function-context`, `--exit-code` and `--`, each written exactly
-  so. Anything else that starts with `-` is refused: `--no-index`, an option that reads or writes a file (`--output`,
-  `-O`, `--orderfile`) or starts a program (`--ext-diff`, `--textconv`), git's abbreviation of a long option
-  (`--no-ind`), a bundle of short options (`-Rw`), and `--end-of-options`. Also refused: any other argument, before
-  or after `--`, that is absolute, starts with `~`, has a `..` part (`src/../x`; `main...HEAD` has none), or leads
-  outside the copy, links followed. The side effect: a session can no longer diff against `/dev/null` or a file
-  outside its copy, nor use an option off the list (`--relative`, `-S`, `--color-words`, `--stat=<width>`).
+  `--shortstat`, `--name-only`, `--name-status`, `--summary`, `-p`, `--patch`, `-u`, `-U<digits>`, `--unified=<digits>`,
+  `-w`, `--ignore-all-space`, `-b`, `--ignore-space-change`, `--ignore-blank-lines`, `--word-diff` (alone, or `=plain`,
+  `=color`, `=porcelain` or `=none`), `--color=never`, `=always` or `=auto`, `--no-color`, `-R`, `-a`, `--text`,
+  `--check`, `-M`, `--find-renames`, `--diff-filter=<letters>`, `--merge-base`, `--minimal`, `--patience`,
+  `--histogram`, `-W`, `--function-context`, `--exit-code` and `--`, each written exactly so. Anything else that starts
+  with `-` is refused: `--no-index`, an option that reads or writes a file (`--output`, `-O`, `--orderfile`) or starts a
+  program (`--ext-diff`, `--textconv`), git's abbreviation of a long option (`--no-ind`), a bundle of short options
+  (`-Rw`), and `--end-of-options` (a path inside the copy that starts with `-` is written `./<path>`, as the refusal
+  says). Also refused: any other argument, before or after `--`, that is absolute, starts with `~`, has a `..` part
+  (`src/../x`; `main...HEAD` has none), or leads outside the copy, links followed. The side effect: a session can no
+  longer diff against `/dev/null` or a file outside its copy, nor use an option off the list (`--relative`, `-S`,
+  `--color-words`, `--stat=<width>`).
 - Raw `git add` in a restricted session, a member's included: use `issue.py add`. Fed by a redirect, `git add -p`
   printed each line of a file outside the copy longer than one character, as answers it did not understand (given
   one unsaved edit in the copy), and `git add -i` the first word of each line (no edit needed), in every spelling:
   `--patch`, `--patc`, `--intera`, and bundles such as `-Ap`, `-vp` and `-fp`. A review session never had `git add`.
 - `issue.py add` with any option but `-A`, `--all`, `-u`, `--update` and `--`, each written exactly so: interactive
   (`-p`, `-i`), editing (`-e`) and forcing (`-f`) options, `-N`, `--chmod=...`, `--pathspec-from-file`, a bundle
-  (`-Au`), git's abbreviation of a long option (`--al`) and `--end-of-options` are refused, before git starts. So is
-  any path that is absolute, starts with `~`, has a `..` part or leads outside the copy, links followed (the same
-  check as `issue.py diff`). The side effect: a restricted session can no longer stage part of a file, add a file
-  git ignores, mark a file as intended to be added, or change a file's mode.
-- In a session (`ISSUE_IT_SESSION` set), text from anything but a file named last on the line, for `issue.py`'s
-  `ask`, `result`, `escalate`, `commit`, `pr` and `check-text` and for `lessons.py add`. The file must be a plain
-  file inside the session's copy, named by a relative path with no `..` part (not starting with `~` or `-`); the
-  script opens it itself, the file and each folder on the way without following a link. A file outside the copy, a
-  link (even to a file inside), a folder, a fifo and a missing file are refused in one line, before anything is
-  posted or written. stdin is never read there: `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json`
-  would have posted that file, and no check of stdin holds it. Under zsh, the session's shell, `< README.md < <file>`
-  and `printf '' | ... < <file>` hand the command one pipe that zsh fills from every source, and
-  `printf ... | lessons.py add | issue.py result ... < lessons.jsonl` posted every repo's lessons (the file `add`
-  replaced passed as a here-document). `review` reads no stdin in a session either: it takes its reason as its last
-  words. Your own shell keeps stdin. The side effect: in a session, pipes, here-documents and redirects into these
-  commands no longer work; the text goes in a `<name>.issue-it.tmp` file the session writes in its copy (git never
-  stages one), named last.
+  (`-Au`), git's abbreviation of a long option (`--al`) and `--end-of-options` are refused, before git starts. So is any
+  path that is absolute, starts with `~`, has a `..` part or leads outside the copy, links followed (the same check as
+  `issue.py diff`), and any `*.issue-it.tmp` file named, in any letter case and folder: a scratch file, never staged.
+  The side effect: a restricted session can no longer stage part of a file, add a file git ignores, mark a file as
+  intended to be added, or change a file's mode.
+- In a session (`ISSUE_IT_SESSION` set), text from anything but a file named last on the line, for `issue.py`'s `ask`,
+  `result`, `escalate`, `commit`, `pr`, `review` and `check-text` and for `lessons.py add`. The file must be a plain
+  file inside the session's copy (a copy of the session's own repo), named by a relative path with no `..` part (not
+  starting with `~` or `-`); the script opens it itself, the file and each folder on the way without following a link. A
+  file outside the copy, a link (even to a file inside), a file with a second name (a hard link: its other name may be
+  outside the copy), a folder, a fifo and a missing file are refused in one line, before anything is posted or written.
+  stdin is never read there: `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json` would have posted that
+  file, and no check of stdin holds it. Under zsh, the session's shell, `< README.md < <file>` and `printf '' | ... <
+  <file>` hand the command one pipe that zsh fills from every source, and `printf ... | lessons.py add | issue.py result
+  ... < lessons.jsonl` posted every repo's lessons (the file `add` replaced passed as a here-document). `review` too: a
+  review session writes its reason to `review.issue-it.tmp` and names it, since a reason given as words (`issue.py
+  review <owner/repo> <n> fail "$(< <file>)"`) let the shell fill in a file from outside the copy before `issue.py` ran.
+  Your own shell keeps stdin. The side effect: in a session, pipes, here-documents and redirects into these commands no
+  longer work; the text goes in a `<name>.issue-it.tmp` file the session writes in its copy (`issue.py add` never stages
+  one, and `push` refuses one), named last.
 
 ## 0.16.0 -- 2026-12-16
 

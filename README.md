@@ -184,12 +184,13 @@ A newly watched repo starts in full permission (below). Setting it either way is
 step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watched before 0.13.0 keeps the
 permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
 
-**Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
-change files in that copy, use a short list of git commands (a diff and staging go through its own script, which takes
-only a short list of options and refuses any path outside the copy), post and open one pull request through its own
-script (the text from a file it writes in its copy, never from a redirect), and run the test commands you list for
-the repo (`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it is stuck and what it needed. It works only on
-that repo and the issues that woke it, and it can't change its own settings or who it listens to.
+**Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and change
+files in that copy, use a short list of git commands (a diff and staging go through its own script, which takes only a
+short list of options and refuses any path outside the copy), post and open one pull request through its own script (the
+text from a file it writes in its copy, never from a redirect), and run the test commands you list for the repo
+(`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it is stuck and
+what it needed. It works only on that repo and the issues that woke it, and it can't change its own settings or who it
+listens to.
 
 **Test commands change that.** With a test command set, it can run any code it writes, as you: that code can read
 your home folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change
