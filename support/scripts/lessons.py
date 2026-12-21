@@ -2,7 +2,9 @@
 """issue-it lessons: one private library on this Mac, tagged by repo. Nothing here goes to GitHub.
 
   lessons.py search <words...>          the 6 closest confirmed lessons, from every repo: id, repo, plain, next_time
-  lessons.py add                        one JSON lesson on stdin; prints its id; it waits for the owner
+  lessons.py add <file>                 one JSON lesson, in file; prints its id; it waits for the owner (in a
+                                        session, a plain file inside the copy, named by a relative path, never
+                                        stdin; in your own shell, any path, or leave it out and use stdin)
   lessons.py list [waiting]             every lesson in full, or only those waiting for the owner
   lessons.py confirm|ignore|undo <id>   the owner's call on a lesson (never from a woken session)
   lessons.py stats                      counts by repo, fault and status
@@ -20,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections import Counter
@@ -31,6 +34,7 @@ FILE = HOME / "lessons.jsonl"
 # Where issue.py puts the session copies (its WORK, the same rule): a run from inside one is a session.
 WORK = Path(os.environ.get("ISSUE_IT_WORK") or (HOME / "work" if os.environ.get("ISSUE_IT_HOME")
                                                 else "~/.local/share/issue-it/work")).expanduser()
+REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")     # issue.py's: a repo is owner/name
 REQUIRED = ("repo", "issue", "reported", "was", "fault", "fix", "verified", "plain", "next_time")
 FAULTS = ("code", "human", "outside")
 FIELD_CAP = 600
@@ -76,6 +80,64 @@ def session_repo():
     except ValueError:
         return None
     return rel.parts[0].replace("__", "/", 1) if rel.parts else ""
+
+
+def session_text(name):
+    """issue.py's session_text, the same rule, for `add` in a session: the text of the file name, or None when the rule
+    refuses it. name is a relative path with no .. part, not starting with ~ or -; the working folder is inside a copy
+    of the session's own repo (below WORK/<owner>__<repo>, from ISSUE_IT_REPO; folders compared, not names); no part
+    of name is a link (each folder opened with O_NOFOLLOW from the one before it); and the file is a regular file
+    with one name: lstat first, then opened with O_NOFOLLOW and O_NONBLOCK, and fstat's device and inode must equal
+    the lstat's. stdin is not read at all: under zsh, a session's shell, two redirects or a pipe and a redirect reach
+    add as one pipe zsh fills from every source. A test holds this copy and issue.py's to the same decisions."""
+    repo = os.environ.get("ISSUE_IT_REPO", "")
+    if not name or name.startswith(("/", "~", "-")) or not REPO_RE.match(repo):
+        return None
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or ".." in parts:
+        return None
+    try:
+        base = os.stat(WORK / repo.replace("/", "__"))
+        if not any(os.path.samestat(os.stat(p), base) for p in Path.cwd().parents):
+            return None
+        d = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for p in parts[:-1]:
+                d, up = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=d), d
+                os.close(up)
+            seen = os.stat(parts[-1], dir_fd=d, follow_symlinks=False)
+            if not stat.S_ISREG(seen.st_mode) or seen.st_nlink != 1:     # a hard link may have a name outside
+                return None
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+        finally:
+            os.close(d)
+        with open(fd, "rb") as f:
+            got = os.fstat(fd)
+            if not stat.S_ISREG(got.st_mode) or (got.st_dev, got.st_ino) != (seen.st_dev, seen.st_ino):
+                return None
+            return f.read().decode("utf-8", "replace")
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def lesson_text(name):
+    """The lesson's text for add, as issue.py's read_text: in a session (ISSUE_IT_SESSION set) only from the file
+    named, by session_text, and never stdin; in the owner's shell, the file named at any path, or stdin when none is.
+    Ends the run with the one refusal line when it can't."""
+    if os.environ.get("ISSUE_IT_SESSION"):
+        text = session_text(name)
+        if text is None:
+            raise SystemExit("refused: in a session, write the text to a file in the copy and name it: lessons.py add "
+                             "<name>.issue-it.tmp (a plain file, by a relative path with no .. part, not a link; stdin "
+                             "is not read)")
+        return text
+    if name is None:
+        return sys.stdin.read()
+    try:
+        with open(name, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError as e:
+        raise SystemExit(f"refused: lessons.py add could not read {name!r}: {e.strerror or e}")
 
 
 def lock():
@@ -155,11 +217,12 @@ def review(lid, status):
 def main(a):
     if len(a) > 1 and a[0] == "search":
         print(json.dumps(search(" ".join(a[1:])), ensure_ascii=False, indent=1))
-    elif a == ["add"]:
+    elif a[:1] == ["add"] and len(a) <= 2:
+        text = lesson_text(a[1] if len(a) == 2 else None)     # before anything else: refused, nothing is read
         try:
-            data = json.load(sys.stdin)
+            data = json.loads(text)
         except ValueError:
-            print("give one JSON object on stdin", file=sys.stderr)
+            print("give one JSON object", file=sys.stderr)
             return 1
         print(add(data))
     elif a in (["list"], ["list", "waiting"]):

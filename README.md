@@ -1,6 +1,6 @@
 # /issue-it
 
-**/issue-it 0.16.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
+**/issue-it 0.17.0.** Update with `/issue-it update`; what each release changed is in [CHANGELOG.md](CHANGELOG.md).
 
 A Claude Code skill that looks after the issues on your GitHub repos, up to the point where you decide.
 
@@ -17,7 +17,8 @@ For each new problem reported on a repo you watch, it:
 7. Tells you, and stops. After three failed attempts it stops and says it is stuck.
 
 Where `/resolve-it` is installed and the repo has full permission, it runs it (and `/debug-it` through it).
-Everywhere else it follows the same method from its own playbook.
+Everywhere else it follows the same method from the one page every woken session is given,
+[session.md](support/references/session.md); a review session gets [review.md](support/references/review.md).
 With several issues at once, it finds their causes side by side and changes files one issue at a time.
 
 Not every issue is a bug. A question, or a request for plain information, gets a short answer from what the repo
@@ -45,6 +46,10 @@ Or from a clone: `bash install.sh`. Windows (PowerShell): `.\install.ps1`.
 
 It puts the command in `~/.claude/commands/issue-it.md` and its support files in `~/.claude/issue-it-support/`.
 It does not turn anything on. Restart Claude Code afterwards.
+
+It needs git 2.28 or newer to publish a fix: with an older git, `push` prints a FAILED line and publishes
+nothing. Git 2.38 or newer is needed for git to refuse a folder made to look like a bare repo; an older git
+ignores that setting, and `issue.py`'s `commit`, `test`, `push` and `pr` still run only from a copy's top folder.
 
 ## First use
 
@@ -100,11 +105,12 @@ changes nothing. It's off for every repo until you do. A code fix here means:
 at most 5 source files and 100 changed lines, in Python, JavaScript, TypeScript or Go, with a test added
 or changed, no new source file, no dependency file, no payment, admin, auth or SQL path, and no added line that
 starts a process, reaches the network, runs text as code, deserializes or deletes files. It also needs the CI
-checks that run your tests named (`set ... test_checks "<check>"`) and green on it, and a pass from a separate,
-read-only review session. If those test checks then fail on main, the background check reverts the merge on its
-own, reopens the issue and pauses code merges on that repo until you turn them on again. Everything else waits
-for you. With full access a session could change these settings itself, so make your test checks required in
-the main branch's protection rules: that is the one limit a session can't touch.
+checks that run your tests named (`set ... test_checks "<check>"`) and green on it, and a pass from a separate
+review session, which changes no code and publishes nothing: it writes only its reason. If those test checks then
+fail on main, the background check reverts the merge on its own, reopens the issue and pauses code merges on that
+repo until you turn them on again. Everything else waits for you. With full access a session could change these
+settings itself, so make your test checks required in the main branch's protection rules: that is the one limit a
+session can't touch.
 
 ## How many run at once
 
@@ -179,11 +185,13 @@ A newly watched repo starts in full permission (below). Setting it either way is
 step: `issue.py set <owner/repo> permission restricted`, or `full`. A repo watched before 0.13.0 keeps the
 permission it had. Unwatching forgets a repo's settings: watching it again is a new watch and starts in full. A member's session and a review session always run restricted.
 
-**Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and
-change files in that copy, use a short list of git commands, post and open one pull request through its own
-script, and run the test commands you list for the repo (`/issue-it set <owner/repo> test_commands
-"<command>"`). Anything else is refused, and it reports that it is stuck and what it needed. It works only on
-that repo and the issues that woke it, and it can't change its own settings or who it listens to.
+**Restricted** is the mode to choose for a repo where you don't want sessions loose. There a session can read and change
+files in that copy, use a short list of git commands (a diff and staging go through its own script, which takes only a
+short list of options and refuses any path outside the copy), post and open one pull request through its own script (the
+text from a file it writes in its copy, never from a redirect), and run the test commands you list for the repo
+(`/issue-it set <owner/repo> test_commands "<command>"`). Anything else is refused, and it reports that it is stuck and
+what it needed. It works only on that repo and the issues that woke it, and it can't change its own settings or who it
+listens to.
 
 **Test commands change that.** With a test command set, it can run any code it writes, as you: that code can read
 your home folder (SSH keys, cloud keys), use your SSH agent and your GitHub sign-in, reach the network, and change
@@ -196,8 +204,8 @@ only an instruction. With `merge_low_risk`, on for a new watch, a document chang
 with no person reading it, from the first issue. Keep full only for a repo where you accept that.
 
 Your own git hooks don't run in the copy. Before it publishes anything, it checks the change for things that look
-like passwords or keys and refuses binary files; that check is a net for known formats, not a guarantee. The repo's
-own checks still run on the pull request.
+like passwords or keys and refuses binary files and UTF-16 text (an edit to a UTF-16 file is yours to make by
+hand); that check is a net for known formats, not a guarantee. The repo's own checks still run on the pull request.
 
 It never publishes a change to a workflow or hook file; that is yours to make by hand. But a branch it
 publishes does run the workflows you already have, on code it wrote, with the secrets those workflows use. If

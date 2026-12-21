@@ -20,7 +20,7 @@ If any file's path matches anything below, the answer is **stop**, whatever else
 
 | What | A path that matches |
 |---|---|
-| Agent instructions | a file named `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, `GEMINI.md`, `CONVENTIONS.md` or `copilot-instructions.md` anywhere; anything under a `commands/`, `skills/`, `prompts/`, `agents/`, `.claude/`, `.cursor/`, `.windsurf/` or `.clinerules/` folder |
+| Agent instructions | a file named `CLAUDE.md`, `AGENTS.md`, `SKILL.md`, `GEMINI.md`, `CONVENTIONS.md` or `copilot-instructions.md` anywhere; anything under a `commands/`, `skills/`, `prompts/`, `agents/`, `.claude/`, `.cursor/`, `.windsurf/` or `.clinerules/` folder; `support/references/session.md` and `support/references/review.md` anywhere (this skill's session pages) |
 | Workflows and hooks | anything under `.github/`, `.husky/`, `.githooks/`, or a `hook/` or `hooks/` folder |
 | Infrastructure | a folder named `infra`, `terraform`, `k8s`, `kubernetes`, `helm`, `ansible` or `docker`; a `.tf` or `.tfvars` file; anything with `dockerfile` or `docker-compose` in it; a file ending `compose.yml` or `compose.yaml` |
 | Sign-in and access | anything with `auth`, `login`, `session`, `permission`, `rbac`, `oauth`, `oidc`, `jwt`, `security` or `crypt` in it |
@@ -120,13 +120,13 @@ A **code-fix** also needs all of these:
     skipped or neutral is not proof the tests ran, and no other green check (a secret scan, a lint) stands in for
     one. Those checks must also run on pushes to the default branch, or a merged fix never settles (below). You
     may add a CI job that runs the new tests against the default branch and must fail there, and name it here too.
-11. A separate **review session** passed it, for this exact head. When everything else holds, the background
-    check wakes a read-only session (restricted mode, whatever the repo's permission: it can read, run `git
-    status`, `diff`, `log` and `show`, read the thread and record a verdict, nothing else). It may record a
-    verdict only for the commit it was given. Its verdict is posted on the pull request. A push, or waking a
-    fixing session for the issue, clears it, and a later round asks again; GitHub's rebase of the same change
-    carries it to the new head. A review session that ends without a verdict leaves the pull request for you,
-    with a FAILED line.
+11. A separate **review session** passed it, for this exact head. When everything else holds, the background check wakes
+    a review session (restricted mode, whatever the repo's permission: it can read, run `git status`, `log` and `show`
+    and `issue.py diff`, read the thread, write its reason in `review.issue-it.tmp` and record a verdict, nothing else).
+    It may record a verdict only for the commit it was given. Its verdict is posted on the pull request. A push, or
+    waking a fixing session for the issue, clears it, and a later round asks again; GitHub's rebase of the same change
+    carries it to the new head. A review session that ends without a verdict leaves the pull request for you, with a
+    FAILED line.
 12. No earlier code fix on this repo is still being watched on the default branch: one at a time.
 13. Its tests were recorded failing before the fix and passing at the head the session pushed, or at GitHub's
     rebase of that head. A session runs the repo's test commands through `issue.py test <repo> <n>`, which records
