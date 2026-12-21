@@ -49,7 +49,8 @@ must keep are held in code, not only in its instructions.
   and nothing else widens. `session.md`'s and `review.md`'s steps give these forms.
 - A review session may write one file, `review.issue-it.tmp`, its verdict's reason: Write joins its tools, its allow
   list holds `Edit(/review.issue-it.tmp)` and no bare Edit or Write, and its deny list gains the restricted session's
-  `.git` rules. `review.md`'s step says to write the reason there and name it.
+  `.git` rules and `Edit(/review.issue-it.tmp/**)`, since Claude Code's docs say a rule that matches a folder covers
+  the files under it (the file itself stays allowed). `review.md`'s step says to write the reason there and name it.
 - `issue.py test` counts the copy as committed with `*.issue-it.tmp` files in it, in any letter case and folder, before
   the run and after it, even where the repo's own `.gitignore` re-includes them: a session's text files are never
   committed. Before, there, the run after the test-only commit was refused "commit first" (the message file looked

@@ -309,12 +309,14 @@ permission, with `--tools Read,Glob,Grep,Write,Bash` and only these allowed: Rea
 writes its verdict's reason; `git status`, `log` and `show`; and `issue.py thread <repo> ...`, `issue.py review <repo>
 ...` (its reason from `review.issue-it.tmp`, by the named-file rule above) and `issue.py diff <repo> ...` (it reads the
 change with `issue.py diff`, as above, not raw `git diff`). No other file written, no Agent, commit, push, test command
-or lessons. The same git deny list applies, and the same `.git` rules for its file tools. Its git runs with
-`safe.bareRepository=explicit` too, as in a restricted session, so a folder made to look like a bare repo can't start a
-command (outside a folder named `.git`, as above). `review` is refused unless the background check started that session
-as a review session (it checks the session id it recorded), and only for the commit that session was given, so a fixing
-session can't record its own review by calling it. In a full-permission repo that is a rule, not a wall: a fixing
-session runs with no limits and could write the record itself (see below).
+or lessons. The same git deny list applies, and the same `.git` rules for its file tools. Its deny list also holds
+`Edit(/review.issue-it.tmp/**)`: Claude Code's docs say a rule that matches a folder covers the files under it, so the
+allow alone could reach a file under a folder of that name; a deny beats an allow, and `/**` does not match the file
+itself. Its git runs with `safe.bareRepository=explicit` too, as in a restricted session, so a folder made to look like
+a bare repo can't start a command (outside a folder named `.git`, as above). `review` is refused unless the background
+check started that session as a review session (it checks the session id it recorded), and only for the commit that
+session was given, so a fixing session can't record its own review by calling it. In a full-permission repo that is a
+rule, not a wall: a fixing session runs with no limits and could write the record itself (see below).
 
 ## full
 
