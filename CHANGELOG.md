@@ -38,6 +38,12 @@ must keep are held in code, not only in its instructions.
   only `-A`, `--all`, `-u`, `--update`, `--` and paths inside the copy, git's stdin closed and `GIT_EDITOR=true`,
   printing git's output and exiting with git's code. With no arguments it stages nothing and says to name paths or
   `-A`. A restricted session stages with it in place of raw `git add` (below); `session.md`'s fix step names it.
+- `issue.py`'s `ask`, `result`, `escalate`, `commit`, `pr` and `check-text`, and `lessons.py add`, take the file
+  their text is in as their last argument (`issue.py result <owner/repo> <n> result.issue-it.tmp`), and `review`
+  takes its reason as its last words (`issue.py review <owner/repo> <n> pass "<reason>"`). In a session that is the
+  only way (below). In your own shell the file is any path, or leave it out and give the text on stdin as before. A
+  restricted session's allow list takes words after `commit <repo>`, `check-text` and `lessons.py add` for it, and
+  nothing else widens. `session.md`'s and `review.md`'s steps give these forms.
 - git 2.28 or newer is needed to publish: the push checks use an option older git does not know, so with an older
   git `push` prints FAILED and publishes nothing. git 2.38 or newer is needed for the bare-repo refusal below: older
   git ignores that setting, and the rule that `issue.py`'s `commit`, `test`, `push` and `pr` run only from the
@@ -105,13 +111,19 @@ today's behaviour:
   any path that is absolute, starts with `~`, has a `..` part or leads outside the copy, links followed (the same
   check as `issue.py diff`). The side effect: a restricted session can no longer stage part of a file, add a file
   git ignores, mark a file as intended to be added, or change a file's mode.
-- In a session (`ISSUE_IT_SESSION` set), `issue.py` (`ask`, `result`, `escalate`, `commit`, `pr`, `review`,
-  `check-text`) and `lessons.py add` reading stdin from a file outside the copy:
-  `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json` would have posted that file. A pipe, a
-  here-document or here-string (`<<EOF`, `<<<`: the shell hands it over as a file with no name left on disk, which
-  counts as a pipe) and a file inside the copy are read as before, and so is anything in your own shell. Where the
-  system can't tell a file's path (neither macOS's `F_GETPATH` nor Linux's `/proc/self/fd/0`), stdin is read as
-  before.
+- In a session (`ISSUE_IT_SESSION` set), text from anything but a file named last on the line, for `issue.py`'s
+  `ask`, `result`, `escalate`, `commit`, `pr` and `check-text` and for `lessons.py add`. The file must be a plain
+  file inside the session's copy, named by a relative path with no `..` part (not starting with `~` or `-`); the
+  script opens it itself, the file and each folder on the way without following a link. A file outside the copy, a
+  link (even to a file inside), a folder, a fifo and a missing file are refused in one line, before anything is
+  posted or written. stdin is never read there: `issue.py result <owner/repo> <n> < ~/.claude/issue-it/config.json`
+  would have posted that file, and no check of stdin holds it. Under zsh, the session's shell, `< README.md < <file>`
+  and `printf '' | ... < <file>` hand the command one pipe that zsh fills from every source, and
+  `printf ... | lessons.py add | issue.py result ... < lessons.jsonl` posted every repo's lessons (the file `add`
+  replaced passed as a here-document). `review` reads no stdin in a session either: it takes its reason as its last
+  words. Your own shell keeps stdin. The side effect: in a session, pipes, here-documents and redirects into these
+  commands no longer work; the text goes in a `<name>.issue-it.tmp` file the session writes in its copy (git never
+  stages one), named last.
 
 ## 0.16.0 -- 2026-12-16
 

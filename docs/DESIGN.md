@@ -144,10 +144,13 @@ tightened as follows. `support/references/permissions.md` is the full account of
 - **The scripts hold a session to its job.** With `ISSUE_IT_SESSION` set, or inside a copy, the scripts refuse
   every change to what is watched, who is trusted, the permission, the test commands, the schedule and a
   lesson's status; refuse any repo but the session's own and any issue outside its batch; and cap a session at 12
-  questions, results and briefs. With `ISSUE_IT_SESSION` set, every command that reads stdin (`lessons.py add`
-  too) reads only a pipe, a here-document or a file inside the session's copy (where the system can tell a file's
-  path: macOS and Linux), so a redirect can't post a file from outside it. Lessons keep only their fields (600
-  characters each), always wait for the owner, and a later session sees only the confirmed ones' plain words.
+  questions, results and briefs. With `ISSUE_IT_SESSION` set, the commands that take text (`ask`, `result`,
+  `escalate`, `commit`, `pr`, `check-text`, `lessons.py add`) read it only from a file named last on the line, a
+  plain file inside the session's copy that the script opens itself, never a link, and never from stdin: under zsh,
+  the session's shell, two redirects or a pipe and a redirect reach a command as one pipe, so no check of stdin can
+  stop a redirect posting a file from outside the copy. `review` takes its reason as its last words. Lessons keep
+  only their fields (600 characters each), always wait for the owner, and a later session sees only the confirmed
+  ones' plain words.
 - **How far.** A woken session never merges (the poll merges, by the low-risk and code-fix rules, and reverts a code fix that fails on the default branch), deploys, releases, publishes or runs a
   data operation, whatever the project's rules grant. Project rules can add limits, never remove these.
   The fix method of `/resolve-it` and `/debug-it` (the outcome, evidence, a proven cause, the variations, a
