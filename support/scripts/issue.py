@@ -1312,8 +1312,12 @@ REVIEW_TOOLS = "Read,Glob,Grep,Write,Bash"
 # named-file rule (read_text). A reason given as words let the shell fill in `"$(< <file outside>)"` before issue.py
 # ran. So Write is one of its tools, but its allow list holds no bare Edit or Write: only this one Edit rule (one Edit
 # rule covers Write; /x is read from the session's folder, the copy), and GIT_DIR_DENY is on its deny list too.
+# The docs say a rule that matches a folder covers the files under it, so Edit(/review.issue-it.tmp) alone could also
+# let it write review.issue-it.tmp/x.py. REVIEW_DENY holds Edit(/review.issue-it.tmp/**) for its deny list: a deny
+# beats an allow, and /** does not match the file itself, which stays the one file it may write.
 REVIEW_FILE = "review.issue-it.tmp"
 REVIEW_ALLOW = ("Read", "Glob", "Grep", f"Edit(/{REVIEW_FILE})")
+REVIEW_DENY = (f"Edit(/{REVIEW_FILE}/**)",)
 REVIEW_GIT = [f"Bash(git {c}{tail})" for c in ("status", "log", "show") for tail in ("", " *")]   # diff: issue.py's
 REVIEW_ISSUE = ("thread {r} *", "review {r} *", "diff {r}", "diff {r} *")
 
@@ -1329,7 +1333,8 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
     restricted: claude's --restricted mode (no user or project settings, file tools confined to the copy and kept
     out of every .git in it), only the tools and commands listed, and anything else denied without a prompt. A
     review session is always restricted, whatever the repo's permission: it reads the change, writes its reason to
-    review.issue-it.tmp (the one file it may write: REVIEW_ALLOW) and records a verdict."""
+    review.issue-it.tmp (the one file it may write: REVIEW_ALLOW, and REVIEW_DENY keeps it from a file under a folder
+    of that name) and records a verdict."""
     cmd = [os.environ.get("ISSUE_IT_CLAUDE", "claude"), "-p", prompt, "--output-format", "json",
            "--append-system-prompt", (PAGES / ("review.md" if review else "session.md")).read_text()]
     if review:
@@ -1337,7 +1342,7 @@ def claude_cmd(prompt, cfg, rc, repo, review=False):
                  *(f"Bash(python3 {SCRIPTS}/issue.py {x.format(r=repo)})" for x in REVIEW_ISSUE)]
         cmd += ["--restricted", "--strict-mcp-config", "--tools", REVIEW_TOOLS,
                 "--permission-prompts", "none", "--allowedTools", *allow, "--disallowedTools", *GIT_DENY,
-                *GIT_DIR_DENY]
+                *GIT_DIR_DENY, *REVIEW_DENY]
     elif not restricted_session(rc, review):
         cmd += ["--permission-mode", "bypassPermissions"]
     else:
@@ -1506,9 +1511,10 @@ def tests_line(rc):
 
 def wake(repo, rc, cfg, events, trusted, dest, review=False, base="main", members=()):
     """Write the batch (no issue text in it) and start `claude -p` in the fresh copy, in its own process
-    group. Its pid goes in session.json: the repo counts as busy while that process lives. review: a read-only
-    session that judges a code fix the poll would otherwise merge, and records its verdict (claude_cmd). members: the
-    member's issues in the batch; the session then runs restricted with no test command, whatever the repo allows."""
+    group. Its pid goes in session.json: the repo counts as busy while that process lives. review: a separate review
+    session that judges a code fix the poll would otherwise merge and records its verdict (claude_cmd); it changes no
+    code and publishes nothing, and writes only its reason, to review.issue-it.tmp. members: the member's issues in
+    the batch; the session then runs restricted with no test command, whatever the repo allows."""
     if members:
         rc = dict(rc, permission="restricted", test_commands=[])
     sd = repo_state(repo)
