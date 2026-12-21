@@ -1027,6 +1027,43 @@ class Commands(Base):
         r = self.lowrisk({"filename": "docs/b.md", "status": "renamed", "previous_filename": "src/b.md", "patch": ""})
         self.assertIn("renamed", r.stdout)
 
+    def test_lowrisk_stops_for_the_review_page_as_for_the_session_page_and_the_command_file(self):
+        # PR2 final review B2, I1 (fix round 2, T1): Task 6 moved the review session's instructions from
+        # commands/issue-it.md (it stops: a commands/ folder) to support/references/review.md, which answered low-risk
+        # as a plain document, so where low-risk merging is on a change that weakens what the reviewer checks could
+        # merge with no person reading it. It stops as agent instructions, as the command file does. session.md stops
+        # today, wherever it is (its name holds "session"), so the review page's copy under another folder stops as
+        # session.md's copy there does. A page beside them in support/references/ and an ordinary document stay
+        # low-risk: the fix names the page, not its folder.
+        def verdict(path):
+            (self.ghd / "routes.json").unlink(missing_ok=True)
+            r = self.lowrisk(path)                               # that one file, a one-line change
+            return r.returncode, r.stdout.strip()
+        stops = {"support/references/review.md": "agent instructions",
+                 "vendor/issue-it/support/references/review.md": "agent instructions",
+                 "commands/issue-it.md": "agent instructions",
+                 "support/references/session.md": None,              # any reason: it stops on its name today
+                 "vendor/issue-it/support/references/session.md": None}
+        for path, why in stops.items():
+            with self.subTest(path=path):
+                code, out = verdict(path)
+                self.assertEqual(code, 2, out)
+                self.assertTrue(out.startswith(f"stop: {path} ("), out)
+                if why:
+                    self.assertTrue(out.endswith(f"({why})"), out)
+        for path in ("docs/guide.md", "support/references/guide.md"):
+            with self.subTest(path=path):
+                self.assertEqual(verdict(path), (0, "low-risk: 1 file(s), all plain text documents"))
+
+    def test_low_risk_md_names_the_review_page_among_the_agent_instructions_that_always_stop(self):
+        # PR2 final review B2, I1 (fix round 2, T1): low-risk.md's "Deny wins" table is what the owner reads for what
+        # always stops; its Agent instructions row names the review session's page, as the check now stops it.
+        doc = (ROOT / "support" / "references" / "low-risk.md").read_text()
+        rows = [x for x in doc.splitlines() if re.match(r" *\| *Agent instructions *\|", x)]
+        self.assertEqual(len(rows), 1, "low-risk.md has not exactly one Agent instructions row")
+        self.assertIn("support/references/review.md", rows[0],
+                      "low-risk.md's Agent instructions row does not name support/references/review.md")
+
     def test_unknown_subcommand_and_flag_are_refused(self):
         self.config({"rob/app": {}})
         for args in (["frob"], ["poll", "--force"], ["repos", "--all"], ["lowrisk", "rob/app", "7", "-v"],
@@ -15420,6 +15457,91 @@ class NoReadOutsideTheCopy(Base):
         r = self.diff("--cached", "--", "./-d/x", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("+a file inside, in a folder named -d", r.stdout)
+
+    # --- PR2 fix round 2 (after whole-PR review A2): two guards no test held ---
+
+    # A2, M1: python3 <this> <script> <name> <outside> <flag> <the script's arguments...> runs the script as a command,
+    # unchanged, except that right after its first no-follow look at <name> (os.stat with follow_symlinks=False, or
+    # os.lstat), a hard link to <outside> is renamed over <name> in the same folder and <flag> is made, to show the swap
+    # happened. <outside> empty: no swap. So the gap between session_text's look and its open is lost every time, as a
+    # session racing it would hope. tests/test_lessons.py holds the same runner for lessons.py.
+    SWAP_RUNNER = (
+        "import os, runpy, sys\n"
+        "script, name, outside, flag = sys.argv[1:5]\n"
+        "real_stat, real_lstat, done = os.stat, os.lstat, []\n"
+        "def swap(path, dir_fd):\n"
+        "    if outside and not done and path == name:\n"
+        "        done.append(path)\n"
+        "        os.link(outside, name + '.swap', dst_dir_fd=dir_fd)\n"
+        "        os.rename(name + '.swap', name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)\n"
+        "        open(flag, 'w').close()\n"
+        "def stat(path, *, dir_fd=None, follow_symlinks=True):\n"
+        "    got = real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
+        "    if not follow_symlinks:\n"
+        "        swap(path, dir_fd)\n"
+        "    return got\n"
+        "def lstat(path, *, dir_fd=None):\n"
+        "    got = real_lstat(path, dir_fd=dir_fd)\n"
+        "    swap(path, dir_fd)\n"
+        "    return got\n"
+        "os.stat, os.lstat = stat, lstat\n"
+        "sys.argv = [script, *sys.argv[5:]]\n"
+        "runpy.run_path(script, run_name='__main__')\n")
+
+    def test_m1_a_hard_link_to_a_file_outside_swapped_in_between_the_look_and_the_open_is_refused(self):
+        # PR2 final review A2, M1 (fix round 2, T2): session_text (issue.py, Task 5d brief section 9, S1) looks at the
+        # named file (lstat: a regular file with one name), then opens it. O_NOFOLLOW does not stop a hard link, and the
+        # link count was read from the file that was there before, so only the compare of the open file's device and
+        # inode with the look's stops a hard link to a file outside renamed over that name in between. SWAP_RUNNER makes
+        # the swap happen every time and shows it did; the same runner with no swap reads the file, so the refusal is
+        # the swap's. check-text, the text command that needs no GitHub, reads through read_text as every one does.
+        cwd, env = self.text_copy(), self.sess(3)
+        name = "swap.issue-it.tmp"
+        runner, flag = self.t / "swap_runner.py", self.t / "swapped"
+        runner.write_text(self.SWAP_RUNNER)
+        self.secret.write_text(f"plain words from outside {self.mark}\n")
+
+        def check_text(outside):
+            (cwd / name).unlink(missing_ok=True)
+            (cwd / name).write_text("plain words from the copy\n")
+            return subprocess.run(["python3", str(runner), str(SCRIPT), name, outside, str(flag), "check-text", name],
+                                  env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=60)
+        r = check_text("")
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)    # no swap: the file in the copy is read
+        self.assertFalse(flag.exists(), "the runner swapped with nothing to swap in")
+        r = check_text(str(self.secret))
+        self.assertTrue(flag.exists(), "the swap never happened: the runner missed session_text's look at the file")
+        self.assertEqual(os.stat(cwd / name).st_ino, os.stat(self.secret).st_ino,
+                         "after the swap the name in the copy is not the file outside")
+        self.named_refused(r, "check-text", "a hard link to the file outside swapped in after the look")
+        planted = {(cwd / name).resolve()}                       # the swapped-in name holds the marker on purpose
+        self.assertEqual([h for h in self.holding(self.mark) if Path(h).resolve() not in planted], [])
+
+    def test_m2_issue_py_diff_hands_git_a_closed_stdin(self):
+        # PR2 final review A2, M2 (fix round 2, T3): cmd_diff's docstring and permissions.md say git runs with its stdin
+        # closed (nothing on the option list reads it: belt and braces), and no test held it. issue.py's own stdin, a
+        # redirect from the file outside or a pipe holding the marker, never reaches git, which still prints its own
+        # diff. recording_git_seeing_stdin's git tells what its stdin was, as the add tests use it.
+        cwd, _ = self.diff_scene()
+        env = self.recording_git_seeing_stdin(self.sess(3))
+        stdins = {"a redirect from the file outside":
+                  lambda args: self.from_file(self.secret, "diff", "rob/app", *args, cwd=cwd, env=env),
+                  "a pipe": lambda args: self.run_it("diff", "rob/app", *args, stdin=f"{self.mark}\n", cwd=cwd, env=env)}
+        for how, run in stdins.items():
+            for args in ([], ["--cached"], ["HEAD~1", "--", "src/app.py"]):
+                with self.subTest(stdin=how, args=args):
+                    want = subprocess.run(["git", "--no-pager", "diff", "--no-ext-diff", "--no-textconv", *args],
+                                          cwd=cwd, env=self.env, capture_output=True, text=True)
+                    self.assertTrue(want.stdout.strip(), "the scene gives this form no diff to print")
+                    self.git_calls(), self.seen_calls()             # start each run with an empty record
+                    r = run(args)
+                    self.assertEqual((r.stdout, r.returncode), (want.stdout, want.returncode), r.stderr)
+                    self.assertNotIn(self.mark, r.stdout + r.stderr)
+                    calls = [c for c in self.seen_calls() if "diff" in c["args"]]
+                    self.assertEqual([c["args"] for c in calls], [[*self.SAFE_DIFF, *args]])
+                    self.assertIn(calls[0]["stdin"], ("devnull", "closed"),
+                                  f"git diff was handed issue.py's stdin ({how}; git saw: {calls[0]['stdin']})")
 
 
 class NoReadOutsideTheCopyDocs(unittest.TestCase):

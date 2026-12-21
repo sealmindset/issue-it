@@ -16,6 +16,33 @@ GOOD = {"repo": "rob/app", "issue": 4, "reported": "the export button does nothi
         "was": "the export ran out of memory on big files", "fault": "code", "fix": "stream the export",
         "verified": "exported a 2 GB file and it downloaded", "plain": "Export failed on big files. It now streams.",
         "next_time": "Check the file size first."}
+# PR2 final review A2, M1 (fix round 2, T2): python3 <this> <script> <name> <outside> <flag> <the script's arguments...>
+# runs the script as a command, unchanged, except that right after its first no-follow look at <name> (os.stat with
+# follow_symlinks=False, or os.lstat), a hard link to <outside> is renamed over <name> in the same folder and <flag> is
+# made, to show the swap happened. <outside> empty: no swap. So the gap between session_text's look and its open is
+# lost every time, as a session racing it would hope. tests/test_issue.py holds the same runner for issue.py.
+SWAP_RUNNER = (
+    "import os, runpy, sys\n"
+    "script, name, outside, flag = sys.argv[1:5]\n"
+    "real_stat, real_lstat, done = os.stat, os.lstat, []\n"
+    "def swap(path, dir_fd):\n"
+    "    if outside and not done and path == name:\n"
+    "        done.append(path)\n"
+    "        os.link(outside, name + '.swap', dst_dir_fd=dir_fd)\n"
+    "        os.rename(name + '.swap', name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)\n"
+    "        open(flag, 'w').close()\n"
+    "def stat(path, *, dir_fd=None, follow_symlinks=True):\n"
+    "    got = real_stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
+    "    if not follow_symlinks:\n"
+    "        swap(path, dir_fd)\n"
+    "    return got\n"
+    "def lstat(path, *, dir_fd=None):\n"
+    "    got = real_lstat(path, dir_fd=dir_fd)\n"
+    "    swap(path, dir_fd)\n"
+    "    return got\n"
+    "os.stat, os.lstat = stat, lstat\n"
+    "sys.argv = [script, *sys.argv[5:]]\n"
+    "runpy.run_path(script, run_name='__main__')\n")
 
 
 class Lessons(unittest.TestCase):
@@ -358,6 +385,39 @@ class Lessons(unittest.TestCase):
                 said = (decision(run, ["python3", str(ISSUE_PY), "check-text"]),
                         decision(run, ["python3", str(SCRIPT), "add"]))
                 self.assertEqual(said, (want, want), "(issue.py check-text, lessons.py add)")
+
+    def test_a_hard_link_to_a_file_outside_swapped_in_between_the_look_and_the_open_is_refused(self):
+        # PR2 final review A2, M1 (fix round 2, T2): lessons.py's copy of session_text looks at the named file (lstat:
+        # a regular file with one name), then opens it. O_NOFOLLOW does not stop a hard link, and the link count was
+        # read from the file that was there before, so only the compare of the open file's device and inode with the
+        # look's stops a hard link to a file outside renamed over that name in between. SWAP_RUNNER makes the swap
+        # happen every time and shows it did; the same runner with no swap stores the lesson, so the refusal is the
+        # swap's.
+        mark, outside = self.outside_lesson()
+        copy, env = self.session_copy()
+        stored = Path(self.t) / "lessons.jsonl"
+        name = "swap.issue-it.tmp"
+        runner, flag = Path(self.t) / "swap_runner.py", Path(self.t) / "swapped"
+        runner.write_text(SWAP_RUNNER)
+
+        def add(swap_in):
+            (copy / name).unlink(missing_ok=True)
+            (copy / name).write_text(json.dumps(GOOD))
+            return subprocess.run(["python3", str(runner), str(SCRIPT), name, swap_in, str(flag), "add", name],
+                                  env=env, cwd=copy, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=60)
+        r = add("")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "L0001"), r.stderr)    # no swap: the lesson is stored
+        self.assertEqual(json.loads(stored.read_text().splitlines()[-1])["plain"], GOOD["plain"])
+        self.assertFalse(flag.exists(), "the runner swapped with nothing to swap in")
+        before = stored.read_bytes()
+        r = add(str(outside))
+        self.assertTrue(flag.exists(), "the swap never happened: the runner missed session_text's look at the file")
+        self.assertEqual(os.stat(copy / name).st_ino, os.stat(outside).st_ino,
+                         "after the swap the name in the copy is not the file outside")
+        self.named_refused(r, mark, "a hard link to the file outside swapped in after the look")
+        self.assertEqual(stored.read_bytes(), before, "a lesson was stored from the file swapped in")
+        self.assertNotIn(mark, stored.read_text())
 
     def test_unknown_command_refused(self):
         self.assertEqual(self.run_it("delete", "L0001").returncode, 1)
