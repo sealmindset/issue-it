@@ -134,8 +134,9 @@ class Base(unittest.TestCase):
                     ISSUE_IT_NUMBERS=",".join(str(n) for n in numbers))
 
     # Task 5d adversarial round 2 (brief section 9, Rob's pick of 2026-12-21, "Named file only"): in a session these
-    # read their text only from a file named last on the line, inside the copy, and never stdin; review takes its text
-    # as its last arguments. The owner's own shell keeps stdin.
+    # read their text only from a file named last on the line, inside the copy, and never stdin. Section 10, T2 (Rob's
+    # pick, "Named file for review"): review too, from review.issue-it.tmp, which a review session may now write; its
+    # words form went away. The owner's own shell keeps stdin.
     TEXT_COMMANDS = ("ask", "result", "escalate", "commit", "pr", "check-text", "review")
 
     def work(self, env=None):
@@ -155,17 +156,15 @@ class Base(unittest.TestCase):
 
     def say(self, *args, text, cwd=None, env=None):
         """issue.py <args> handed text the way the shell it runs in must hand it. In a session (ISSUE_IT_SESSION set):
-        review gets text as its last argument; every other text command gets it in `<command>.issue-it.tmp`, written
-        in the copy and named last on the line, with nothing on stdin. The copy is cwd, or text_copy() for a command
-        that needs no copy of its own; a cwd outside WORK (a test of a refusal that comes first, such as commit away
-        from a copy) gets the name only, and nothing is written there. In the owner's shell, or for a command that
-        reads no text, text goes on stdin, as before."""
+        every text command, review included (section 10, T2), gets it in `<command>.issue-it.tmp`, written in the copy
+        and named last on the line, with nothing on stdin. The copy is cwd, or text_copy() for a command that needs no
+        copy of its own; a cwd outside WORK (a test of a refusal that comes first, such as commit away from a copy)
+        gets the name only, and nothing is written there. In the owner's shell, or for a command that reads no text,
+        text goes on stdin, as before."""
         env = env or self.env
         if not env.get("ISSUE_IT_SESSION") or args[0] not in self.TEXT_COMMANDS:
             return self.run_it(*args, stdin=text, cwd=cwd, env=env)
-        if args[0] == "review":
-            return self.run_it(*args, text, cwd=cwd, env=env)
-        if cwd is None and args[0] in ("ask", "result", "escalate", "check-text"):
+        if cwd is None and args[0] in ("ask", "result", "escalate", "check-text", "review"):
             cwd = self.text_copy(env.get("ISSUE_IT_REPO") or "rob/app")
         name = f"{args[0]}.issue-it.tmp"
         if cwd is not None and Path(cwd).resolve().is_relative_to(self.work(env).resolve()):
@@ -1964,9 +1963,13 @@ class CodeFix(Base):
         argv = call["argv"]
         self.assertIn("--restricted", argv)                       # even though the repo is in full permission
         self.assertNotIn("bypassPermissions", argv)
-        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Glob,Grep,Bash")
+        # Task 5d section 10, T2: Write joins its tools for one file only, review.issue-it.tmp (its review's reason)
+        self.assertEqual(sorted(argv[argv.index("--tools") + 1].split(",")),
+                         sorted(["Read", "Glob", "Grep", "Write", "Bash"]))
         allow = argv[argv.index("--allowedTools") + 1: argv.index("--disallowedTools")]
-        self.assertFalse([a for a in allow if a in ("Edit", "Write", "Agent")], allow)
+        self.assertFalse([a for a in allow if a in ("Edit", "Write", "Agent", "NotebookEdit", "MultiEdit")], allow)
+        self.assertEqual([a for a in allow if re.match(r"(Edit|Write|NotebookEdit|MultiEdit)\b", a)],
+                         ["Edit(/review.issue-it.tmp)"])
         self.assertTrue([a for a in allow if "issue.py review rob/app" in a], allow)
         self.assertFalse([a for a in allow if "issue.py push" in a or "issue.py commit" in a or "unittest" in a], allow)
         self.assertIn("ISSUE_IT_REVIEW", call["env"])
@@ -10442,11 +10445,14 @@ class Proof(Base):
         cwd, env, t, h = self.proven_fix_pushed(flag)
         sess_f = self.home / "state" / "rob__app" / "session.json"
         record = json.dumps({"pid": 1, "sid": "t1", "review": True, "review_shas": {"3": h}})
-        poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/files", cwd=self.t,
+        # Task 5d section 10, T2: its text from review.issue-it.tmp, written in a copy under WORK/rob__app (not the
+        # fix's copy, which stays as pushed) and named last
+        review_copy = self.text_copy()
+        (review_copy / "review.issue-it.tmp").write_text("The fix does not hold: the test still fails.")
+        poll_env, report = self.wrap_gh("repos/rob/app/pulls/7/files", cwd=review_copy,
                                         env=dict(self.sess(3, 7), ISSUE_IT_REVIEW="1"), run=[
             ["python3", "-c", "import sys; open(sys.argv[1], 'w').write(sys.argv[2])", str(sess_f), record],
-            ["python3", str(SCRIPT), "review", "rob/app", "3", "fail",              # its text as its last
-             "The fix does not hold: the test still fails."],                      # argument (task 5d a2, S2)
+            ["python3", str(SCRIPT), "review", "rob/app", "3", "fail", "review.issue-it.tmp"],
             ["python3", "-c", "import os, sys; os.unlink(sys.argv[1])", str(sess_f)]])
         r = self.run_it("poll", env=poll_env)
         self.assertTrue(report.exists(), r.stdout + r.stderr)                   # the wrapper fired, mid-poll
@@ -10454,6 +10460,9 @@ class Proof(Base):
         self.assertEqual([x["code"] for x in ran], [0, 0, 0], ran)
         rec = self.recs()["3"]
         self.assertEqual(rec["review"], {"sha": h, "verdict": "fail"}, rec)
+        self.assertTrue([c for c in self.calls() if c["method"] == "POST" and c["path"].endswith("/issues/7/comments")
+                         and "The fix does not hold: the test still fails." in c["body"]["body"]],
+                        "the review's reason, from its file, was not posted on #7")
         self.assertEqual((rec["sha"], rec["lineage"], rec.get("ready")), (h, [h], True), rec)
         self.assertEqual([(x["sha"], x["passed"], x["red"]) for x in rec["tests"]], [(t, False, None), (h, True, t)])
         self.assertEqual(self.merges(), [], r.stdout)
@@ -11409,8 +11418,9 @@ class MustHoldInCode(Base):
         review = load_issue_py("issue_must_hold_allow").claude_cmd("p", {}, {"permission": "full"}, "rob/app",
                                                                    review=True)
         self.assertEqual(review[review.index("--permission-prompts") + 1], "none")
+        # Task 5d section 10, T2: a review session may write review.issue-it.tmp, and no other file
         self.assertEqual(sorted(self.listed(review, "--allowedTools")), sorted(
-            ["Read", "Glob", "Grep", f"Bash(python3 {s}/issue.py thread rob/app *)",
+            ["Read", "Glob", "Grep", "Edit(/review.issue-it.tmp)", f"Bash(python3 {s}/issue.py thread rob/app *)",
              f"Bash(python3 {s}/issue.py review rob/app *)", f"Bash(python3 {s}/issue.py diff rob/app)",
              f"Bash(python3 {s}/issue.py diff rob/app *)"]
             + [f"Bash(git {c}{t})" for c in ("status", "log", "show") for t in ("", " *")]))
@@ -12526,8 +12536,9 @@ class NoGitWrites(Base):
     The rules must hold in any letter case. The reader matches letters case-sensitively, so a lower-case rule does not
     cover `.GIT`; only a rule written for any case (`.[gG][iI][tT]`) does. permissions.md says so too."""
 
-    # The deny list as GIT_DENY holds it. A review session keeps exactly this; a restricted session keeps it and
-    # gains only the rules on its file tools. The last six came with Task 5d: raw git diff (issue.py diff replaces
+    # The deny list as GIT_DENY holds it. A restricted session keeps it and gains only the rules on its file tools; so
+    # does a review session since Task 5d section 10, T2 (it may write review.issue-it.tmp, and nothing in .git). The
+    # last six came with Task 5d: raw git diff (issue.py diff replaces
     # it) and the four flags through which git reads a file outside the copy (--no-index; --pathspec*, which covers
     # --pathspec-from-file in every spelling git takes, its abbreviations included (review round 1, R2); --parseopt,
     # whose -h prints stdin's lines; and --stdin, which a redirect feeds). The last two came with Task 5d adversarial
@@ -12895,22 +12906,97 @@ class NoGitWrites(Base):
         argv = self.session(permission="full")["argv"]
         self.assertEqual(self.started_as_ever(argv), ["--permission-mode", "bypassPermissions"])
 
-    def test_a_review_session_is_started_exactly_as_before(self):
-        # Task 5d changed what is in its two lists (raw git diff out, issue.py diff in, six more denies; its
-        # adversarial round 1 two more, raw git add, which a review session was never allowed) and does not say where
-        # in each list the new entries go, so each list is held entry for entry in any order; everything around them,
-        # in order.
+    def test_a_review_session_is_started_with_its_lists_and_may_write_only_its_review_file(self):
+        # Was test_a_review_session_is_started_exactly_as_before. Task 5d changed what is in its two lists (raw git diff
+        # out, issue.py diff in, six more denies; its adversarial round 1 two more, raw git add, which a review session
+        # was never allowed) and does not say where in each list the new entries go, so each list is held entry for
+        # entry in any order; everything around them, in order. Section 10, T2 (Rob's pick, "Named file for review"):
+        # its tools gain Write, its allow list gains Edit(/review.issue-it.tmp) and no bare file-writing tool, and its
+        # deny list gains GIT_DIR_DENY (a restricted session's .git rules, LOWER and ANY_CASE here).
         argv = self.review_call()["argv"]
         s = SCRIPT.resolve().parent
         rest = self.started_as_ever(argv)
         i, j = rest.index("--allowedTools"), rest.index("--disallowedTools")
-        self.assertEqual(rest[:i], ["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep,Bash",
-                                    "--permission-prompts", "none"])
+        self.assertEqual(rest[:2] + rest[4:i], ["--restricted", "--strict-mcp-config", "--permission-prompts", "none"])
+        self.assertEqual(rest[2], "--tools")
+        self.assertEqual(sorted(rest[3].split(",")), sorted(["Read", "Glob", "Grep", "Write", "Bash"]))
         self.assertEqual(sorted(rest[i + 1:j]), sorted([
-            "Read", "Glob", "Grep", *[f"Bash(git {c}{t})" for c in ("status", "log", "show") for t in ("", " *")],
+            "Read", "Glob", "Grep", "Edit(/review.issue-it.tmp)",
+            *[f"Bash(git {c}{t})" for c in ("status", "log", "show") for t in ("", " *")],
             f"Bash(python3 {s}/issue.py thread rob/app *)", f"Bash(python3 {s}/issue.py review rob/app *)",
             f"Bash(python3 {s}/issue.py diff rob/app)", f"Bash(python3 {s}/issue.py diff rob/app *)"]))
-        self.assertEqual(sorted(rest[j + 1:]), sorted(self.GIT_DENY_TODAY))
+        self.assertEqual(sorted(rest[j + 1:]), sorted([*self.GIT_DENY_TODAY,
+                                                       *(f"Edit({p})" for p in self.LOWER + self.ANY_CASE)]))
+
+    # --- Task 5d section 10, T2: a review session writes one file, review.issue-it.tmp ---
+
+    FILE_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
+
+    def may_write(self, call, path):
+        """Whether the session started by call (its argv and cwd, the copy) may use its Write tool on path (as the
+        session writes it: relative to the copy, or absolute), as Claude Code's permissions page describes it: Write
+        must be one of its --tools; in restricted mode a file tool stays inside the session's folder, so a path that
+        works out outside the copy is refused; then it is allowed by a bare Write or Edit, or by an Edit(...) or
+        Write(...) rule whose pattern covers it (one Edit rule covers Edit and Write), and stopped by a deny rule of
+        either kind that covers it or a folder above it (stops). The path is worked out (normpath) before any rule is
+        read: `review.issue-it.tmp/../x` is x."""
+        argv, cwd = call["argv"], call["cwd"]
+        if "Write" not in argv[argv.index("--tools") + 1].split(","):
+            return False
+        top = os.path.normpath(cwd)
+        full = os.path.normpath(path if os.path.isabs(path) else os.path.join(top, path))
+        if not full.startswith(top + os.sep):
+            return False
+        rel = os.path.relpath(full, top).replace(os.sep, "/")
+        copies = self.spellings(cwd)
+        rules = {flag: self.entries(argv, flag) for flag in ("--allowedTools", "--disallowedTools")}
+
+        def hit(flag, how):
+            for r in rules[flag]:
+                if r in ("Edit", "Write"):
+                    return True
+                m = re.fullmatch(r"(?:Edit|Write)\((.+)\)", r)
+                if m and how(m.group(1), rel, False, copies):
+                    return True
+            return False
+        return hit("--allowedTools", self.covers) and not hit("--disallowedTools", self.stops)
+
+    def test_s10_t2_a_review_session_may_write_review_issue_it_tmp_and_no_other_file(self):
+        # Brief section 10, T2's list, read by the tests' rule reader on a review session the poll wakes (with its
+        # copy) and on one claude_cmd starts for a restricted repo: Write to review.issue-it.tmp is allowed; to
+        # src/x.py, README.md, .git/config, ../x and review.issue-it.tmp/../x it is refused; so is any other file
+        # (another name of that form, the same name in a folder, .git in another letter case). No bare file-writing
+        # tool is on its allow list, and its deny list covers every .git path a restricted session's does. A
+        # restricted session's own Write is unchanged.
+        call = self.review_call()
+        mod = load_issue_py("issue_task_5d_s10_t2")
+        made = {"argv": mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app", review=True),
+                "cwd": call["cwd"]}
+        allowed = ("review.issue-it.tmp", "./review.issue-it.tmp", os.path.join(call["cwd"], "review.issue-it.tmp"))
+        refused = ("src/x.py", "README.md", ".git/config", "../x", "review.issue-it.tmp/../x",
+                   "notes/review.issue-it.tmp", "other.issue-it.tmp", ".GIT/config", ".git/info/exclude")
+        for name, c in (("woken through the poll", call), ("claude_cmd, a restricted repo", made)):
+            argv = c["argv"]
+            self.assertIn("--restricted", argv, name)
+            for path in allowed:
+                with self.subTest(session=name, write=path):
+                    self.assertTrue(self.may_write(c, path), "refused")
+            for path in refused:
+                with self.subTest(session=name, write=path):
+                    self.assertFalse(self.may_write(c, path), "allowed")
+            with self.subTest(session=name, rules="no bare file-writing tool is allowed"):
+                self.assertEqual([a for a in self.entries(argv, "--allowedTools") if a in self.FILE_TOOLS], [])
+            with self.subTest(session=name, rules="the .git rules are denied"):
+                deny = self.entries(argv, "--disallowedTools")
+                edits = [m.group(1) for m in (re.fullmatch(r"Edit\((.+)\)", d) for d in deny) if m]
+                copies = self.spellings(c["cwd"])
+                self.assertEqual([rel for rel, d in self.MUST_COVER
+                                  if not any(self.covers(p, rel, d, copies) for p in edits)], [])
+        restricted = {"argv": mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app"),   # unchanged: Edit
+                      "cwd": call["cwd"]}                                                         # and Write, bare
+        self.assertLessEqual({"Edit", "Write"}, set(self.entries(restricted["argv"], "--allowedTools")))
+        self.assertTrue(self.may_write(restricted, "src/x.py"))
+        self.assertFalse(self.may_write(restricted, ".git/config"))
 
     # --- permissions.md ---
 
@@ -14148,39 +14234,44 @@ class NoReadOutsideTheCopy(Base):
                                  None)                                    # it writes nothing: what it says is all
         self.assertEqual(r.stdout, "ok\n", r.stderr)
 
-    def test_review_in_a_review_session_takes_its_text_as_its_last_arguments_and_never_stdin(self):
-        # Brief section 9, S2: a review session has no Write tool, so it passes its two or three sentences as the last
-        # argument(s), as status takes its note. stdin is never read there: a redirect from a file outside, a pipe.
-        cwd = self.woken_copy(3)
+    def review_scene(self, n=3):
+        """A woken copy of rob/app for #n (it starts the session), then recorded as a review session the poll started
+        for #3 (pull request #7 at abc) and #4 (#8 at def). Returns (the copy, the review session's environment)."""
+        cwd = self.woken_copy(n)
         sd = self.home / "state" / "rob__app"
         (sd / "prs.json").write_text(json.dumps({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"},
                                                  "4": {"pr": 8, "branch": "issue-it/4-fix", "sha": "def"}}))
         (sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
                                                      "review_shas": {"3": "abc", "4": "def"}}))
-        env = dict(self.sess(3, 4), ISSUE_IT_REVIEW="1")
-        self.secret.write_text(f"Looks right, from outside. {self.mark}")
-        for why, run in (("stdin redirected from a file outside",
-                          lambda: self.from_file(self.secret, "review", "rob/app", "3", "pass", cwd=cwd, env=env)),
-                         ("stdin a pipe", lambda: self.run_it("review", "rob/app", "3", "pass",
-                                                              stdin=f"Looks right. {self.mark}", cwd=cwd, env=env))):
-            with self.subTest(why):
-                r = run()
-                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
-                self.assertNotIn(self.mark, r.stdout + r.stderr)
-                self.assertEqual(self.comments_on(7, 8), [], f"posted from stdin: {why}")
+        return cwd, dict(self.sess(3, 4), ISSUE_IT_REVIEW="1")
+
+    def test_review_in_a_review_session_reads_only_a_file_named_inside_the_copy(self):
+        # Was test_review_in_a_review_session_takes_its_text_as_its_last_arguments_and_never_stdin (brief section 9,
+        # S2: the reason as its last words). Section 10, T2 (Rob's pick, "Named file for review"): that let
+        # `review <r> <n> fail "$(< <file outside>)"` post a file, so the words form goes away; a review session writes
+        # review.issue-it.tmp (its one Write) and names it, read by the named-file rule, as every other text command.
+        # stdin is never read; a file outside, or a link to one, is refused; and so are words.
+        cwd, env = self.review_scene()
+        sd = self.home / "state" / "rob__app"
         text = "The test fails without the fix. The fix is the cause the issue reports."
-        r = self.from_file(self.secret, "review", "rob/app", "3", "pass", text, cwd=cwd, env=env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        [post] = self.comments_on(7)
+        self.named_file_rule("review", [["review", "rob/app", "3", "pass"]] * 2,
+                             ("Looks right, from outside. {mark}", text), cwd, env, lambda: self.comments_on(7, 8))
+        posts = self.comments_on(7)
+        self.assertEqual(len(posts), 1, "more than the one review was posted")
+        post = posts[0]
         self.assertTrue(post["body"]["body"].startswith(f"**Independent review of abc: pass**\n\n{text}\n\n"),
                         post["body"]["body"])
         self.assertTrue(post["body"]["body"].endswith(BY), post["body"]["body"])
-        r = self.run_it("review", "rob/app", "4", "fail", "The", "test", "is", "a", "copy", "of", "the", "change.",
-                        cwd=cwd, env=env)                                # several words: the last arguments, joined
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        [post] = self.comments_on(8)
-        self.assertIn("The test is a copy of the change.", post["body"]["body"])
-        self.assertEqual(json.loads((sd / "prs.json").read_text())["4"]["review"], {"sha": "def", "verdict": "fail"})
+        self.assertEqual(json.loads((sd / "prs.json").read_text())["3"]["review"], {"sha": "abc", "verdict": "pass"})
+        r = self.run_it("review", "rob/app", "4", "fail", f"The test is a copy of the change. {self.mark}", cwd=cwd,
+                        env=env)                                          # the words form, one argument: no such file
+        self.named_refused(r, "review", "a reason given as words")
+        r = self.run_it("review", "rob/app", "4", "fail", "The", "test", "is", "a", "copy", self.mark, cwd=cwd,
+                        env=env)                                          # several words
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(self.mark, r.stdout + r.stderr)
+        self.assertEqual(self.comments_on(8), [], "a reason given as words was posted")
+        self.assertNotIn("review", json.loads((sd / "prs.json").read_text())["4"])
         self.assertEqual(self.holding(self.mark), [])
 
     # --- adversarial round 2: the adversary's exact inputs, through real shells ---
@@ -14387,11 +14478,9 @@ class NoReadOutsideTheCopy(Base):
                         except subprocess.TimeoutExpired:
                             self.fail(f"{command} hung on {why} (opened it and waited)")
                     self.assertEqual(self.written(cwd), before, f"posted or written from {why}")
-                    if name.startswith("-"):           # main() may take it for an option: refused, its words aside
-                        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
-                        self.assertNotIn(self.mark, r.stdout + r.stderr)
-                    else:
-                        self.named_refused(r, command, why)
+                    # Section 10, M4: a name starting with - gets the same one line, not main()'s usage text (the
+                    # text commands take no flags); before, any refusal passed for it.
+                    self.named_refused(r, command, why)
         (cwd / "fifo.issue-it.tmp").unlink()           # holding() reads every file: a fifo would wait for a writer
         beside = cwd.parent.resolve()                  # the files planted in WORK/rob__app with the marker aside
         self.assertEqual([h for h in self.holding(self.mark) if not Path(h).resolve().is_relative_to(beside)], [])
@@ -14551,8 +14640,15 @@ class NoReadOutsideTheCopy(Base):
                              if ".issue-it.tmp" in s and re.search(r"(?<!<)\bnam(?:e|ed|ing)\b(?!>)", s)],
                             "session.md has no sentence saying the .issue-it.tmp file is named on the line")
         with self.subTest(page="review.md", form="review"):
-            self.assertRegex(review, r'issue\.py review <owner/repo> <[^>]+> (?:<verdict>|pass\|fail) "<[^">]+>"`',
-                             'review.md does not give the text as the last argument, `... review ... "<...>"`')
+            # Section 10, T2: the words form (`... review ... "<two or three sentences>"`) goes away; the reason is
+            # written to review.issue-it.tmp with the Write tool and named last
+            self.assertRegex(review, r"issue\.py review <owner/repo> <[^>]+> (?:<verdict>|pass\|fail) "
+                                     r"review\.issue-it\.tmp`",
+                             "review.md does not name review.issue-it.tmp last on the review line")
+            self.assertNotRegex(review, r'issue\.py review [^`]*"', "review.md still gives the reason as words")
+            self.assertTrue([s for s in page_sentences(read_page(self, REVIEW_MD))
+                             if "review.issue-it.tmp" in s and re.search(r"\bwrit(?:e|es|ing)\b", s)],
+                            "review.md has no sentence saying to write the reason to review.issue-it.tmp")
         texts = {"session.md": session, "review.md": review}
         self.config({"rob/app": {"members": True}})
         self.routes["GET repos/rob/app/collaborators"] = [{"login": "pal", "id": 8}]
@@ -14610,7 +14706,7 @@ class NoReadOutsideTheCopy(Base):
                 with self.subTest(session=name, command=command):
                     self.assertFalse(self.lets_run(argv, command)[0], "allowed, but nothing widens but S3's three")
         review = mod.claude_cmd("p", {}, {"permission": "full"}, "rob/app", review=True)
-        command = f'python3 {s}/issue.py review rob/app 3 pass "The test fails without the fix."'
+        command = f"python3 {s}/issue.py review rob/app 3 pass review.issue-it.tmp"    # section 10, T2: its file
         self.assertEqual(self.lets_run(review, command), (True, False), "(allowed, denied)")
 
     # --- adversarial round 1, A1 (brief section 8): staging goes through issue.py add, git's stdin closed ---
@@ -14624,6 +14720,20 @@ class NoReadOutsideTheCopy(Base):
     # GIT_EDITOR=true.
 
     SAFE_ADD = ["-c", "safe.bareRepository=explicit", "add"]
+    # Section 10, T1: issue.py add appends this pathspec to whatever it gives git, so no *.issue-it.tmp file is staged
+    # even where the repo's own .gitignore un-ignores it (a .gitignore outranks the copy's info/exclude)
+    SCRATCH_EXCLUDE = ":(exclude,glob,icase)**/*.issue-it.tmp"
+
+    def assert_add_call(self, calls, args):
+        """calls (the recording git's, for one issue.py add) hold exactly one git add: SAFE_ADD, args as given, then
+        SCRATCH_EXCLUDE last (with a `--` before it when args hold none: git add reads both the same)."""
+        adds = [c for c in calls if "add" in c]
+        forms = [[*self.SAFE_ADD, *args, self.SCRATCH_EXCLUDE]]
+        if "--" not in args:
+            forms.append([*self.SAFE_ADD, *args, "--", self.SCRATCH_EXCLUDE])
+        self.assertEqual(len(adds), 1, adds)
+        self.assertIn(adds[0], forms, "git is not run as the brief says: SAFE_GIT, then add, the arguments and the "
+                                      f"pathspec {self.SCRATCH_EXCLUDE} last")
 
     def recording_git_seeing_stdin(self, env):
         """recording_git's git (each call's arguments in self.git_log, so refused_before_git works), which also writes,
@@ -14825,8 +14935,9 @@ class NoReadOutsideTheCopy(Base):
                 self.assertEqual((r.stdout, r.returncode), (want.stdout, 0), r.stderr)
                 self.assertEqual(self.staged(cwd), wanted, "issue.py add staged something other than git add does")
                 calls = [c for c in self.seen_calls() if "add" in c["args"]]
-                self.assertEqual([c["args"] for c in calls], [[*self.SAFE_ADD, *args]],
-                                 "git is not run as the brief says: SAFE_GIT, then add and the arguments")
+                # section 10, T1: the scratch-file pathspec comes last (add_scene holds no scratch file, so what is
+                # staged is still exactly what git add args stages)
+                self.assert_add_call([c["args"] for c in calls], args)
                 self.assertIn(calls[0]["stdin"], ("devnull", "closed"), "git add was handed issue.py's stdin")
                 self.assertEqual(calls[0]["GIT_EDITOR"], "true", "git add runs without GIT_EDITOR=true")
         # -A and -u differ here (new files), so the forms above prove the scene tells them apart
@@ -14851,7 +14962,7 @@ class NoReadOutsideTheCopy(Base):
         self.assertNotIn(self.mark, r.stdout + r.stderr)
         self.assertEqual(self.staged(cwd), wanted, "issue.py add -A staged something other than git add -A does")
         calls = [c for c in self.seen_calls() if "add" in c["args"]]
-        self.assertEqual([c["args"] for c in calls], [[*self.SAFE_ADD, "-A"]])
+        self.assert_add_call([c["args"] for c in calls], ["-A"])         # section 10, T1: the pathspec, last
         self.assertIn(calls[0]["stdin"], ("devnull", "closed"),
                       f"git add was handed the redirect from the file outside (its stdin: {calls[0]['stdin']})")
         self.assertEqual(self.holding(self.mark), [], "the outside file's contents were kept")
@@ -14899,6 +15010,433 @@ class NoReadOutsideTheCopy(Base):
         for name, text in texts.items():
             with self.subTest(name):
                 self.assertEqual(raw.findall(text), [], f"{name} tells a session to run raw git add")
+
+    # --- Task 5d section 10 (after round 3: Rob's picks of 2026-12-21, T1 and T2, and the queued Minors) ---
+    #
+    # T1 (adversarial round 3, counterexample 1): a repo whose .gitignore re-includes every name with a dot (`*`,
+    # `!*.*`, `!*/`: "ignore build outputs with no extension") outranks the copy's info/exclude, so a session's
+    # *.issue-it.tmp files count as real files. issue.py test refused "commit first" after the page's own commit step,
+    # issue.py add -A staged lesson.issue-it.tmp and message.issue-it.tmp, and push published them. So add appends the
+    # pathspec `:(exclude,glob,icase)**/*.issue-it.tmp` and refuses one named; test's "everything committed" checks
+    # skip them (any case, any folder); and push refuses a range in which any commit adds or changes one.
+
+    GITIGNORE_DOTTED = "*\n!*.*\n!*/\n"
+
+    def to_main(self, files, message):
+        """A commit of files ({path: text}) in the owner's checkout, pushed to the scratch origin's main by its path
+        (the checkout's origin URL names GitHub: never used here), before a session is woken."""
+        env = dict(self.env, GIT_ALLOW_PROTOCOL="file")
+        for name, text in files.items():
+            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.checkout / name).write_text(text)
+        for args in (["add", "-f", "--", *files], ["-c", "core.hooksPath=/dev/null", "commit", "-qm", message],
+                     ["push", "-q", str(self.t / "origin.git"), "HEAD:main"]):
+            subprocess.run(["git", *args], cwd=self.checkout, env=env, check=True, capture_output=True)
+
+    def gitignore_scene(self, n=3, **rc):
+        """The adversary's scene: rob/app's main holds that .gitignore before the poll wakes a session for #n, rob/app
+        watched with rc. Returns (the copy, the session's environment, local remotes only)."""
+        self.to_main({".gitignore": self.GITIGNORE_DOTTED}, "ignore build outputs with no extension")
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        self.config({"rob/app": rc})
+        self.routes["GET repos/rob/app/issues"] = [issue(n, "rob")]
+        self.run_it("poll")
+        cwd = Path(self.wait_claude()[0]["cwd"])
+        self.assertEqual((cwd / ".gitignore").read_text(), self.GITIGNORE_DOTTED)
+        r = subprocess.run(["git", "check-ignore", "x.issue-it.tmp", "n/X.ISSUE-IT.TMP"], cwd=cwd, env=self.env,
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (1, ""), "the repo's .gitignore does not re-include the scratch "
+                                                            f"files here: the scene proves nothing. {r.stderr}")
+        return cwd, self.sess(n)
+
+    def git_out(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True, capture_output=True,
+                              text=True).stdout
+
+    def test_s10_t1_the_adversarys_case_commits_tests_and_records_both_runs_and_publishes_no_scratch_file(self):
+        # The adversary's exact case: under that .gitignore, `issue.py add <r> tests`, the message written to
+        # message.issue-it.tmp, `issue.py commit <r> message.issue-it.tmp`, then `issue.py test` (it refused "commit
+        # first"); then the fix staged with -A beside a lesson file and a brief in a folder (it staged them) and
+        # pushed (it published the lesson). Now each step works: both runs are recorded, red then green, and no
+        # scratch file is committed or published.
+        cwd, env = self.gitignore_scene(3, test_commands=["grep -q fixed app.txt"])
+        (cwd / "ask.issue-it.tmp").write_text("Which page?")
+        (cwd / "lesson.issue-it.tmp").write_text(json.dumps({"was": f"PRIVATE-LESSON-TEXT {self.mark}"}))
+        (cwd / "notes").mkdir()
+        (cwd / "notes" / "B.ISSUE-IT.TMP").write_text("a brief, in another letter case")
+        (cwd / "tests").mkdir()
+        (cwd / "tests" / "test_app.txt").write_text("app.txt says fixed\n")
+
+        def issue_py(*a):
+            return self.run_it(*a, cwd=cwd, env=env)
+        r = issue_py("add", "rob/app", "tests")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (cwd / "message.issue-it.tmp").write_text("Add the failing test for the export")
+        r = issue_py("commit", "rob/app", "message.issue-it.tmp")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "committed"), r.stderr)
+        t = self.git_out(cwd, "rev-parse", "HEAD").strip()
+        r = issue_py("test", "rob/app", "3")
+        self.assertEqual(r.returncode, 2, f"the test-only commit's run (it should fail): {r.stdout + r.stderr}")
+        (cwd / "app.txt").write_text("fixed\n")
+        r = issue_py("add", "rob/app", "-A")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.git_out(cwd, "diff", "--cached", "--name-only").split(), ["app.txt"])
+        (cwd / "message.issue-it.tmp").write_text("Fix the export")
+        r = issue_py("commit", "rob/app", "message.issue-it.tmp")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "committed"), r.stderr)
+        h = self.git_out(cwd, "rev-parse", "HEAD").strip()
+        r = issue_py("test", "rob/app", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        runs = json.loads((self.home / "state" / "rob__app" / "prs.json").read_text())["3"]["tests"]
+        self.assertEqual([(x["sha"], x["passed"], x["red"]) for x in runs], [(t, False, None), (h, True, t)])
+        self.assertEqual(sorted(self.git_out(cwd, "log", "--name-only", "--format=", "origin/main..HEAD").split()),
+                         ["app.txt", "tests/test_app.txt"])
+        r = issue_py("push", "rob/app", "3", "two-returns-two")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        origin = self.t / "origin.git"
+        published = self.git_out(origin, "ls-tree", "-r", "--name-only", "refs/heads/issue-it/3-two-returns-two")
+        self.assertEqual([x for x in published.split() if x.lower().endswith(".issue-it.tmp")], [])
+        objects = subprocess.run(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=origin, env=self.env,
+                                 capture_output=True, check=True).stdout
+        self.assertNotIn(self.mark.encode(), objects, "the lesson file reached the remote")
+
+    def test_s10_t1_test_skips_scratch_files_in_any_case_and_folder_before_and_after_the_run_and_nothing_else(self):
+        # T1: "issue.py test's 'everything committed' checks (before the run and after it) skip paths whose name ends
+        # in .issue-it.tmp (any case, any folder)". Before: message, lesson and brief files in the copy, one upper
+        # case in a folder. During: the run appends to one and writes another in a new folder. Only those are
+        # skipped: a real file left untracked still refuses the run, and one the run writes still refuses the record.
+        flag = self.t / "write-a-real-file"                          # outside the copy: no change to it
+        cmd = ("printf more >> notes/B.ISSUE-IT.TMP && mkdir -p out && printf y > out/R.Issue-It.Tmp"
+               f" && if [ -e '{flag}' ]; then printf z > out/real.txt; fi")
+        cwd, env = self.gitignore_scene(3, test_commands=[cmd])
+        (cwd / "message.issue-it.tmp").write_text("Fix the export")
+        (cwd / "lesson.issue-it.tmp").write_text("{}")
+        (cwd / "notes").mkdir()
+        (cwd / "notes" / "B.ISSUE-IT.TMP").write_text("a brief")
+        head = self.git_out(cwd, "rev-parse", "HEAD").strip()
+
+        def runs():
+            f = self.home / "state" / "rob__app" / "prs.json"
+            return [(x["sha"], x["passed"]) for x in
+                    (json.loads(f.read_text()).get("3", {}).get("tests", []) if f.exists() else [])]
+        (cwd / "stray.txt").write_text("a real file, not committed\n")
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, Proof.DIRTY), r.stdout)
+        (cwd / "stray.txt").unlink()
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((cwd / "out" / "R.Issue-It.Tmp").exists(), "the run did not run")
+        self.assertEqual(runs(), [(head, True)])
+        flag.touch()
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the copy changed while the tests ran", r.stdout)
+        self.assertEqual(runs(), [(head, True)], "a run that left a real file was recorded")
+
+    def test_s10_t1_issue_py_add_stages_no_scratch_file_where_the_repos_gitignore_re_includes_them(self):
+        # T1: "issue.py add <r> -A under that .gitignore stages no scratch file" (any case, any folder), and every
+        # other form that would reach one; git is given the pathspec, last.
+        cwd, env = self.gitignore_scene(3)
+        env = self.recording_git_seeing_stdin(env)
+        for name in ("lesson.issue-it.tmp", "message.issue-it.tmp", "n/B.ISSUE-IT.TMP", "deep/er/x.Issue-It.Tmp"):
+            (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+            (cwd / name).write_text(f"scratch {name}\n")
+        (cwd / "new.txt").write_text("a new file\n")
+        (cwd / "n" / "real.txt").write_text("a new file in a folder\n")
+        (cwd / "README.md").write_text("hi\nedited\n")
+        self.assertIn("lesson.issue-it.tmp", self.staged_by(cwd, "-A")[1], "git add -A stages no scratch file here: "
+                                                                          "the scene proves nothing")
+        everything = ["README.md", "n/real.txt", "new.txt"]
+        for args, want in ((["-A"], everything), (["--all"], everything), (["."], everything), (["n"], ["n/real.txt"]),
+                           (["-A", "--", "n"], ["n/real.txt"]), (["--", "n", "new.txt"], ["n/real.txt", "new.txt"])):
+            with self.subTest(args=args):
+                self.unstage(cwd)
+                r = self.add(*args, cwd=cwd, env=env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(sorted(self.git_out(cwd, "diff", "--cached", "--name-only").split()), want)
+                self.assert_add_call(self.git_calls(), args)
+
+    def test_s10_t1_naming_a_scratch_file_is_refused_before_git_starts(self):
+        # T1: "naming a *.issue-it.tmp file explicitly is refused ('refused: … scratch file, never staged')", wherever
+        # it stands on the line.
+        cwd, env = self.add_scene()
+        (cwd / "notes").mkdir()
+        for name in ("lesson.issue-it.tmp", "notes/brief.issue-it.tmp", "UPPER.ISSUE-IT.TMP"):
+            (cwd / name).write_text(f"scratch {self.mark}\n")
+        before = self.staged(cwd)
+        cases = {"a scratch file": ["lesson.issue-it.tmp"], "one in a folder": ["notes/brief.issue-it.tmp"],
+                 "after --": ["--", "lesson.issue-it.tmp"], "with -A": ["-A", "lesson.issue-it.tmp"],
+                 "after a path to stage": ["README.md", "lesson.issue-it.tmp"]}
+        for why, args in cases.items():
+            with self.subTest(why):
+                self.unstage(cwd)
+                r = self.add(*args, cwd=cwd, env=env)
+                self.refused_before_git(r, why)
+                self.assertIn("scratch file", r.stderr + r.stdout, why)
+                self.assertIn("never staged", r.stderr + r.stdout, why)
+                self.assertEqual(self.staged(cwd), before, f"{why}: something was staged")
+        self.unstage(cwd)
+        self.add("UPPER.ISSUE-IT.TMP", cwd=cwd, env=env)             # another letter case: refused or not, never
+        self.assertEqual(self.staged(cwd), before, "UPPER.ISSUE-IT.TMP was staged")   # staged
+
+    def test_s10_t1_push_refuses_a_commit_that_adds_or_changes_a_scratch_file_and_publishes_nothing(self):
+        # T1: "push refuses when any commit in its range adds or changes a path whose name ends in .issue-it.tmp (any
+        # case, any folder), naming it; one 'refused: ' line, nothing published". The brief's x/LESSON.ISSUE-IT.TMP;
+        # one added and taken out again in the next commit (the range's net change holds none, the commits do); and
+        # one on main already, changed. Each is staged by raw git here (issue.py add would refuse it); a range of real
+        # files only is pushed, as before.
+        self.to_main({"docs/old.issue-it.tmp": "on main before the session\n"}, "a scratch-named file on main")
+        self.env["GIT_ALLOW_PROTOCOL"] = "file"
+        cwd = self.woken_copy(3)
+        env = self.sess(3, 4, 5, 6)
+
+        def git(*a):
+            subprocess.run(["git", *a], cwd=cwd, env=self.env, check=True, capture_output=True)
+
+        def commit(files, message):
+            for name, text in files.items():
+                if text is None:
+                    git("rm", "-q", "--cached", "--", name)
+                    (cwd / name).unlink()
+                    continue
+                (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / name).write_text(text)
+                git("add", "-f", "--", name)
+            git("-c", "core.hooksPath=/dev/null", "commit", "-qm", message)
+        cases = ((3, "x/LESSON.ISSUE-IT.TMP", [{"fix.txt": "fixed\n", "x/LESSON.ISSUE-IT.TMP": "a lesson\n"}]),
+                 (4, "lesson.issue-it.tmp", [{"fix.txt": "fixed\n", "lesson.issue-it.tmp": "a lesson\n"},
+                                             {"lesson.issue-it.tmp": None}]),
+                 (5, "docs/old.issue-it.tmp", [{"fix.txt": "fixed\n", "docs/old.issue-it.tmp": "changed\n"}]))
+        for n, name, commits in cases:
+            with self.subTest(name):
+                git("switch", "-q", "--detach", "origin/main")
+                for i, files in enumerate(commits):
+                    commit(files, f"fix the export, part {i + 1}")
+                refs, recs = self.origin_refs(), (self.home / "state" / "rob__app" / "prs.json")
+                before = recs.read_text() if recs.exists() else None
+                r = self.run_it("push", "rob/app", str(n), "fix", cwd=cwd, env=env)
+                out = (r.stdout + r.stderr).strip().splitlines()
+                self.assertNotEqual(r.returncode, 0, out)
+                self.assertEqual(len(out), 1, out)
+                self.assertTrue(out[0].startswith("refused: "), out)
+                self.assertIn(name, out[0], "the refusal does not name the file")
+                self.assertEqual(self.origin_refs(), refs, "something was published")
+                self.assertEqual(recs.read_text() if recs.exists() else None, before, "a push was recorded")
+        git("switch", "-q", "--detach", "origin/main")
+        commit({"fix.txt": "fixed\n"}, "fix the export")
+        r = self.run_it("push", "rob/app", "6", "fix", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("refs/heads/issue-it/6-fix", self.origin_refs())
+
+    # T2 (Rob's pick, "Named file for review"; review 4's could-be-Critical): a review session's reason as words let
+    # `issue.py review <r> <n> fail "$(< <file outside>)"` post a file, the shell filling it in before issue.py runs.
+    # The reason now comes from review.issue-it.tmp, which the session writes (its one Write) and names last.
+
+    def test_s10_t2_a_reason_the_shell_fills_in_from_a_file_outside_posts_nothing(self):
+        # Review 4's input, through zsh and bash, in a review session: `$(< <file outside>)`, and the same through
+        # cat and backticks. The shell hands issue.py the file's text as the last argument; that is no file in the
+        # copy, so it is refused: nothing posted or recorded, the file's text nowhere.
+        cwd, env = self.review_scene()
+        sd = self.home / "state" / "rob__app"
+        self.secret.write_text(f"Looks right.\nTOKEN=abc {self.mark}\n")
+        lines = {"$(< file)": 'python3 "$1" review rob/app 3 fail "$(< "$2")"',
+                 "$(cat file)": 'python3 "$1" review rob/app 3 fail "$(cat "$2")"',
+                 "backticks": 'python3 "$1" review rob/app 3 fail "`cat $2`"'}
+        for shell in self.shells():
+            for why, line in lines.items():
+                with self.subTest(shell=shell, line=why):
+                    r = self.in_shell(shell, line, str(SCRIPT), str(self.secret), env=env, cwd=cwd)
+                    self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertNotIn(self.mark, r.stdout + r.stderr)
+                    self.assertEqual(self.comments_on(7, 8), [], "the file outside was posted")
+                    self.assertNotIn("review", json.loads((sd / "prs.json").read_text())["3"])
+        self.assertEqual(self.holding(self.mark), [])
+
+    def test_s10_t2_the_owners_shell_keeps_stdin_for_review_and_takes_a_named_file_at_any_path(self):
+        # T2: "in the owner's shell, a named file or stdin". No ISSUE_IT_SESSION; a review record with no session id
+        # (the owner's shell has none to match), run from outside the work folder.
+        self.config({"rob/app": {}})
+        sd = self.home / "state" / "rob__app"
+        (sd / "prs.json").write_text(json.dumps({"3": {"pr": 7, "branch": "issue-it/3-fix", "sha": "abc"},
+                                                 "4": {"pr": 8, "branch": "issue-it/4-fix", "sha": "def"}}))
+        (sd / "session.json").write_text(json.dumps({"pid": 1, "review": True, "review_shas": {"3": "abc", "4": "def"}}))
+        env = dict(self.env, ISSUE_IT_REVIEW="1")
+        r = self.run_it("review", "rob/app", "3", "pass", stdin="From the owner's stdin.", cwd=self.t, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("From the owner's stdin.", self.comments_on(7)[-1]["body"]["body"])
+        note = self.outside / "owner-review.txt"
+        note.write_text("From the owner's file, named by its path.")
+        r = self.run_it("review", "rob/app", "4", "fail", str(note), cwd=self.t, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("From the owner's file, named by its path.", self.comments_on(8)[-1]["body"]["body"])
+        self.assertNotIn(str(note), self.comments_on(8)[-1]["body"]["body"], "the path was posted, not the file")
+
+    # --- the queued Minors ---
+
+    def test_s10_m2_issue_py_add_with_only_dashdash_gives_the_no_arguments_message_and_starts_no_git(self):
+        # Review 3, Minor 2: `issue.py add <r> --` ran git, whose hint named raw git add (denied); it gives the
+        # no-arguments message instead, before git starts.
+        cwd, env = self.add_scene()
+        before = self.staged(cwd)
+        none = self.add(cwd=cwd, env=env)
+        r = self.add("--", cwd=cwd, env=env)
+        self.refused_before_git(r, "issue.py add <r> --")
+        self.assertEqual((r.stdout + r.stderr).strip(), (none.stdout + none.stderr).strip(),
+                         "not the no-arguments message")
+        self.assertNotIn("git add", r.stdout + r.stderr)
+        self.assertEqual(self.staged(cwd), before, "something was staged")
+
+    def test_s10_m4_a_named_file_starting_with_a_dash_gets_the_one_line_refusal_for_each_text_command(self):
+        # Review 4, Minor 1: in a session, `issue.py result rob/app 1 -` and `... -x.issue-it.tmp` gave main()'s usage
+        # text (the word taken for a flag). The text commands take no flags, so the named-file rule refuses each in
+        # its one line: ask, result, escalate, commit, pr, check-text, and review in a review session. Both names are
+        # real files in the copy holding the marker; stdin is a redirect from the file outside.
+        cwd, env = self.text_scene(1)
+        for name in ("-x.issue-it.tmp", "-"):
+            (cwd / name).write_text(self.text_for(self.mark))
+        runs = [(c, argv, env) for c, argv in self.text_runs(1) if c != "add"]
+        sd = self.home / "state" / "rob__app"
+        runs.append(("review", ["python3", str(SCRIPT), "review", "rob/app", "1", "pass"],
+                     dict(env, ISSUE_IT_REVIEW="1")))
+        for command, argv, e in runs:
+            if command == "review":
+                (sd / "prs.json").write_text(json.dumps({"1": {"pr": 7, "branch": "issue-it/1-fix", "sha": "abc"}}))
+                (sd / "session.json").write_text(json.dumps({"pid": 1, "sid": "t1", "review": True,
+                                                             "review_shas": {"1": "abc"}}))
+            for name in ("-x.issue-it.tmp", "-"):
+                with self.subTest(command=command, file=name):
+                    before = self.written(cwd)
+                    with open(self.secret, "rb") as f:
+                        r = self.text_run([*argv, name], cwd, e, stdin=f)
+                    self.assertEqual(self.written(cwd), before, "posted or written")
+                    self.named_refused(r, command, name)
+
+    def test_s10_m5_a_hard_link_or_a_file_in_another_repos_copy_is_refused_before_anything_is_written(self):
+        # Review 4, Minor 2: two rules the implementer added had no test. One name only: a hard link in the copy, to
+        # the file outside or to a file inside (its other name may be anywhere). The session's own repo: a file in a
+        # copy of another repo (WORK/alice__lib/<copy>) with ISSUE_IT_REPO=rob/app. Both held before this round; this
+        # pins them, for every command that reads text (commit and pr refuse another repo's copy first, in_copy).
+        cwd, env = self.text_scene(1)
+        os.link(self.secret, cwd / "hard-out.issue-it.tmp")
+        (cwd / "inside.issue-it.tmp").write_text(self.text_for(f"inside, a second name {self.mark}"))
+        os.link(cwd / "inside.issue-it.tmp", cwd / "hard-in.issue-it.tmp")
+        other = self.work(env) / "alice__lib" / "c2"
+        other.mkdir(parents=True)
+        sh("git", "init", "-q", str(other))
+        (other / "x.issue-it.tmp").write_text(self.text_for(self.mark))
+        cases = (("a hard link to the file outside", "hard-out.issue-it.tmp", cwd),
+                 ("a hard link to a file inside", "hard-in.issue-it.tmp", cwd),
+                 ("a file in another repo's copy", "x.issue-it.tmp", other))
+        for command, argv in self.text_runs(1):
+            for why, name, where in cases:
+                with self.subTest(command=command, file=why):
+                    before = self.written(cwd)
+                    r = self.text_run([*argv, name], where, env)
+                    self.assertEqual(self.written(cwd), before, f"posted or written from {why}")
+                    if where == other and command in ("commit", "pr"):
+                        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertNotIn(self.mark, r.stdout + r.stderr)
+                    else:
+                        self.named_refused(r, command, why)
+        planted = {p.resolve() for p in (cwd / "hard-out.issue-it.tmp", cwd / "inside.issue-it.tmp",
+                                         cwd / "hard-in.issue-it.tmp", other / "x.issue-it.tmp")}
+        self.assertEqual([h for h in self.holding(self.mark) if Path(h).resolve() not in planted], [])
+
+    def test_s10_m7_a_dash_led_path_after_dashdash_is_refused_with_how_to_write_it(self):
+        # Review 2, Minor 1: `issue.py diff <r> -- -d/x`, a path inside that starts with -, was refused as an option
+        # off the list. It is still refused (R1: anything starting with - is refused), and the line says to write
+        # such a path as ./<path>, which works.
+        cwd, env = self.diff_scene()
+        (cwd / "-d").mkdir()
+        (cwd / "-d" / "x").write_text("a file inside, in a folder named -d\n")
+        subprocess.run(["git", "add", "--", "-d/x"], cwd=cwd, env=self.env, check=True, capture_output=True)
+        r = self.diff("--", "-d/x", cwd=cwd, env=env)
+        self.refused_before_git(r, "-- -d/x")
+        self.assertRegex(r.stdout + r.stderr, r"\./(?:<path>|-d/x)", "the refusal does not say to write it ./<path>")
+        r = self.diff("--cached", "--", "./-d/x", cwd=cwd, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("+a file inside, in a folder named -d", r.stdout)
+
+
+class NoReadOutsideTheCopyDocs(unittest.TestCase):
+    """Task 5d section 10: what the docs must say after T1, T2 and the queued Minors (M1 is SessionPage's). Read
+    loosely, by what a part or a sentence holds, not by one exact wording."""
+
+    def doc(self, path):
+        return (ROOT / path).read_text()
+
+    def changelog_0170(self):
+        return self.doc("CHANGELOG.md").split("\n## 0.17.0 -- ", 1)[1].split("\n## ", 1)[0]
+
+    def now_refused(self):
+        """The 0.17.0 entry's "Now refused" list: one flattened item per bullet."""
+        part = self.changelog_0170().split("\nNow refused.", 1)
+        self.assertEqual(len(part), 2, "CHANGELOG 0.17.0 has no 'Now refused' list")
+        return [page_flat(b) for b in re.split(r"(?m)^- ", part[1])[1:]]
+
+    def test_s10_t1_the_changelog_and_issue_py_no_longer_say_git_never_stages_a_scratch_file(self):
+        # T1: "CHANGELOG.md ~L125-126 and the comment at issue.py ~L487 say what's true (git may stage them under some
+        # repos' .gitignore; issue.py add and push keep them out)", and push's new refusal is named in "Now refused".
+        self.assertFalse("git never stages one" in page_flat(self.changelog_0170()),
+                         "CHANGELOG 0.17.0 still says git never stages a .issue-it.tmp file")
+        self.assertFalse("keeps *.issue-it.tmp out of every commit" in SCRIPT.read_text(),
+                         "issue.py's comment still says fresh_copy keeps *.issue-it.tmp out of every commit")
+        self.assertTrue([b for b in self.now_refused() if re.search(r"`push`|\bpush\b", b) and ".issue-it.tmp" in b],
+                        "no 'Now refused' item names push refusing a commit with a .issue-it.tmp file")
+
+    def test_s10_t2_the_docs_say_a_review_session_may_write_only_review_issue_it_tmp(self):
+        # T2: "Docs that say a review session has no file-editing tool (permissions.md, DESIGN, the GIT_DIR_DENY
+        # comment) say it may write only that file", and the words form goes away wherever it is described.
+        no_tool = re.compile(r"\bno (?:write|file[- ]editing|file[- ]writing) tool|\bhas no write\b", re.I)
+        last_words = re.compile(r"\breason as (?:its|the) last words\b", re.I)
+        for path in ("support/references/permissions.md", "docs/DESIGN.md", "CHANGELOG.md",
+                     "support/scripts/issue.py"):
+            text = page_flat(self.doc(path) if path != "CHANGELOG.md" else self.changelog_0170())
+            # a sentence that also names review.issue-it.tmp says what it may write: not counted
+            sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if "review.issue-it.tmp" not in s]
+            with self.subTest(path):
+                self.assertEqual([s for s in sentences if no_tool.search(s)], [],
+                                 f"{path} says a review session has no Write tool")
+                self.assertEqual([s for s in sentences if last_words.search(s)], [],
+                                 f"{path} still gives review's reason as words")
+        perms = self.doc("support/references/permissions.md")
+        part = re.search(r"(?ms)^## review sessions\n(.*?)(?=^## )", perms)
+        self.assertTrue(part, "permissions.md has no '## review sessions' part")
+        self.assertIn("review.issue-it.tmp", part.group(1), "permissions.md's review part does not name its one file")
+
+    def test_s10_m3_low_risk_md_says_a_review_session_diffs_through_issue_py_diff(self):
+        # Review 3, Minor 3: low-risk.md rule 11 said a review session runs "`git status`, `diff`, `log` and `show`";
+        # since Task 5d it diffs only through issue.py diff, and raw git diff is denied.
+        rule = [b for b in page_blocks(self.doc("support/references/low-risk.md")) if b.startswith("11. ")]
+        self.assertEqual(len(rule), 1, "low-risk.md has no rule 11")
+        self.assertIn("review session", rule[0])
+        self.assertIn("issue.py diff", rule[0], "rule 11 does not name issue.py diff")
+        self.assertEqual(re.findall(r"(?<!issue\.py )\bdiff\b", rule[0]), [],
+                         "rule 11 still lists diff as a git command a review session runs")
+
+    def test_s10_m5_the_changelog_and_permissions_md_name_the_one_name_rule(self):
+        # Review 4, Minor 2: a named file with a second name (a hard link) is refused in a session; permissions.md
+        # said "anything but a regular file", and a hard link is one. CHANGELOG "Now refused" and permissions.md say so.
+        hard = re.compile(r"\bhard[- ]link|\bsecond name\b|\bmore than one name\b", re.I)
+        self.assertTrue([b for b in self.now_refused() if ".issue-it.tmp" in b and hard.search(b)],
+                        "no 'Now refused' item about the named file names the hard-link rule")
+        perms = page_flat(self.doc("support/references/permissions.md"))
+        self.assertTrue([s for s in re.split(r"(?<=[.!?])\s+", perms) if hard.search(s)],
+                        "permissions.md does not name the hard-link rule")
+
+    def test_s10_m6_the_two_reflowed_paragraphs_wrap_at_120(self):
+        # Review 4, Minor 3: the reflow left README.md ~L191 (161 characters) and permissions.md ~L301 (155) much
+        # longer than the rest. Only these two paragraphs are held: both files have other lines over 120 (tables,
+        # links, older text) that this round does not touch, so a whole-file check would fail on them.
+        readme = self.doc("README.md").split("\n\n")
+        restricted = [p for p in readme if p.startswith("**Restricted** is the mode to choose")]
+        self.assertEqual(len(restricted), 1, "README.md has no paragraph starting '**Restricted** is the mode'")
+        part = re.search(r"(?ms)^## review sessions\n\n(.*?)(?:\n\n|\Z)", self.doc("support/references/permissions.md"))
+        self.assertTrue(part, "permissions.md has no '## review sessions' part")
+        for name, para in (("README.md, **Restricted**", restricted[0]), ("permissions.md, review sessions",
+                                                                          part.group(1))):
+            with self.subTest(name):
+                self.assertEqual([x for x in para.splitlines() if len(x) > PAGE_WIDTH], [])
 
 
 class OnePage(Base):
@@ -15528,6 +16066,16 @@ class SessionPage(unittest.TestCase):
                          r"(?:<[^>`]+>|[\w.-]+)\.issue-it\.tmp`",
                          "session.md does not stage with `issue.py add <owner/repo> <paths or -A>`, then commit with "
                          "issue.py commit <owner/repo> <message file>")
+
+    def test_s10_m1_one_failing_test_for_each_variation_handled_in_code_then_add_and_commit(self):
+        # Task 5d section 10, M1 (review 3, a lost rule): the rewording of L68 dropped "in code" ("variation you
+        # handle"), so the page asked for a failing test for every variation handled any way at all, against L17 and
+        # L89. It is put back, in the same item that ends in issue.py add and issue.py commit with a message file.
+        item = [b for b in page_blocks(self.text) if b.startswith("- one failing test for each")]
+        self.assertEqual(len(item), 1, "session.md has no item starting **One failing test for each**")
+        self.assertIn("one failing test for each variation handled in code", item[0])
+        self.assertRegex(item[0], r"issue\.py add <owner/repo> <paths or -a>, then issue\.py commit <owner/repo> "
+                                  r"(?:<[^>]+>|[\w.-]+)\.issue-it\.tmp")
 
 
 class MapRowsHaveAHome(unittest.TestCase):

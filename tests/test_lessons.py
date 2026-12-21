@@ -284,6 +284,18 @@ class Lessons(unittest.TestCase):
         os.symlink(outside.parent, copy / "outlink")
         (copy / "folder.issue-it.tmp").mkdir()
         os.mkfifo(copy / "fifo.issue-it.tmp")
+        # Task 5d section 10, M5: one name only (a hard link's other name may be anywhere) and the session's own repo
+        # (a copy of another repo is not its copy); M4: a name starting with - is judged by the rule, not taken for a
+        # flag (issue.py's check-text gave its usage text)
+        os.link(outside, copy / "hard-out.issue-it.tmp")
+        (copy / "second.issue-it.tmp").write_text(text)
+        os.link(copy / "second.issue-it.tmp", copy / "hard-in.issue-it.tmp")
+        other = Path(self.t) / "work" / "alice__lib" / "c2"
+        other.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True, capture_output=True)
+        (other / "lesson.issue-it.tmp").write_text(text)
+        (copy / "-x.issue-it.tmp").write_text(text)
+        (copy / "-").write_text(text)
 
         def named(name, e=env, cwd=copy, stdin_from=None):
             def run(argv):
@@ -317,6 +329,12 @@ class Lessons(unittest.TestCase):
                  ("a folder", named("folder.issue-it.tmp"), "refused"),
                  ("a fifo", named("fifo.issue-it.tmp"), "refused"),
                  ("a missing file", named("missing.issue-it.tmp"), "refused"),
+                 ("a hard link in the copy to the file outside", named("hard-out.issue-it.tmp"), "refused"),
+                 ("a hard link in the copy to a file inside", named("hard-in.issue-it.tmp"), "refused"),
+                 ("a file in a copy of another repo, ISSUE_IT_REPO=rob/app", named("lesson.issue-it.tmp", cwd=other),
+                  "refused"),
+                 ("a name starting with -", named("-x.issue-it.tmp"), "refused"),
+                 ("-", named("-"), "refused"),
                  ("no file named, stdin a pipe", piped(), "refused"),
                  ("no file named, stdin redirected from a file inside the copy",
                   named(None, stdin_from=copy / "lesson.issue-it.tmp"), "refused"),
