@@ -3,6 +3,7 @@ No network. The real code path runs: the script is started as a process, exactly
 import ast
 import http.server
 import importlib.util
+import io
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tokenize
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -12688,8 +12690,9 @@ class NoGitWrites(Base):
 
     def stops(self, pattern, rel, is_dir, copies):
         """Whether a deny rule with this pattern stops an edit to rel: it covers rel, or a folder above it (the docs:
-        a pattern that matches a folder also matches the files under it). Used for the ordinary edits only, where
-        reading more into a rule is the safe side."""
+        a pattern that matches a folder also matches the files under it). Used for the ordinary edits, and by
+        may_write on both lists (an allow rule too may reach the files under a folder it matches: Task 5d section
+        11, U1), where reading more into a rule is the safe side."""
         parts = rel.split("/")
         return self.covers(pattern, rel, is_dir, copies) or any(
             self.covers(pattern, "/".join(parts[:k]), True, copies) for k in range(1, len(parts)))
@@ -12912,7 +12915,8 @@ class NoGitWrites(Base):
         # was never allowed) and does not say where in each list the new entries go, so each list is held entry for
         # entry in any order; everything around them, in order. Section 10, T2 (Rob's pick, "Named file for review"):
         # its tools gain Write, its allow list gains Edit(/review.issue-it.tmp) and no bare file-writing tool, and its
-        # deny list gains GIT_DIR_DENY (a restricted session's .git rules, LOWER and ANY_CASE here).
+        # deny list gains GIT_DIR_DENY (a restricted session's .git rules, LOWER and ANY_CASE here). Section 11, U1:
+        # its deny list also gains Edit(/review.issue-it.tmp/**) (a file under a folder of that name; not the file).
         argv = self.review_call()["argv"]
         s = SCRIPT.resolve().parent
         rest = self.started_as_ever(argv)
@@ -12926,7 +12930,8 @@ class NoGitWrites(Base):
             f"Bash(python3 {s}/issue.py thread rob/app *)", f"Bash(python3 {s}/issue.py review rob/app *)",
             f"Bash(python3 {s}/issue.py diff rob/app)", f"Bash(python3 {s}/issue.py diff rob/app *)"]))
         self.assertEqual(sorted(rest[j + 1:]), sorted([*self.GIT_DENY_TODAY,
-                                                       *(f"Edit({p})" for p in self.LOWER + self.ANY_CASE)]))
+                                                       *(f"Edit({p})" for p in self.LOWER + self.ANY_CASE),
+                                                       "Edit(/review.issue-it.tmp/**)"]))
 
     # --- Task 5d section 10, T2: a review session writes one file, review.issue-it.tmp ---
 
@@ -12937,9 +12942,12 @@ class NoGitWrites(Base):
         session writes it: relative to the copy, or absolute), as Claude Code's permissions page describes it: Write
         must be one of its --tools; in restricted mode a file tool stays inside the session's folder, so a path that
         works out outside the copy is refused; then it is allowed by a bare Write or Edit, or by an Edit(...) or
-        Write(...) rule whose pattern covers it (one Edit rule covers Edit and Write), and stopped by a deny rule of
-        either kind that covers it or a folder above it (stops). The path is worked out (normpath) before any rule is
-        read: `review.issue-it.tmp/../x` is x."""
+        Write(...) rule whose pattern covers it or a folder above it (one Edit rule covers Edit and Write), and
+        stopped by a deny rule of either kind that covers it or a folder above it (stops, on both lists). Task 5d
+        section 11, U1: the docs' folder rule ("a pattern that matches a folder matches the files under it") is read
+        on the allow side too, so `Edit(/review.issue-it.tmp)` also allows `review.issue-it.tmp/x.py` unless a deny
+        rule stops it: reading more into an allow rule is the safe side here. The path is worked out (normpath) before
+        any rule is read: `review.issue-it.tmp/../x` is x."""
         argv, cwd = call["argv"], call["cwd"]
         if "Write" not in argv[argv.index("--tools") + 1].split(","):
             return False
@@ -12959,7 +12967,7 @@ class NoGitWrites(Base):
                 if m and how(m.group(1), rel, False, copies):
                     return True
             return False
-        return hit("--allowedTools", self.covers) and not hit("--disallowedTools", self.stops)
+        return hit("--allowedTools", self.stops) and not hit("--disallowedTools", self.stops)
 
     def test_s10_t2_a_review_session_may_write_review_issue_it_tmp_and_no_other_file(self):
         # Brief section 10, T2's list, read by the tests' rule reader on a review session the poll wakes (with its
@@ -12967,14 +12975,17 @@ class NoGitWrites(Base):
         # src/x.py, README.md, .git/config, ../x and review.issue-it.tmp/../x it is refused; so is any other file
         # (another name of that form, the same name in a folder, .git in another letter case). No bare file-writing
         # tool is on its allow list, and its deny list covers every .git path a restricted session's does. A
-        # restricted session's own Write is unchanged.
+        # restricted session's own Write is unchanged. Section 11, U1: read with the docs' folder rule on the allow
+        # side too (may_write), a file under a folder named review.issue-it.tmp is refused, at any depth; the file
+        # itself stays allowed.
         call = self.review_call()
         mod = load_issue_py("issue_task_5d_s10_t2")
         made = {"argv": mod.claude_cmd("p", {}, {"permission": "restricted"}, "rob/app", review=True),
                 "cwd": call["cwd"]}
         allowed = ("review.issue-it.tmp", "./review.issue-it.tmp", os.path.join(call["cwd"], "review.issue-it.tmp"))
         refused = ("src/x.py", "README.md", ".git/config", "../x", "review.issue-it.tmp/../x",
-                   "notes/review.issue-it.tmp", "other.issue-it.tmp", ".GIT/config", ".git/info/exclude")
+                   "notes/review.issue-it.tmp", "other.issue-it.tmp", ".GIT/config", ".git/info/exclude",
+                   "review.issue-it.tmp/x.py", "review.issue-it.tmp/a/b/HEAD")           # section 11, U1
         for name, c in (("woken through the poll", call), ("claude_cmd, a restricted repo", made)):
             argv = c["argv"]
             self.assertIn("--restricted", argv, name)
@@ -12997,6 +13008,35 @@ class NoGitWrites(Base):
         self.assertLessEqual({"Edit", "Write"}, set(self.entries(restricted["argv"], "--allowedTools")))
         self.assertTrue(self.may_write(restricted, "src/x.py"))
         self.assertFalse(self.may_write(restricted, ".git/config"))
+
+    def test_s11_u1_the_write_reader_reads_an_allow_rule_with_the_docs_folder_rule(self):
+        # Brief section 11, U1: "the rule reader may_write reads allow rules with the folder rule too (as stops
+        # does)". The reader itself, on made-up review lists: with only today's deny entries it lets a file under a
+        # folder named review.issue-it.tmp be written (the gap U1 closes; a reader that misses it would pass T2's
+        # refused list on today's code); with Edit(/review.issue-it.tmp/**) denied as well it refuses them, and the
+        # file itself stays allowed either way. An allow rule on a folder reaches the files under it, at any depth.
+        cwd = str(self.t / "work" / "rob__app" / "20261217T000000.1")
+
+        def call(allow, deny=()):
+            return {"argv": ["-p", "prompt", "--restricted", "--tools", "Read,Glob,Grep,Write,Bash", "--allowedTools",
+                             "Read", *allow, "--disallowedTools", *self.GIT_DENY_TODAY,
+                             *(f"Edit({p})" for p in self.LOWER + self.ANY_CASE), *deny], "cwd": cwd}
+        under = ("review.issue-it.tmp/x.py", "review.issue-it.tmp/a/b/HEAD")
+        gap = call(["Edit(/review.issue-it.tmp)"])
+        closed = call(["Edit(/review.issue-it.tmp)"], ["Edit(/review.issue-it.tmp/**)"])
+        for path in under:
+            with self.subTest(deny="today's", write=path):
+                self.assertTrue(self.may_write(gap, path), "the reader leaves out the docs' folder rule on allow rules")
+            with self.subTest(deny="with Edit(/review.issue-it.tmp/**)", write=path):
+                self.assertFalse(self.may_write(closed, path), "allowed")
+        for name, c in (("today's", gap), ("with Edit(/review.issue-it.tmp/**)", closed)):
+            with self.subTest(deny=name, write="review.issue-it.tmp"):
+                self.assertTrue(self.may_write(c, "review.issue-it.tmp"), "the one file is refused")
+            with self.subTest(deny=name, write="notes/review.issue-it.tmp"):
+                self.assertFalse(self.may_write(c, "notes/review.issue-it.tmp"), "allowed")
+        docs = call(["Edit(/docs)"])
+        self.assertEqual([p for p in ("docs/a.md", "docs/x/y/z.md") if not self.may_write(docs, p)], [])
+        self.assertEqual([p for p in ("doc/a.md", "src/docs/a.md", "docs.md") if self.may_write(docs, p)], [])
 
     # --- permissions.md ---
 
@@ -15105,9 +15145,13 @@ class NoReadOutsideTheCopy(Base):
         # in .issue-it.tmp (any case, any folder)". Before: message, lesson and brief files in the copy, one upper
         # case in a folder. During: the run appends to one and writes another in a new folder. Only those are
         # skipped: a real file left untracked still refuses the run, and one the run writes still refuses the record.
+        # Section 11, U3 (review 5, Minor 2): two more controls, each "commit first": an untracked real file inside a
+        # folder named x.issue-it.tmp/ (a name is skipped by how it ends, not by a scratch name in its folders), and a
+        # staged rename of a real file to real.issue-it.tmp (a rename is judged by both of its names).
         flag = self.t / "write-a-real-file"                          # outside the copy: no change to it
         cmd = ("printf more >> notes/B.ISSUE-IT.TMP && mkdir -p out && printf y > out/R.Issue-It.Tmp"
                f" && if [ -e '{flag}' ]; then printf z > out/real.txt; fi")
+        self.to_main({"real.txt": "a real file, committed\n"}, "a real file")   # U3: tracked, for the rename
         cwd, env = self.gitignore_scene(3, test_commands=[cmd])
         (cwd / "message.issue-it.tmp").write_text("Fix the export")
         (cwd / "lesson.issue-it.tmp").write_text("{}")
@@ -15123,6 +15167,26 @@ class NoReadOutsideTheCopy(Base):
         r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
         self.assertEqual((r.returncode, r.stderr.strip()), (1, Proof.DIRTY), r.stdout)
         (cwd / "stray.txt").unlink()
+        # U3, control 1: an untracked x.issue-it.tmp/real.py
+        (cwd / "x.issue-it.tmp").mkdir()
+        (cwd / "x.issue-it.tmp" / "real.py").write_text("print('a real file in a scratch-named folder')\n")
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, Proof.DIRTY), "x.issue-it.tmp/real.py: " + r.stdout)
+        self.assertFalse((cwd / "out" / "R.Issue-It.Tmp").exists(), "x.issue-it.tmp/real.py: the tests ran")
+        self.assertEqual(runs(), [], "x.issue-it.tmp/real.py: a run was recorded")
+        shutil.rmtree(cwd / "x.issue-it.tmp")
+        # U3, control 2: a staged `git mv real.txt real.issue-it.tmp`
+        self.git_out(cwd, "mv", "real.txt", "real.issue-it.tmp")
+        tracked = ("status", "--porcelain", "--untracked-files=no")
+        self.assertEqual(self.git_out(cwd, *tracked).splitlines(), ["R  real.txt -> real.issue-it.tmp"],
+                         "the scene holds no staged rename: it proves nothing")
+        r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
+        renamed = "real.txt -> real.issue-it.tmp"
+        self.assertEqual((r.returncode, r.stderr.strip()), (1, Proof.DIRTY), f"{renamed}: {r.stdout}")
+        self.assertFalse((cwd / "out" / "R.Issue-It.Tmp").exists(), f"{renamed}: the tests ran")
+        self.assertEqual(runs(), [], f"{renamed}: a run was recorded")
+        self.git_out(cwd, "mv", "real.issue-it.tmp", "real.txt")
+        self.assertEqual(self.git_out(cwd, *tracked).splitlines(), [])
         r = self.run_it("test", "rob/app", "3", cwd=cwd, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue((cwd / "out" / "R.Issue-It.Tmp").exists(), "the run did not run")
@@ -15437,6 +15501,89 @@ class NoReadOutsideTheCopyDocs(unittest.TestCase):
                                                                           part.group(1))):
             with self.subTest(name):
                 self.assertEqual([x for x in para.splitlines() if len(x) > PAGE_WIDTH], [])
+
+    # --- Task 5d section 11 (review 5): U1's docs, U2's wording ---
+
+    FOLDER_DENY = "review.issue-it.tmp/**"
+
+    @staticmethod
+    def comments_and_docstrings(source):
+        """Every comment and every docstring (module, class, function) in a Python source, as one text."""
+        comments = [t.string for t in tokenize.generate_tokens(io.StringIO(source).readline)
+                    if t.type == tokenize.COMMENT]
+        tree = ast.parse(source)
+        docs = [ast.get_docstring(n) or "" for n in ast.walk(tree)
+                if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+        return "\n".join(comments + docs)
+
+    def test_s11_u1_the_docs_that_list_a_review_sessions_rules_name_its_folder_deny(self):
+        # U1: "Docs that list the review session's rules (permissions.md, DESIGN, comments) name the new deny entry
+        # where they list its entries": Edit(/review.issue-it.tmp/**), read here by its pattern.
+        perms = self.doc("support/references/permissions.md")
+        part = re.search(r"(?ms)^## review sessions\n(.*?)(?=^## )", perms)
+        self.assertTrue(part, "permissions.md has no '## review sessions' part")
+        with self.subTest("permissions.md, ## review sessions"):
+            self.assertIn(self.FOLDER_DENY, part.group(1), "permissions.md's review part does not name the new deny")
+        # DESIGN: each block (a paragraph or a list item) that lists the review session's allow rule lists the new
+        # deny beside it. Raw text, not page_blocks: page_plain drops `**` as a bold mark.
+        raw = [page_flat(b) for p in self.doc("docs/DESIGN.md").split("\n\n") for b in re.split(r"\n(?=\s*[-*] )", p)]
+        blocks = [b for b in raw if "Edit(/review.issue-it.tmp)" in b]
+        with self.subTest("docs/DESIGN.md"):
+            self.assertTrue(blocks, "DESIGN.md no longer lists the review session's allow rule")
+            self.assertEqual([b[:160] for b in blocks if self.FOLDER_DENY not in b], [],
+                             "a DESIGN.md block lists the review session's rules without the new deny")
+        with self.subTest("issue.py's comments and docstrings"):
+            self.assertIn(self.FOLDER_DENY, self.comments_and_docstrings(SCRIPT.read_text()),
+                          "no comment or docstring in issue.py names the review session's new deny entry")
+
+    # U2: the five places review 5 names (Minor 1), each found by what it holds rather than by its line number.
+    READ_ONLY = re.compile(r"\bread[- ]only\b", re.I)
+    WRITES_REASON = re.compile(r"\bwrit(?:e|es|ing|ten)\b.*\breason\b|\breason\b.*\bwrit(?:e|es|ing|ten)\b", re.I)
+    NO_CODE = re.compile(r"\bno code\b|\bpublish(?:es)? nothing\b", re.I)
+
+    def u2_places(self):
+        """{name: (text, its lines, whether those lines keep the file's 120 rule)} for the five places."""
+        readme = [p for p in self.doc("README.md").split("\n\n")
+                  if p.startswith("A small code fix, or a small code change someone asked for")]
+        self.assertEqual(len(readme), 1, "README.md has no paragraph starting 'A small code fix, or a small code "
+                                         "change someone asked for'")
+        design = self.doc("docs/DESIGN.md").splitlines()
+        rows = {h: [x for x in design if x.startswith(f"| {h} |")] for h in ("How far it goes", "What wakes it")}
+        for h, found in rows.items():
+            self.assertEqual(len(found), 1, f"DESIGN.md has no single '| {h} |' row")
+        command = self.doc("commands/issue-it.md").split("\n- **set merge_code_fixes on**", 1)
+        self.assertEqual(len(command), 2, "commands/issue-it.md has no '- **set merge_code_fixes on**' item")
+        bullet = "- **set merge_code_fixes on**" + command[1].split("\n- **", 1)[0]
+        wake = [n for n in ast.walk(ast.parse(SCRIPT.read_text()))
+                if isinstance(n, ast.FunctionDef) and n.name == "wake"]
+        self.assertEqual(len(wake), 1, "issue.py has no single function wake")
+        first = wake[0].body[0]
+        self.assertTrue(isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant), "wake has no docstring")
+        doc = SCRIPT.read_text().splitlines()[first.lineno - 1:first.end_lineno]     # its lines as the file has them
+        return {"README.md, the merge_code_fixes paragraph": (readme[0], readme[0].splitlines()),
+                "DESIGN.md, How far it goes": (rows["How far it goes"][0], []),      # a table row is one line
+                "DESIGN.md, What wakes it": (rows["What wakes it"][0], []),
+                "commands/issue-it.md, set merge_code_fixes on": (
+                    bullet, [x for x in bullet.splitlines() if re.search(r"review|reason", x, re.I)]),
+                "issue.py, wake's docstring": ("\n".join(doc), doc)}
+
+    def test_s11_u2_the_review_session_is_not_called_read_only_and_writes_only_its_reason(self):
+        # U2 (review 5, Minor 1): "'read-only' for the review session at README.md ~L109, docs/DESIGN.md ~L12-13,
+        # commands/issue-it.md ~L131 and wake's docstring (issue.py ~L1509): say what is true — a separate review
+        # session that changes no code and publishes nothing; it writes only its own reason file. Keep each line
+        # within its file's width rule." Held loosely: no "read-only" at the place; one sentence there pairs a form
+        # of "write" with "reason"; and it says "no code" or "publishes nothing".
+        for name, (text, lines) in self.u2_places().items():
+            flat = page_flat(text)
+            with self.subTest(name, check="no read-only"):
+                self.assertEqual(self.READ_ONLY.findall(flat), [], f"{name} still calls the review session read-only")
+            with self.subTest(name, check="it writes only its reason"):
+                self.assertTrue([s for s in re.split(r"(?<=[.!?])\s+", flat) if self.WRITES_REASON.search(s)],
+                                f"{name} does not say the review session writes its reason")
+            with self.subTest(name, check="it changes no code and publishes nothing"):
+                self.assertTrue(self.NO_CODE.search(flat), f"{name} says neither 'no code' nor 'publishes nothing'")
+            with self.subTest(name, check="width"):
+                self.assertEqual([x for x in lines if len(x) > PAGE_WIDTH], [])
 
 
 class OnePage(Base):
