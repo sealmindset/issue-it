@@ -65,7 +65,7 @@ First read the owner's confirmed lessons, `lessons.py search <words from the iss
   were not run here (or, run by hand, not recorded); a code change waits for a person, not escalated for that alone.
 ## Fix it, test first
 - **The variations.** Before code, list its forms, seen or likely (an empty value, a second caller), and what each does.
-- **One failing test for each** variation you handle: see it fail because of the cause, then pass. Fix the shared place
+- **One failing test for each** variation handled in code: see it fail from the cause, then pass. Fix the shared place
   every caller goes through, not only the issue's path. On the issue's branch (`git switch -c issue-it/<n>-<words>`):
   `issue.py add <owner/repo> <paths or -A>`, then `issue.py commit <owner/repo> message.issue-it.tmp`.
 - **Review rounds.** A separate subagent tries to break the change, given the diff and the issue, not your reasoning.
